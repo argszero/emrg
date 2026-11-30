@@ -334,3 +334,72 @@ def test_logout_posts_to_the_documented_address():
     rc.RemoteConfig(auth(), client=client_for(handler)).logout()
     assert str(seen[0].url) == "https://svc.test/emrg/api/auth/logout"
     assert seen[0].method == "POST"
+
+
+# --------------------------------------------------------------------------- health
+
+
+def test_health_asks_the_documented_address_without_a_token():
+    """The one endpoint that answers before anybody has logged in (issue #3277).
+
+    It sends no ``Authorization`` header on purpose: an answer that depended on who asked
+    would be silent for a fresh install, which is the state the call exists for.
+    """
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"ready": True, "version": "0.1.20"})
+
+    got = rc.service_health("https://svc.test", client=client_for(handler))
+
+    assert got == rc.ServiceHealth(ready=True, missing=(), version="0.1.20")
+    assert str(seen[0].url) == "https://svc.test/emrg/api/health"
+    assert seen[0].method == "GET"
+    assert "authorization" not in seen[0].headers
+
+
+def test_not_ready_is_an_answer_rather_than_a_refusal():
+    """``ready: false`` arrives as 200, so it is rendered and never caught.
+
+    It names what the service lacks — a missing GitHub client id does not stop the
+    process, it shows up here.
+    """
+    handler = lambda request: httpx.Response(
+        200, json={"ready": False, "missing": ["github_client_id"]}
+    )
+
+    got = rc.service_health("https://svc.test", client=client_for(handler))
+
+    assert got.ready is False
+    assert got.missing == ("github_client_id",)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"version": "1"},
+        {"ready": "true"},
+        {"ready": 1},
+        {"ready": True, "missing": "github_client_id"},
+    ],
+)
+def test_a_health_answer_that_does_not_say_ready_is_not_ready(body):
+    """Reading an absent ``ready`` as true would turn the check into a no-op.
+
+    ``ready: 1`` is in the list for the reason ``rev: true`` is: an ``int`` that passes
+    ``isinstance`` and means the opposite of what the reader takes from it.
+    """
+    handler = lambda request: httpx.Response(200, json=body)
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.service_health("https://svc.test", client=client_for(handler))
+    assert caught.value.kind == "bad_response"
+
+
+def test_a_health_endpoint_that_is_not_there_is_named_with_its_status():
+    handler = lambda request: httpx.Response(404, text="not found")
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.service_health("https://svc.test", client=client_for(handler))
+    assert caught.value.kind == "bad_response"
+    assert caught.value.status == 404

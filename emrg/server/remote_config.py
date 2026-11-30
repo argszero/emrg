@@ -5,7 +5,9 @@ nothing on screen says which copy counts. `docs/config-service.html` moves that
 configuration to `https://app.args.fun/emrg` and makes the daemon the only reader and
 writer, so both clients ask the daemon. This module is the daemon's half of that
 conversation: it holds the token, speaks the design's six endpoints, and gives every
-refusal a name its caller can act on.
+refusal a name its caller can act on. Three of the six carry the token; the device
+login's two and the health check run before one exists, which is why they take a
+``base_url`` rather than an :class:`AuthRecord`.
 
 **Sync, not async, and the choice is load-bearing.** The two callers are a startup that
 runs before an event loop exists (`emrg/server/__main__.py`) and daemon commands that run
@@ -96,6 +98,21 @@ class ConfigRevision:
     rev: int
     toml: str
     updated_at: str = ""
+
+
+@dataclass(frozen=True)
+class ServiceHealth:
+    """The service's answer about whether it can serve (§05).
+
+    ``ready: false`` is a ``200``, not a refusal: a service with no GitHub client id still
+    boots and names the fields it lacks here, so a caller shows this rather than catching
+    it. ``missing`` is a tuple so the record stays comparable by value, which is what the
+    readings of it rest on.
+    """
+
+    ready: bool
+    missing: tuple[str, ...] = ()
+    version: str = ""
 
 
 class RemoteConfigError(Exception):
@@ -532,6 +549,56 @@ def poll_device_token(
     raise RemoteConfigError(
         "bad_response", status=response.status_code, detail=response.text[:200]
     )
+
+
+def service_health(
+    base_url: str = DEFAULT_BASE_URL,
+    *,
+    client: Optional[httpx.Client] = None,
+    timeout: float = REQUEST_TIMEOUT_SECONDS,
+) -> ServiceHealth:
+    """``GET /emrg/api/health`` — whether the service can serve, before anyone logs in.
+
+    The design answers ``200`` either way: global configuration is missing, and a missing
+    GitHub client id reports itself as ``ready: false`` with the fields it lacks instead of
+    stopping the process (§05). So this is rendered, never caught.
+
+    No token is sent, and that is the point. The state the call exists for — a fresh
+    install with no key file, a host asking whether the address is even right — has none
+    to send, and an answer that depended on who asked would be silent exactly then.
+    """
+    response = _send(
+        "GET",
+        _url(base_url, "/health"),
+        client=client,
+        timeout=timeout,
+    )
+    if response.status_code != 200:
+        raise RemoteConfigError(
+            "bad_response", status=response.status_code, detail=response.text[:200]
+        )
+    body = _json_object(response, what="GET /health")
+    ready = body.get("ready")
+    # A missing ``ready`` read as ready is the check answering nothing: only a real
+    # boolean says the service looked at itself. ``ready: 1`` belongs here for the same
+    # reason ``rev: true`` does elsewhere — an ``int`` that passes ``isinstance`` and
+    # means the opposite of what the reader takes from it.
+    if not isinstance(ready, bool):
+        raise RemoteConfigError(
+            "bad_response", status=200, detail="GET /health: no boolean ready"
+        )
+    missing = body.get("missing")
+    if missing is None:
+        lacked: tuple[str, ...] = ()
+    elif isinstance(missing, list):
+        lacked = tuple(str(item) for item in missing)
+    else:
+        raise RemoteConfigError(
+            "bad_response",
+            status=200,
+            detail=f"GET /health: missing is {type(missing).__name__}, not a list",
+        )
+    return ServiceHealth(ready=ready, missing=lacked, version=str(body.get("version") or ""))
 
 
 def _json_or_empty(response: httpx.Response) -> dict:
