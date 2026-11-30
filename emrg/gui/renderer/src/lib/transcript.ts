@@ -588,6 +588,31 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
   function handleToolStart(data: ToolStartData, sid?: string | null): void {
     mutate(() => {
       const s = st(sid);
+      // rant 2026-11-30T16:45:44：一个 tool_call_id 只占一行。历史回放（historyReplay）
+      // 与实时事件走的是同一套 handler，切进一个还在跑的会话时同一批 id 会再 start 一遍；
+      // 此前这里只按「前一条是什么」决定合并，不认 id，于是直接 push 了第二行并把
+      // toolRowIndex 改指到新行：旧行永远收不到自己的 end（一直停在「正在运行命令…」），
+      // 新行收到 end（带耗时），屏幕上一对两行。认到已有行就地补缺，不再新建、不再重指索引。
+      const existing = findRow(s, data.tool_call_id);
+      if (existing) {
+        let wrote = false;
+        if (data.intent && !existing.row.intent) {
+          existing.row.intent = data.intent;
+          wrote = true;
+        }
+        if (data.arguments && !existing.row.arguments) {
+          existing.row.arguments = data.arguments;
+          wrote = true;
+        }
+        if (data.call_label && !existing.row.callLabel) {
+          existing.row.callLabel = data.call_label;
+          wrote = true;
+        }
+        // 已在跑的行保持 running：end 还没到，它确实还在跑。已 done/failed 的行不再翻回
+        // running —— 同一个 id 的 end 已经落过，回放补不上任何东西。
+        if (wrote) touchEntry(s.entries[existing.entry]);
+        return;
+      }
       const rid = data.request_id;
       if (rid) {
         let entryIndex = s.groupIndex.get(rid);
