@@ -157,6 +157,69 @@ describe("工具合并组（rant 21:28:49，镜像 tool-group.test.js）", () =>
   });
 });
 
+describe("一个 tool_call_id 只占一行（rant 2026-11-30T16:45:44 → #3273）", () => {
+  const toolEntries = (entries: TranscriptEntry[]) =>
+    entries.filter((e) => e.kind === "tool-row" || e.kind === "tool-group");
+  /** 数**行**，不是数条目：一个合并组是一个条目、里面装好几行。 */
+  const rowsFor = (entries: TranscriptEntry[], callId: string) =>
+    entries.flatMap((e) => {
+      if (e.kind === "tool-row") return e.row.callId === callId ? [e.row] : [];
+      if (e.kind === "tool-group") return e.group.rows.filter((r) => r.callId === callId);
+      return [];
+    });
+
+  it("实时先到、回放又来同一个 id：只留一行，end 落在它身上", () => {
+    const s = store();
+    s.handleToolStart({ tool_call_id: "t1", tool_name: "bash", request_id: "r1" }, "s1");
+    // 切进一个还在跑的会话：historyReplay 把最后一页再 start 一遍
+    s.handleToolStart({ tool_call_id: "t1", tool_name: "bash", request_id: "r1" }, "s1");
+    expect(toolEntries(s.getEntries("s1"))).toHaveLength(1);
+    expect(rowsFor(s.getEntries("s1"), "t1")).toHaveLength(1);
+    s.handleToolEnd({ tool_call_id: "t1", tool_name: "bash", elapsed: 0.4, content: "" }, "s1");
+    const row = rowByCallId(s.getEntries("s1"), "t1")!;
+    expect(row.status).toBe("done");
+    expect(row.elapsed).toBe(0.4);
+  });
+
+  it("回放先到、实时补上缺的字段：就地补缺，不新建行", () => {
+    const s = store();
+    // 回放那一路不带 intent；实时那一路带
+    s.handleToolStart({ tool_call_id: "t2", tool_name: "bash", request_id: "r1" }, "s1");
+    s.handleToolStart(
+      { tool_call_id: "t2", tool_name: "bash", request_id: "r1", intent: "列目录" },
+      "s1",
+    );
+    expect(toolEntries(s.getEntries("s1"))).toHaveLength(1);
+    expect(rowsFor(s.getEntries("s1"), "t2")).toHaveLength(1);
+    expect(rowByCallId(s.getEntries("s1"), "t2")!.intent).toBe("列目录");
+  });
+
+  it("在合并组里的行被同一 id 再 start：组内不添第二行", () => {
+    const s = store();
+    s.handleToolStart({ tool_call_id: "t1", tool_name: "bash", request_id: "r1" }, "s1");
+    s.handleToolEnd({ tool_call_id: "t1", tool_name: "bash", elapsed: 0.4, content: "" }, "s1");
+    s.handleToolStart({ tool_call_id: "t2", tool_name: "read", request_id: "r1" }, "s1");
+    s.handleToolStart({ tool_call_id: "t2", tool_name: "read", request_id: "r1" }, "s1");
+    const group = groupOf(s.getEntries("s1"))!;
+    expect(group.rows).toHaveLength(2);
+    expect(group.rows.filter((r) => r.callId === "t2")).toHaveLength(1);
+    s.handleToolEnd({ tool_call_id: "t2", tool_name: "read", elapsed: 0.2, content: "" }, "s1");
+    expect(group.rows[1]!.status).toBe("done");
+    expect(group.summary?.count).toBe(2);
+  });
+
+  it("已经结束的行被回放再 start：不翻回 running", () => {
+    const s = store();
+    s.handleToolStart({ tool_call_id: "t3", tool_name: "edit", request_id: "r1" }, "s1");
+    s.handleToolEnd({ tool_call_id: "t3", tool_name: "edit", elapsed: 0.3, content: "" }, "s1");
+    s.handleToolStart({ tool_call_id: "t3", tool_name: "edit", request_id: "r1" }, "s1");
+    expect(rowsFor(s.getEntries("s1"), "t3")).toHaveLength(1);
+    expect(toolEntries(s.getEntries("s1"))).toHaveLength(1);
+    expect(rowByCallId(s.getEntries("s1"), "t3")!.status).toBe("done");
+    expect(rowByCallId(s.getEntries("s1"), "t3")!.elapsed).toBe(0.3);
+  });
+});
+
 describe("流式 delta", () => {
   it("按 rid 累加文本到当前文本段，typing=true", () => {
     const s = store();
