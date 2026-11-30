@@ -272,8 +272,51 @@ export interface DaemonAppState {
 export interface PendingApproval {
   requestId: string;
   question: string;
+  /**
+   * 提问的各部分（rant 2026-11-30T20:44:24）：要执行什么、放开哪一档、为什么。
+   * daemon 已经把它们分开发出来，界面才能给每一块自己的份量，而不去解析
+   * `question` 那句话——解析出来的是第二份事实，正是这张对话框要避免的。
+   * 老 daemon 不发这个字段，那时按 `question` 原样显示。
+   */
+  parts: ApprovalParts | null;
   /** 发出提问的会话；回答要写回同一条连接。 */
   sessionId: string | null;
+}
+
+/**
+ * 一次提权提问的三个部分（帧里的 `parts`）。
+ *
+ * 两档的含义由 daemon 给（唯一生产者），界面认识这一档时用自己的译文显示，
+ * 不认识的档照搬 daemon 那句——那一档只有 daemon 说得清。
+ */
+export interface ApprovalParts {
+  subject: string;
+  fromTier: string;
+  toTier: string;
+  fromMeaning: string;
+  toMeaning: string;
+  justification: string;
+}
+
+/**
+ * 从帧里读出 `parts`，读不出就是 `null`。
+ *
+ * 判据是「至少有一个字段」：没有 `parts` 的帧、空对象、以及所有字段都空的
+ * `parts`，都不该让界面用一片空白替换掉原样的提问文本。
+ */
+function readApprovalParts(frame: unknown): ApprovalParts | null {
+  const raw = (frame as { parts?: Record<string, unknown> } | null)?.parts;
+  if (!raw || typeof raw !== "object") return null;
+  const text = (key: string) => (typeof raw[key] === "string" ? String(raw[key]) : "");
+  const parts: ApprovalParts = {
+    subject: text("subject"),
+    fromTier: text("from_tier"),
+    toTier: text("to_tier"),
+    fromMeaning: text("from_meaning"),
+    toMeaning: text("to_meaning"),
+    justification: text("justification"),
+  };
+  return parts.subject || parts.toTier ? parts : null;
 }
 
 /**
@@ -1399,6 +1442,7 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
             pendingApproval: {
               requestId,
               question: String(ap?.question || ""),
+              parts: readApprovalParts(data),
               sessionId: sid,
             },
           }));

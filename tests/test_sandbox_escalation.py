@@ -365,6 +365,37 @@ def test_the_question_reaches_the_session_and_the_answer_resolves_it(tmp_path):
     assert frame["session_id"] == session.session_id
     assert frame["request_id"]
     assert approved is True
+    # A caller with no parts sends the frame it always sent: the field is added
+    # when there is something to say, never as an empty object a client would have
+    # to guess about (rant 2026-11-30T20:44:24).
+    assert "parts" not in frame
+
+
+def test_the_question_text_names_the_call_and_both_tiers():
+    """The text a terminal host reads carries the same three facts a window shows."""
+    hop = escalation.validate_hop("read-only", "workspace-write")
+    text = escalation.question_text(
+        hop=hop, justification="npm install", subject="npm install",
+    )
+    assert "subject: npm install" in text
+    assert "tier: read-only → workspace-write" in text
+    assert f"read-only = {escalation.TIER_MEANINGS['read-only']}" in text
+    assert f"workspace-write = {escalation.TIER_MEANINGS['workspace-write']}" in text
+    # No subject supplied → no empty field pretending there is nothing to run.
+    bare = escalation.question_text(hop=hop, justification="npm install")
+    assert "subject:" not in bare
+
+
+def test_every_tier_has_a_reading_a_host_can_act_on():
+    """The names are the protocol's; each one has to say what it opens.
+
+    A tier the vocabulary grows without a sentence would reach a host as a name
+    and nothing else — which is the defect the readings exist to remove.
+    """
+    for mode in ("read-only", "workspace-write", DANGER_FULL_ACCESS):
+        meaning = escalation.tier_meaning(mode)
+        assert meaning, f"{mode} has no reading"
+        assert mode not in meaning, "the sentence must explain the name, not repeat it"
 
 
 def test_the_question_declares_the_deadline_the_daemon_will_enforce(tmp_path):
@@ -701,6 +732,18 @@ def test_a_shell_call_that_names_a_hop_asks_before_it_runs(tmp_path, monkeypatch
     assert len(asked) == 1, "the daemon widened nothing without asking"
     assert "read-only" in asked[0]["question"]
     assert "justification: npm install" in asked[0]["question"]
+    # The question names what the widening is for, and the frame carries the parts
+    # separately so a window can weight them (rant 2026-11-30T20:44:24): before
+    # this, a host was asked to open a boundary for a command it was never shown.
+    assert "subject: npm install" in asked[0]["question"]
+    parts = asked[0]["parts"]
+    assert parts["subject"] == "npm install"
+    assert (parts["from_tier"], parts["to_tier"]) == ("read-only", "workspace-write")
+    assert parts["justification"] == "npm install"
+    # Both tiers are explained, and the names stay verbatim in the text.
+    assert parts["from_meaning"] and parts["to_meaning"]
+    assert "read-only = " in asked[0]["question"]
+    assert "workspace-write = " in asked[0]["question"]
     assert stub.calls, "an approved escalation did not run the command"
     assert stub.calls[0]["sandbox"] == "workspace-write"
     # …and the session's own default is untouched: nothing is written back.
