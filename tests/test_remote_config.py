@@ -544,6 +544,20 @@ def test_login_poll_writes_the_key_file_and_answers_who_logged_in():
 
     written = rc.read_auth()
     assert written is not None and written.token == "tok-9"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not a Windows fact")
+def test_the_key_file_a_login_poll_writes_is_private():
+    """The poll path reaches the mode through `write_auth`, and this holds that it still does.
+
+    Split from the assertions above so the Windows leg keeps reading the answer and the
+    stored record: only the mode is a POSIX fact, and where it is one it is measured.
+    """
+    handler = lambda request: httpx.Response(
+        200, json={"token": "tok-9", "login": "octocat", "user_id": 42}
+    )
+    rc.command_login_poll("dc", client=client_for(handler))
+
     assert stat.S_IMODE(os.stat(rc.auth_file()).st_mode) == 0o600
 
 
