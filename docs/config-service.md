@@ -1,6 +1,6 @@
 # 配置存到服务端
 
-`~/.emrg/config.toml` 的内容搬到 `https://app.args.fun/emrgapi`，用 GitHub 账号认人；登录后守护进程每次启动从服务端取配置，本机不再有这份文件。这一步只搬 `config.toml`，其他配置以后再说。
+`~/.emrg/config.toml` 的内容搬到 `https://app.args.fun/emrg`，用 GitHub 账号认人；登录后守护进程每次启动从服务端取配置，本机不再有这份文件。这一步只搬 `config.toml`，其他配置以后再说。
 
 ## 现在是怎么读写的
 
@@ -22,34 +22,54 @@
 
 **取配置的是守护进程，不是客户端。** 两个理由。`MANIFESTO` 的架构条款把服务端定为本体、客户端只是界面，配置属于本体；一次取到，TUI 和 GUI 看到的是同一份，不会再出现「界面写了一份、守护进程读的是另一份」这类老问题。
 
-## 服务端：在 `app.args.fun` 里加一个 app
+## 服务端：放进官网那个 app，不另起一个
 
-照 `argszero/apps` 的规矩，不新增容器、不新增证书、不改外层 nginx：
+官网已经在 `apps/emrg`（`https://app.args.fun/emrg`，四个页面）。后端放进同一个 crate：页面留在原来的路径，接口挂在 `/emrg/api/…`。这个仓里既有官网又有服务的 app 都是这么做的。
 
-| 规矩 | 这个 app 怎么做 | 出处 |
+| app | 页面 | 接口 | 状态 |
+|---|---|---|---|
+| ownertag | `/ownertag/t/{code}`、`/ownertag/privacy`、`/ownertag/support` | `/ownertag/api/…` 11 条 | 一个 `AppState` |
+| yimian | `/yimian/privacy`、`/yimian/support` | `/yimian/api/…` 19 条 | 一个 |
+| lamppost | `/lamppost/privacy`、`/lamppost/support` | `/lamppost/api/…` 10 条 | 一个 |
+| loudhailer | 审核页 | `/loudhailer/api/…` 12 条 | 一个 |
+
+出处：ownertag 的路由一处在 `apps/ownertag/src/lib.rs:95`–`:116`，页面渲染在 `apps/ownertag/src/page.rs`；yimian 与 lamppost 的 `/privacy`、`/support` 各在 `apps/yimian/src/lib.rs:162`、`apps/lamppost/src/lib.rs:131`。`/yimian/privacy` 那句线上逐句核对过（会话 `ios-app-task` 的记忆 `yimian-location-release-gate.md:25`）。
+
+平台规矩照旧，只是这次不改 app 数量：
+
+| 规矩 | 这次怎么落 | 出处 |
 |---|---|---|
-| 一个容器一个进程 | 只加 `apps/emrgapi/`，`pub fn mount() -> Router` | `apps/README.md`「Adding an app」 |
-| 增删 app 只改三处 | 目录 + workspace `members` + `crates/server/src/registry.rs` 一行 | `crates/server/src/registry.rs:1` |
-| 代码独立 | 不依赖 `app-kit`，也不依赖别的 app；删掉目录后剩下的仍能编译 | `apps/emrg/Cargo.toml` 注释、宿主 2026-11-10 令 |
-| 数据各自独立 | `$APPS_DATA_DIR/emrgapi/`，小文件 + JSONL，不用数据库 | `apps/wish/src/lib.rs` 头注释 |
+| 一个容器一个进程 | 不加 app，`crates/server/src/registry.rs` 一行不动 | `crates/server/src/registry.rs:1` |
+| 代码独立 | 仍不依赖别的 app；要 `AppResult` 和请求体上限时才引 `app-kit` | 宿主 2026-11-10 令 |
+| 数据各自独立 | `$APPS_DATA_DIR/emrg/`，小文件 + JSONL，不用数据库 | `apps/wish/src/lib.rs` 头注释 |
 | 只在 GitHub 出镜像 | tag `v*` → Actions → `docker compose pull && up -d`，服务器不 build | `apps/README.md` |
-| 路径带前缀 | 服务端回给自己的 URL 一律以 `/emrgapi` 开头，前缀从 `OriginalUri` 反推 | 2026-11-11 实测记录 |
-| 一个进程共享地址空间 | 自带请求体上限、并发上限、超时 | 平台原则，写进代码而不是 README |
+| 路径:接口写在 `/api/…` 下 | 前缀由 `nest("/emrg")` 给，页面与接口同一个前缀，不再从 `OriginalUri` 反推 | 2026-11-11 实测记录 |
+| 一个进程共享地址空间 | 请求体上限 200 KB，一条连接一个请求 | 平台原则，写进代码而不是 README |
 
-**名字用 `emrgapi`，挂在 `/emrgapi/…`。** 不并进已有的 `apps/emrg`：那个 app 的注释写明「四个页面，没有状态、没有配置、没有数据目录」，加一个要存用户数据、要环境变量的服务，就要撤掉这条声明。
+### `apps/emrg` 里要改的
+
+| 现在是 | 改成 |
+|---|---|
+| `apps/emrg/src/lib.rs:13` 写「None of them is a service: no data directory, no environment variable, no token, no state」 | 改写成「四个页面加一个配置服务」，并写明数据目录与两个环境变量 |
+| `Cargo.toml` 只有 `axum`、`serde_json` | 加 `serde`、`tokio`、`app-kit` |
+| `pub fn mount() -> Router` | `pub fn mount() -> AppResult<Router>`：缺 client id 不拦启动，报在自己的 health 上 |
+| `/api/health` 回 `pages` 与 `page_bytes` | 再加 `ready` 与 `missing`，原有字段不动 |
+| 没有数据目录 | `$APPS_DATA_DIR/emrg/users/`、`sessions.jsonl` |
+
+那个 app 的页面不受影响：四个页面仍是 `include_str!` 嵌进去的静态文件，`<base href="/emrg/">` 也不动，所以后端加在这一个 app 里不会动另一个页面上的一个字节。
 
 ## 接口
 
-所有路径都带 `/emrgapi` 前缀，下面是完整地址。
+所有路径都带 `/emrg` 前缀，下面是完整地址。
 
 | 方法 路径 | 请求 | 成功 | 失败 |
 |---|---|---|---|
-| `POST /emrgapi/api/auth/github/device/code` | 空 | `{device_code, user_code, verification_uri, expires_in, interval}` | 503 服务端没配 client id |
-| `POST /emrgapi/api/auth/github/device/token` | `{device_code}` | `{token, login, user_id}` | 202 还没授权 · 429 放慢（带 `interval`）· 410 码过期 · 403 被拒 |
-| `GET /emrgapi/api/config` | `Authorization: Bearer <token>` | `{rev, toml, updated_at}` | 401 令牌无效或已作废 |
-| `PUT /emrgapi/api/config` | `{toml, if_rev}` | `{rev}` | 409 带服务端当前 `rev` · 422 TOML 解析不了 · 413 超过 200 KB · 401 |
-| `POST /emrgapi/api/auth/logout` | Bearer | `{ok:true}` | 401 |
-| `GET /emrgapi/api/health` | 空 | `{ready:true}` | 200 但 `{ready:false, missing:[…]}`：缺 client id 也照常启动 |
+| `POST /emrg/api/auth/github/device/code` | 空 | `{device_code, user_code, verification_uri, expires_in, interval}` | 503 服务端没配 client id |
+| `POST /emrg/api/auth/github/device/token` | `{device_code}` | `{token, login, user_id}` | 202 还没授权 · 429 放慢（带 `interval`）· 410 码过期 · 403 被拒 |
+| `GET /emrg/api/config` | `Authorization: Bearer <token>` | `{rev, toml, updated_at}` | 401 令牌无效或已作废 |
+| `PUT /emrg/api/config` | `{toml, if_rev}` | `{rev}` | 409 带服务端当前 `rev` · 422 TOML 解析不了 · 413 超过 200 KB · 401 |
+| `POST /emrg/api/auth/logout` | Bearer | `{ok:true}` | 401 |
+| `GET /emrg/api/health` | 空 | `{ready:true}` | 200 但 `{ready:false, missing:[…]}`：缺 client id 也照常启动 |
 
 设备码三件的形状照 aitokenpool 已上线的同一组接口（`atp_login.js` 已经在用），客户端那套轮询代码基本可以照搬。
 
@@ -98,7 +118,7 @@
 
 ## 分步与判据
 
-1. **服务端 app**：三条 curl 走通登录、读、写；`/emrgapi/api/health` 返回 200。
+1. **服务端 app**：三条 curl 走通登录、读、写；`/emrg/api/health` 返回 200。
 2. **守护进程取配置**：登录后守护进程能用服务端配置跑通一轮工具循环，本机没有 `config.toml`。
 3. **客户端改读写**：GUI 与 TUI 的设置页读写都经守护进程，本机始终不出现 `config.toml`。
 4. **迁移**：按上面步骤走完并把旧文件删掉。
@@ -106,7 +126,7 @@
 
 ## 守卫
 
-`apps/emrgapi` 里每条接口一个 Rust 测试：`rev` 递增、409 带当前 `rev`、422 拒收解析不了的 TOML、413 拒收超大请求、401 拒收坏令牌、缺 client id 时 `ready:false`、`nest("/emrgapi")` 下前缀正确（不 nest 的测试会让前缀永远是空串，正好把这个错误放过去）。
+`apps/emrg` 里每条接口一个 Rust 测试：`rev` 递增、409 带当前 `rev`、422 拒收解析不了的 TOML、413 拒收超大请求、401 拒收坏令牌、缺 client id 时 `ready:false`、`nest("/emrg")` 下前缀正确（不 nest 的测试会让前缀永远是空串，正好把这个错误放过去）。
 
 EMRG 这边 `tests/test_remote_config.py`：令牌文件权限 0600；远端模式下本机不写 `config.toml`（数写入次数，不是看一眼文件内容）；409 以拒绝呈现而不是覆盖；轮询一次只应用一次。现有 `tests/test_config.py` 的文件来源测试保持绿——文件来源不能因为搬家就没人测了。
 
