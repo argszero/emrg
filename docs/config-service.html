@@ -1,0 +1,1011 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EMRG 配置存到服务端 —— 详细设计</title>
+<style>
+  :root{
+    --ink:#191b20; --muted:#5f6570; --rule:#e4e6ea; --head:#d5d8de;
+    --accent:#1b4fd8; --wash:#f6f7f9;
+  }
+  doc-page:not(:defined){visibility:hidden}
+  body{
+    margin:0; color:var(--ink);
+    font:15px/1.63 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  h1{font-size:25px;line-height:1.34;letter-spacing:-.01em;margin:0 0 12px}
+  .meta{font-size:13px;color:var(--muted);border-bottom:1px solid var(--rule);padding-bottom:13px;margin:0 0 22px}
+  .meta span+span:before{content:"·";margin:0 8px;color:var(--head)}
+  .lead{background:var(--wash);border-left:3px solid var(--accent);padding:13px 15px;margin:0 0 6px;font-size:15px}
+  .lead p{margin:0}
+  .lead p+p{margin-top:8px;color:var(--muted);font-size:13.5px}
+  h2{font-size:16.5px;margin:30px 0 9px;letter-spacing:.01em}
+  h2 .n{color:var(--head);font-weight:400;margin-right:7px}
+  h3{font-size:14px;margin:20px 0 7px;color:#2c313a}
+  p{margin:0 0 10px}
+  ul,ol{margin:0 0 12px;padding-left:21px}
+  li{margin:0 0 5px}
+  table{width:100%;border-collapse:collapse;font-size:13.5px;margin:4px 0 14px}
+  th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+  th{font-weight:600;background:#fafbfc;border-bottom:1px solid var(--head)}
+  td:first-child,th:first-child{padding-left:0}
+  td:last-child,th:last-child{padding-right:0}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.89em;background:#f2f3f5;padding:1px 4px;border-radius:3px}
+  /* pre 里的长行会给整页造一个 871px 的最小内容宽度（doc-page 的 .fit/td 会跟着长），
+     页面就从 672 撑到 871、右侧溢出 199px。允许换行把最小宽度压回一列宽。 */
+  pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f7f8fa;border:1px solid var(--rule);border-radius:4px;padding:11px 13px;overflow-x:auto;margin:2px 0 14px}
+  pre code{background:none;padding:0;font-size:12.5px;line-height:1.55}
+  .note{font-size:13px;color:var(--muted)}
+  .warn{font-size:13.5px;border-left:2px solid #c9ccd3;padding-left:11px;color:#3c414b;margin:0 0 12px}
+  strong{font-weight:600}
+  hr{border:0;border-top:1px solid var(--rule);margin:30px 0 4px}
+  .src{font-size:12.5px;color:var(--muted);margin-top:26px}
+  .src li{margin:0 0 3px}
+</style>
+</head>
+<body>
+<doc-page margin="0.75in">
+<h1>EMRG 配置存到服务端 —— 详细设计</h1>
+<p class="meta"><span>2026-11-30</span><span>范围：只搬 <code>config.toml</code></span><span>状态：设计待评审，代码未改</span></p>
+
+<div class="lead">
+<p><strong>结论：<code>~/.emrg/config.toml</code> 的内容搬到 <code>https://app.args.fun/emrg</code>，用 GitHub 账号认人；守护进程每次启动从服务端取配置，本机不再有这份文件。</strong></p>
+<p>这一版只搬 <code>config.toml</code> 一份。任务表、技能、会话一概不动。搬完之后，本机只剩一个钥匙文件 <code>~/.emrg/global/auth.json</code>（0600），它不是配置。</p>
+</div>
+
+<h2><span class="n">01</span>这一步交付什么</h2>
+<table>
+  <thead><tr><th>产物</th><th>落在哪</th><th>这一版的完成形态</th></tr></thead>
+  <tbody>
+    <tr><td>配置服务</td><td><code>apps/emrg</code>（已有官网 app 的同一个 crate）</td><td>六条接口上线，三条 curl 走通登录、读、写</td></tr>
+    <tr><td>守护进程取配置</td><td><code>emrg/server/remote_config.py</code>（新）+ 启动路径</td><td>登录后能用服务端配置跑通一轮工具循环，本机没有 <code>config.toml</code></td></tr>
+    <tr><td>客户端改读写</td><td>GUI 设置页、TUI 一句文案</td><td>读写都经守护进程，本机始终不出现 <code>config.toml</code></td></tr>
+    <tr><td>迁移</td><td>第一次登录时的一次性动作</td><td>回读逐字节一致才删旧文件；不一致什么都不删</td></tr>
+  </tbody>
+</table>
+
+<h2><span class="n">02</span>现在配置是怎么读写的</h2>
+<table>
+  <thead><tr><th>谁</th><th>做什么</th><th>出处</th></tr></thead>
+  <tbody>
+    <tr><td>守护进程启动</td><td>读一次文件</td><td><code>emrg/server/__main__.py:231</code> → <code>load_config()</code></td></tr>
+    <tr><td>守护进程构造</td><td>另读 <code>[update]</code> 与 <code>[sandbox]</code> 两段</td><td><code>emrg/server/daemon.py:1135</code>、<code>:1141</code></td></tr>
+    <tr><td>守护进程运行中</td><td>每 2 秒看文件变没变，变了就地应用</td><td><code>emrg/server/config_reload.py:66</code>（<code>POLL_INTERVAL_SECONDS = 2.0</code>），循环在 <code>emrg/server/daemon.py:1605</code></td></tr>
+    <tr><td>GUI 设置页</td><td>直接读文件</td><td><code>emrg/gui/main.js:1545</code>（<code>emrg:getSettings</code>）</td></tr>
+    <tr><td>GUI 设置页</td><td>直接写文件</td><td><code>emrg/gui/main.js:1583</code>（<code>emrg:saveSettings</code>）</td></tr>
+    <tr><td>首次安装</td><td>写模板，权限 0600</td><td><code>emrg/config.py:616</code> <code>ensure_config</code>，模式常量 <code>:557</code>（<code>CONFIG_FILE_MODE = 0o600</code>）</td></tr>
+    <tr><td>TUI</td><td>不读文件，模型清单走协议命令 <code>list_models</code></td><td><code>emrg/client/app.py:2345</code> 只写死了一句路径文案</td></tr>
+  </tbody>
+</table>
+<p>四个读者、三个写者，都认同一个本机文件。搬家要动的就是这张表——每搬一个读者，就少一处「界面写了一份、守护进程读的是另一份」的机会。</p>
+
+<h2><span class="n">03</span>目标形态</h2>
+<pre><code>设置页点「用 GitHub 登录」
+  → 守护进程向服务端要设备码
+  → 浏览器授权
+  → 服务端发会话令牌
+  → 令牌存本机（chmod 0600）
+  → 守护进程拿令牌取配置
+  → 设置页的读写都经守护进程</code></pre>
+<p><strong>取配置的是守护进程，不是客户端。</strong>两个理由。<code>MANIFESTO</code> 的架构条款把服务端定为本体、客户端只是界面，配置属于本体；一次取到，TUI 和 GUI 看到的是同一份。</p>
+
+<h2><span class="n">04</span>服务端放进官网那个 app，不另起一个</h2>
+<p>官网已经在 <code>apps/emrg</code>（<code>https://app.args.fun/emrg</code>，四个页面）。后端放进同一个 crate：页面留在原来的路径，接口挂在 <code>/emrg/api/…</code>。</p>
+<p>这个仓里既有页面又有接口的 app 都是这么做的：</p>
+<table>
+  <thead><tr><th>app</th><th>页面</th><th>接口</th><th>状态</th></tr></thead>
+  <tbody>
+    <tr><td>ownertag</td><td><code>/ownertag/t/{code}</code>、<code>/ownertag/privacy</code>、<code>/ownertag/support</code></td><td><code>/ownertag/api/…</code> 11 条</td><td>一个 <code>AppState</code></td></tr>
+    <tr><td>yimian</td><td><code>/yimian/privacy</code>、<code>/yimian/support</code></td><td><code>/yimian/api/…</code> 19 条</td><td>一个</td></tr>
+    <tr><td>lamppost</td><td><code>/lamppost/privacy</code>、<code>/lamppost/support</code></td><td><code>/lamppost/api/…</code> 10 条</td><td>一个</td></tr>
+    <tr><td>loudhailer</td><td>审核页</td><td><code>/loudhailer/api/…</code> 12 条</td><td>一个</td></tr>
+  </tbody>
+</table>
+<p class="note">出处：ownertag 的路由一处在 <code>apps/ownertag/src/lib.rs:91</code>–<code>:119</code>，页面渲染在同目录 <code>page.rs</code>；yimian 与 lamppost 的 <code>/privacy</code>、<code>/support</code> 各在 <code>apps/yimian/src/lib.rs:160</code>、<code>apps/lamppost/src/lib.rs:130</code> 附近。都会话 <code>ios-app-task</code> 的记忆里那句 <code>/yimian/privacy</code> 线上逐句核对过。</p>
+
+<p>平台规矩照旧，这次不改 app 数量：</p>
+<table>
+  <thead><tr><th>规矩</th><th>这次怎么落</th><th>出处</th></tr></thead>
+  <tbody>
+    <tr><td>一个容器一个进程</td><td>不加 app</td><td><code>crates/server/src/registry.rs:1</code>–<code>:6</code></td></tr>
+    <tr><td>代码独立</td><td>仍不依赖别的 app；只引共用的 <code>app-kit</code></td><td><code>crates/app-kit/src/lib.rs:1</code>–<code>:7</code></td></tr>
+    <tr><td>数据各自独立</td><td><code>$APPS_DATA_DIR/emrg/</code>，小文件 + JSONL，不用数据库</td><td><code>README.md:45</code></td></tr>
+    <tr><td>只在 GitHub 出镜像</td><td>tag <code>v*</code> → Actions → <code>docker compose pull &amp;&amp; up -d</code>，服务器不 build</td><td><code>README.md:91</code>–<code>:94</code></td></tr>
+    <tr><td>接口写在 <code>/api/…</code> 下</td><td>前缀由 <code>nest("/emrg")</code> 给，页面与接口同一个前缀</td><td>2026-11-11 实测记录</td></tr>
+    <tr><td>一个进程共享地址空间</td><td>请求体上限写进代码，不写进 README</td><td><code>apps/yimian/src/lib.rs:164</code></td></tr>
+  </tbody>
+</table>
+
+<h3>registry.rs：代码一行不动，注释两行要改</h3>
+<p><code>crates/server/src/registry.rs:40</code> 是 <code>let emrg = app_emrg::mount();</code>。这一行之所以不用改，是因为这个仓的规矩是：<strong>缺配置不拦启动，报在自己的 <code>/api/health</code> 上</strong>——有配置的 <code>yimian</code>、<code>lamppost</code>、<code>loudhailer</code> 的 <code>mount()</code> 都仍然返回 <code>Router</code>（<code>apps/yimian/src/lib.rs:88</code>、<code>apps/lamppost/src/lib.rs:78</code>、<code>apps/loudhailer/src/lib.rs:96</code>），只有 <code>depression</code>、<code>wish</code>、<code>ownertag</code>、<code>polymath</code> 四个返回 <code>AppResult&lt;Router&gt;</code>（它们缺的是启动就必须有的东西）。</p>
+<p>所以 <code>app_emrg::mount()</code> 保持 <code>-&gt; Router</code>，照 yimian 的写法多一个 <code>mount_with(cfg)</code> 给测试用：配置从环境变量读，缺 GitHub client id 只让 <code>/api/health</code> 报 <code>ready: false</code>，进程照常起来。</p>
+<p class="warn">要改的是 <code>:38</code>–<code>:40</code> 那两行注释，它现在写着「四个页面、无状态、无配置、无数据目录」。这句话从这次起是假的，必须和代码同时改；留着的注释是下一轮读者的错误前提。</p>
+
+<h2><span class="n">05</span>接口</h2>
+<p>所有路径都带 <code>/emrg</code> 前缀，下面是完整地址。</p>
+<table>
+  <thead><tr><th>方法 路径</th><th>请求</th><th>成功</th><th>失败</th></tr></thead>
+  <tbody>
+    <tr><td><code>POST /emrg/api/auth/github/device/code</code></td><td>空</td><td><code>{device_code, user_code, verification_uri, expires_in, interval}</code></td><td>503 服务端没配 client id</td></tr>
+    <tr><td><code>POST /emrg/api/auth/github/device/token</code></td><td><code>{device_code}</code></td><td><code>{token, login, user_id}</code></td><td>202 还没授权 · 429 放慢（带 <code>interval</code>）· 410 码过期 · 403 被拒</td></tr>
+    <tr><td><code>GET /emrg/api/config</code></td><td><code>Authorization: Bearer &lt;token&gt;</code></td><td><code>{rev, toml, updated_at}</code></td><td>401 令牌无效或已作废</td></tr>
+    <tr><td><code>PUT /emrg/api/config</code></td><td><code>{toml, if_rev}</code></td><td><code>{rev}</code></td><td>409 带服务端当前 <code>rev</code> · 422 TOML 解析不了 · 413 超过上限 · 401</td></tr>
+    <tr><td><code>POST /emrg/api/auth/logout</code></td><td>Bearer</td><td><code>{ok:true}</code></td><td>401</td></tr>
+    <tr><td><code>GET /emrg/api/health</code></td><td>空</td><td><code>{ready:true, …}</code></td><td>200 但 <code>{ready:false, missing:[…]}</code></td></tr>
+  </tbody>
+</table>
+<p>设备码那两件的形状照 aitokenpool 已经上线、客户端已经在用的同一组接口：<code>POST /api/auth/github/device/code</code> 与 <code>POST /api/auth/github/device/token</code>（<code>emrg/gui/atp_login.js:109</code>、<code>:143</code>，基址 <code>https://aitokenpool.args.fun</code>）。搬运时客户端那套轮询代码可以照搬，只换基址与前缀。</p>
+<p><strong>传输用 TOML 文本，不拆成 JSON。</strong>守护进程的 <code>load_config()</code> 和 GUI 的 <code>config-fields</code> / <code>smol-toml</code> 合并逻辑都不用改，搬家要面对的差异面最小。</p>
+<p>请求体上限取 200 KB，用 axum 的 <code>DefaultBodyLimit</code> 挂在路由上。这里比 yimian 的 8 KB 宽得多，因为 yimian 那条限的是评论正文，这条限的是整份配置（多模型时带十几个 <code>[[llm.models]]</code> 条目）。上限的意义是「一个进程共享地址空间」，不是省流量。</p>
+
+<h2><span class="n">06</span>服务端存什么</h2>
+<table>
+  <thead><tr><th>文件</th><th>内容</th><th>权限</th></tr></thead>
+  <tbody>
+    <tr><td><code>$APPS_DATA_DIR/emrg/users/&lt;user_id&gt;.json</code></td><td><code>{rev, toml, updated_at}</code></td><td>0600</td></tr>
+    <tr><td><code>$APPS_DATA_DIR/emrg/sessions.jsonl</code></td><td>一行一个会话：令牌的 sha256、login、user_id、创建与最后使用时间</td><td>0600</td></tr>
+  </tbody>
+</table>
+<p><strong>存令牌的哈希，不存令牌本身。</strong><code>api_key</code> 是明文存在这台服务器上的——它是宿主自己的机器，权限 0600；要更强就得再解决「加密的密钥存哪里」，这一步不做，写在这里而不是让人以后猜。</p>
+
+<h2><span class="n">07</span>apps/emrg 里要改的五处</h2>
+<table>
+  <thead><tr><th>现在是</th><th>改成</th></tr></thead>
+  <tbody>
+    <tr><td><code>apps/emrg/src/lib.rs:13</code> 写「None of them is a service: no data directory, no environment variable, no token, no state」</td><td>改写成「四个页面加一个配置服务」，并写明数据目录与两个环境变量</td></tr>
+    <tr><td><code>Cargo.toml</code> 只有 <code>axum</code>、<code>serde_json</code>，并写着一句「Deliberately NOT dependent on <code>app-kit</code>」</td><td>加 <code>serde</code>、<code>tokio</code>、<code>tracing</code>、<code>app-kit</code>；那句注释同时改写（它现在是这个 app 的卖点，改完就不是了）</td></tr>
+    <tr><td><code>pub fn mount() -&gt; Router</code></td><td>保持 <code>-&gt; Router</code>，加 <code>mount_with(cfg)</code>；缺 client id 不拦启动，报在自己的 health 上</td></tr>
+    <tr><td><code>/api/health</code> 回 <code>status</code>、<code>app</code>、<code>version</code>、<code>pages</code>、<code>page_bytes</code></td><td>再加 <code>ready</code> 与 <code>missing</code>，原有字段一个不动（页面仍是四页，计数不变）</td></tr>
+    <tr><td>没有数据目录</td><td><code>$APPS_DATA_DIR/emrg/</code>：<code>users/</code>、<code>sessions.jsonl</code>；目录打不开时 health 报 <code>ready:false</code>，每个数据路由回 503</td></tr>
+  </tbody>
+</table>
+<p>那个 app 的四个页面不受影响：仍是 <code>include_str!</code> 嵌进去的静态文件，<code>&lt;base href="/emrg/"&gt;</code> 也不动，所以后端加在这一个 app 里不会动另一个页面上的一个字节。既有测试 <code>every_page_is_the_page</code>、<code>the_pages_know_their_prefix</code> 照常跑。</p>
+
+<h2><span class="n">08</span>本机留什么</h2>
+<p>只留一个令牌文件 <code>~/.emrg/global/auth.json</code>，权限 0600：<code>{base_url, token, login, user_id}</code>。它不是配置，是钥匙——不留就得每次启动重新在浏览器点一次授权。<code>config.toml</code> 和后续所有写盘路径在这次搬完之后全部消失。</p>
+
+<h2><span class="n">09</span>客户端要改的地方</h2>
+<table>
+  <thead><tr><th>文件</th><th>改什么</th><th>完成判据</th></tr></thead>
+  <tbody>
+    <tr><td><code>emrg/config.py</code></td><td>加一个「配置来源」，文件来源留着（自测、自托管用）</td><td>两种来源各有一条测试</td></tr>
+    <tr><td><code>emrg/server/remote_config.py</code>（新）</td><td>令牌读写、条件 GET、PUT、30 秒轮询</td><td>单测覆盖 401 / 409 / 422 / 超时</td></tr>
+    <tr><td><code>emrg/server/__main__.py:231</code></td><td>启动时取配置；失败按第 11 节第 2 条报错退出</td><td>拿假服务端跑一遍启动</td></tr>
+    <tr><td><code>emrg/server/config_reload.py</code></td><td>应用器不动，输入端从文件指纹改成 <code>rev</code></td><td>远端改动只应用一次</td></tr>
+    <tr><td><code>emrg/server/daemon.py</code></td><td>新增协议命令 <code>get_config</code> / <code>set_config</code> / <code>login_start</code> / <code>login_poll</code> / <code>logout</code>，形状照现有的 <code>github_status</code> / <code>github_connect</code></td><td>每条命令一个测试</td></tr>
+    <tr><td><code>emrg/gui/main.js:1545</code>、<code>:1583</code></td><td>读写改为经守护进程；保存路径上不再有 <code>writeFileSync(configPath())</code></td><td>远端模式下数到的写次数为 0</td></tr>
+    <tr><td>渲染进程设置页</td><td>复用 <code>AtpLoginDialog.tsx</code> 的设备流界面，换服务地址与文案</td><td>与现状同一个交互</td></tr>
+    <tr><td><code>emrg/client/app.py:2345</code></td><td>只改一句文案：那里写死了 <code>~/.emrg/config.toml</code> 的路径。模型清单本来就是经 <code>list_models</code> 拿的，不用改</td><td>未登录时提示去登录，而不是去改文件</td></tr>
+    <tr><td><code>emrg/client/daemon_manager.py</code></td><td>配置文件 mtime 触发重启这条规则作废：远端改了由轮询应用，不需要重启守护进程</td><td>远端改动后守护进程 pid 不变</td></tr>
+  </tbody>
+</table>
+
+<h2><span class="n">10</span>迁移与回滚</h2>
+<p><strong>迁移</strong>：第一次登录，读本机 <code>config.toml</code> → <code>PUT</code> → <code>GET</code> 回读 → 与原文逐字节比较 → 一致才删本机文件。任何一步不是 2xx 或回读不一致：什么都不删，屏幕上说明哪一步失败。</p>
+<p><strong>回滚</strong>：<code>GET</code> 取回文本写成本机 <code>config.toml</code>、删令牌，文件来源重新生效。这条路径要能在没有服务端的情况下手工做完，所以 <code>GET</code> 的响应是纯 TOML 文本再包一层 <code>rev</code>，不加密、不压缩。</p>
+
+<h2><span class="n">11</span>分步与判据，以及三件现在就要定的事</h2>
+<ol>
+  <li><strong>服务端 app</strong>：三条 curl 走通登录、读、写；<code>/emrg/api/health</code> 返回 200。</li>
+  <li><strong>守护进程取配置</strong>：登录后守护进程能用服务端配置跑通一轮工具循环，本机没有 <code>config.toml</code>。</li>
+  <li><strong>客户端改读写</strong>：GUI 与 TUI 的设置页读写都经守护进程，本机始终不出现 <code>config.toml</code>。</li>
+  <li><strong>迁移</strong>：按第 10 节走完并把旧文件删掉。</li>
+  <li><strong>守卫与文档</strong>：下面的测试进 CI，<code>Agent.md</code> 的配置一节改写成服务端说法。</li>
+</ol>
+<p>三条必须宿主点头的，前三条不点头第 2 步也能开工，第 4 步不能：</p>
+<table>
+  <thead><tr><th>问题</th><th>建议</th><th>代价</th></tr></thead>
+  <tbody>
+    <tr><td>本机专属的键不能跟着账号走</td><td><code>[sandbox] pwsh_path</code> 这类键放本机 <code>~/.emrg/global/machine.toml</code>，取回服务端配置后覆盖上去</td><td>多一个文件，换来配置能跨机器用</td></tr>
+    <tr><td>断网就起不来</td><td>起不来，并且在客户端屏幕上写清楚试的是哪个地址、拿到什么状态，而不是一句「启动超时」</td><td>备选是本机留一份只读快照，那「本地不再保留」就不成立</td></tr>
+    <tr><td>两台机器同时改</td><td><code>rev</code> + <code>if_rev</code>：后写的被 409 挡住，拿回服务端当前的 <code>rev</code> 与文本，界面提示「另一台设备刚改过，已重新读入」，不静默覆盖</td><td>需要一句界面文案，先给默认值</td></tr>
+  </tbody>
+</table>
+<p class="warn">还有一件前置：GitHub OAuth App 得有人注册，<code>client id</code> 与 <code>client secret</code> 进服务器的环境变量。这一步只有宿主能做，做不了第 1 步就停在 503。</p>
+
+<h2><span class="n">12</span>守卫</h2>
+<p><code>apps/emrg</code> 里每条接口一个 Rust 测试：<code>rev</code> 递增、409 带当前 <code>rev</code>、422 拒收解析不了的 TOML、413 拒收超大请求、401 拒收坏令牌、缺 client id 时 <code>ready:false</code>、<code>nest("/emrg")</code> 下前缀正确（不 nest 的测试会让前缀永远是空串，正好把这个错误放过去）。</p>
+<p>EMRG 这边 <code>tests/test_remote_config.py</code>：令牌文件权限 0600；远端模式下本机不写 <code>config.toml</code>（数写入次数，不是看一眼文件内容）；409 以拒绝呈现而不是覆盖；轮询一次只应用一次。现有 <code>tests/test_config.py</code> 的文件来源测试保持绿——文件来源不能因为搬家就没人测了。</p>
+
+<h2><span class="n">13</span>风险</h2>
+<ul>
+  <li><strong>服务器只有一个进程</strong>：它挂了，所有实例都拿不到配置。这是单容器方案的代价，写在这里而不是假装没有。</li>
+  <li><strong>服务器上存着每人的 <code>api_key</code></strong>：上面已说清边界（0600、明文、不加密）。</li>
+  <li><strong>一个 <code>rev</code> 冲突就是一屏提示</strong>：两台机器轮着改会反复 409。先按「提示 + 重新读入」做，别做自动合并。</li>
+</ul>
+
+<h2><span class="n">14</span>出处</h2>
+<ul class="src">
+  <li>宿主 2026-11-30：「服务端在 argszero/apps 里加一个 apps/emrgapi 这个不对，和官网放到一起。你看一下会话 ios-app-task 里，其他既有官网、又有后端服务的 ios app 怎么做的。」——本版第 4 节整节是照这句话改的。</li>
+  <li>同仓对照：<code>apps/ownertag/src/lib.rs:63</code>（<code>AppResult&lt;Router&gt;</code>）、<code>apps/yimian/src/lib.rs:88</code> 与 <code>apps/lamppost/src/lib.rs:78</code>（有配置仍返回 <code>Router</code>）、<code>crates/server/src/registry.rs:24</code>–<code>:92</code>。</li>
+  <li>平台规矩：<code>apps/README.md</code> 与仓根 <code>README.md:45</code>、<code>:80</code>、<code>:91</code>–<code>:94</code>。</li>
+  <li>设备流形状：<code>emrg/gui/atp_login.js:109</code>、<code>:143</code>（<code>POST /api/auth/github/device/code</code>、<code>/token</code>）。</li>
+  <li>本机读写点：<code>emrg/config.py:557</code>、<code>:616</code>；<code>emrg/server/__main__.py:231</code>；<code>emrg/server/daemon.py:1135</code>、<code>:1141</code>、<code>:1605</code>；<code>emrg/server/config_reload.py:66</code>；<code>emrg/gui/main.js:1545</code>、<code>:1583</code>；<code>emrg/client/app.py:2345</code>。</li>
+  <li>版式：本文的样式表与 <code>&lt;doc-page&gt;</code> 打印分页组件逐字取自同仓族的 <code>docs/shenbi-gateway/20261128-runtime-agent应用知识查询工具设计.html</code>，单文件、无外链、不联网。</li>
+</ul>
+
+</doc-page>
+<script>
+/* BEGIN USAGE */
+/**
+ * <doc-page> — paged-document shell for printable HTML.
+ *
+ * FIRST, decide how the document paginates — up front, before building:
+ *
+ * - FLOWING document (the default): write the whole document as one
+ *   normal HTML flow inside <doc-page>; the browser's print engine
+ *   splits it onto pages at export. Use for long-form documents with a
+ *   single text flow: reports, memos, letters, essays.
+ * - EXPLICIT pagination: a fixed set of pre-paginated pages, one
+ *   <section class="page"> child per page. Use when the user asks for a
+ *   specific page count, or the design implies one: a one-page resume, a
+ *   two-sided flier, a poster, a certificate, a brochure — any richly
+ *   laid-out document without a single text flow.
+ * - If in doubt, ask the user as part of the build.
+ *
+ * PAGE SIZING — paper differs by country (letter vs A4), so the printed
+ * sheet is not one fixed truth:
+ * - FLOWING documents pin NO paper size: the print engine paginates
+ *   onto the user's real paper, and the content reflows to it.
+ * - EXPLICITLY PAGINATED documents print each page at a FIXED page box
+ *   with overflow hidden — letter by default, size="a4" for a clearly
+ *   metric user, the user's chosen paper when they export. Design each
+ *   page to FILL that box, fitting letter and A4 alike without overlap.
+ * - width/height pin an explicit fixed size, ONLY when the user gives
+ *   one.
+ * Never write your own @page rule or hard-code paper dimensions in the
+ * content.
+ *
+ * Sizing modes (attributes):
+ *   (none)                      — portrait: flowing docs use the user's
+ *           paper; explicitly paginated pages use the named size box
+ *           (letter unless size="a4")
+ *   orientation="landscape"     — the same, landscape
+ *   width / height              — explicit fixed size, ONLY when the user
+ *           gives one (e.g. width="22in" height="30in" for a 22×30
+ *           poster): the page IS the design's size, printed at true
+ *           dimensions (or scaled onto the user's paper at print time).
+ *           Any absolute CSS length: px/in/mm/cm/pt/pc.
+ * The component announces the chosen mode to the host app at runtime (a
+ * meta tag it injects), so the print path can inject the user's true
+ * paper size.
+ *
+ * On screen the document renders on a desk background: a flowing
+ * document as one tall scrolling sheet (Google Docs' pageless view);
+ * explicitly paginated documents as one card per page.
+ *
+ * EXPLICIT pagination usage:
+ *   <style>doc-page:not(:defined){visibility:hidden}</style>
+ *   <doc-page>
+ *     <section class="page" id="p1">…one page's design…</section>
+ *     <section class="page" id="p2">…</section>
+ *   </doc-page>
+ *   <script src="doc-page.js"><\/script>
+ * How the page box works, concretely: each .page prints as ONE full-bleed
+ * sheet at a FIXED physical size — letter by default (set size="a4" for
+ * a clearly metric user), the user's chosen paper when they export —
+ * with overflow hidden. Nothing scrolls and nothing reflows onto a next
+ * sheet: content that misses the box is CLIPPED. Design each page to
+ * FILL that page box, and to fit it — letter and A4 alike — without
+ * overlap. Each page is a size container; don't size anything in
+ * viewport units (they track the window, not the page), and never set
+ * width or height on the .page section itself (the component sizes the
+ * page box; an authored height like 100% is meaningless at print and is
+ * overridden). The component owns the page box, the screen card chrome,
+ * and the page breaks (never add your own break-before/after). Don't mix
+ * .page sections with flowing content or header/footer slots in the same
+ * document.
+ *
+ * FLOWING usage:
+ *   <style>doc-page:not(:defined){visibility:hidden}</style>
+ *   <doc-page margin="0.75in">
+ *     <h1>Title</h1>
+ *     <p>…body…</p>
+ *   </doc-page>
+ *   <script src="doc-page.js"><\/script>
+ * There is no manual page-splitting — the browser's print engine
+ * paginates at export. Standard break-hygiene rules (`break-inside:
+ * avoid` on figures, code blocks, images and table rows; `orphans/
+ * widows: 3`) are applied so paragraphs and groups split cleanly. On
+ * screen and at print, headings default to `text-wrap: balance` and
+ * body text to `text-wrap: pretty`; the defaults have zero specificity,
+ * so any text-wrap you declare wins.
+ *
+ * Other attributes:
+ *   size    — letter | a4 | legal (default letter). Flowing documents:
+ *           preview proportion only — it does NOT pin their printed
+ *           paper (the print dialog's paper governs); leave it alone
+ *           there. Explicitly paginated documents: it sets the page box
+ *           the cards and the pinned @page share (the export dialog's
+ *           choice overrides both at print) — set size="a4" for a
+ *           clearly metric user. Scaled-fit: names the sheet the fit is
+ *           computed against, same a4-for-metric-users advice.
+ *   content-width / content-height — the design's own fixed dimensions
+ *           (CSS lengths), for scaling a fixed-size design ONTO the
+ *           named sheet: content lays out at exactly this size, and the
+ *           component scales it to fit that sheet's printable area
+ *           (centered horizontally, top-aligned; the export dialog
+ *           re-fits to the user's actual paper choice where available).
+ *           Both must be set; they do not change the page box. For pages
+ *           WITHOUT running header/footer slots.
+ *   margin  — printable inset on every page of a FLOWING document
+ *           (default 0.75in); margin="0" makes pages full-bleed.
+ *           Explicitly paginated pages are always full-bleed.
+ *
+ * Running header/footer (flowing documents only): give an element
+ * `slot="header"` or `slot="footer"` and it repeats on every printed
+ * page via `position: fixed`. To keep body text from sliding under it,
+ * the component prints inside a single-cell table whose <thead>/<tfoot>
+ * are spacers sized to the header/footer height — browsers repeat
+ * thead/tfoot on every page, so each sheet's content starts below the
+ * header and ends above the footer. On screen the header/footer render
+ * once at the top/bottom of the sheet.
+ *
+ * At print the component injects `@page { margin: 0 }` (which leaves
+ * Chrome no margin box to draw its date/URL/page-count header in) and
+ * moves the visual margin onto the sheet's own padding. It also marks
+ * the document as owning its print CSS (a
+ * `meta[name="omelette-owns-print"]` it injects at runtime), so the
+ * PDF export never injects page-geometry CSS of its own on top.
+ *
+ * Print best practices for the content you author:
+ * - Multi-column text: use CSS columns (`column-count` +
+ *   `column-gap`), never side-by-side flex/grid columns — only real
+ *   CSS columns flow and break across pages. `column-span: all` lets
+ *   a heading span the columns; `hyphens: auto` (needs `lang` on
+ *   the html element) keeps narrow columns readable.
+ * - Page breaks in flowing documents: `break-before: page` on an
+ *   element that must start a new page (a chapter, an appendix). Add
+ *   your own kept-together blocks (callouts, stat tiles, cards) to a
+ *   `break-inside: avoid` rule, and keep each one shorter than a page.
+ * - Extend `orphans: 3; widows: 3` to any custom text blocks you add
+ *   (p and li are covered by default).
+ * - Give long tables a <thead> — browsers repeat it on every printed
+ *   page.
+ * - No `position: fixed`/`sticky` and no viewport units in content:
+ *   fixed elements stamp every printed page (running headers/footers go
+ *   in the component's slots) and `100vh` mis-sizes at print.
+ *
+ * Author content as static HTML so the user can click-to-edit any text
+ * directly. Do not set width/padding/background on the document body —
+ * the component owns the sheet box.
+ */
+/* END USAGE */
+
+(() => {
+  const PAPER = {
+    letter: ['8.5in', '11in'],
+    a4: ['210mm', '297mm'],
+    legal: ['8.5in', '14in'],
+  };
+  const CSS_LENGTH = /^\d+(\.\d+)?(px|in|mm|cm|pt|pc)$/;
+  // Unitless "0" is a valid CSS length and the natural way to write
+  // margin="0"; normalise it to 0px so max()/calc() (which reject a bare
+  // number) keep working.
+  const safeLen = (v, fb) => {
+    v = (v || '').trim();
+    return v === '0' ? '0px' : CSS_LENGTH.test(v) ? v : fb;
+  };
+  // WebKit (Safari and every iOS browser shell) never repeats a table's
+  // thead/tfoot on printed pages (WebKit bug 17205), so the spacer-borne
+  // vertical margins of a FLOWING document reach only the first page
+  // there. Engine check, not browser check: vendor is 'Apple Computer,
+  // Inc.' exactly for WebKit and 'Google Inc.' for Blink.
+  const WK_PRINT = /apple/i.test(navigator.vendor || '');
+  // CSS length → px number (CSS absolute units are exact: 1in = 96px).
+  // Returns NaN for anything safeLen would reject — callers gate on it.
+  const PX_PER = { px: 1, in: 96, mm: 96 / 25.4, cm: 96 / 2.54, pt: 96 / 72, pc: 16 };
+  const toPx = (v) => {
+    const m = /^(\d+(?:\.\d+)?)(px|in|mm|cm|pt|pc)$/.exec((v || '').trim());
+    return m ? parseFloat(m[1]) * PX_PER[m[2]] : NaN;
+  };
+
+  const stylesheet = `
+    :host {
+      position: relative;
+      display: block;
+      /* When the viewport is narrower than the page, grow to wrap the
+       * sheet (plus this padding) instead of staying viewport-width, so
+       * the desk background and right margin reach the sheet's far edge
+       * in the horizontal scroll. */
+      min-width: max-content;
+      min-height: 100vh;
+      background: #f5f5f4;
+      padding: 48px 24px;
+      box-sizing: border-box;
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      --doc-page-w: 8.5in;
+      --doc-page-h: 11in;
+      --doc-page-margin: 0.75in;
+      --doc-hdr-h: 0px;
+      --doc-ftr-h: 0px;
+      --doc-hdr-pad: 0px;
+      --doc-ftr-pad: 0px;
+    }
+    .sheet {
+      width: var(--doc-page-w);
+      margin: 0 auto;
+      background: #fff;
+      box-shadow: 0 2px 10px rgba(20, 20, 19, 0.12);
+      border-radius: 7px;
+      box-sizing: border-box;
+      padding: var(--doc-page-margin);
+    }
+    .frame { width: 100%; border-collapse: collapse; }
+    /* Scaled-fit mode (content-width/content-height): the inner .fit box
+     * lays the content out at its authored fixed size and scales it onto
+     * the printable area; .fit-box reserves the scaled footprint in flow
+     * (transforms don't affect layout) and centers it. Without the mode,
+     * both divs are unstyled block pass-throughs. */
+    /* Explicit pagination: direct .page children are the pages. The sheet
+     * becomes a transparent stack and each page carries the card look on
+     * screen; at print each page is exactly one full-bleed sheet. The
+     * ::slotted defaults are deliberately weak (document CSS wins), so
+     * authored page styling can override any of this. */
+    .sheet.paginated {
+      background: transparent;
+      box-shadow: none;
+      border-radius: 0;
+      padding: 0;
+    }
+    .paginated ::slotted(.page) {
+      position: relative;
+      display: block;
+      width: 100%;
+      aspect-ratio: var(--doc-page-ar);
+      container-type: size;
+      overflow: hidden;
+      box-sizing: border-box;
+      background: #fff;
+      border-radius: 7px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+      print-color-adjust: exact;
+      -webkit-print-color-adjust: exact;
+      break-inside: avoid;
+    }
+    .paginated ::slotted(.page:not(:first-child)) { margin-top: 1rem; }
+    @media print {
+      .sheet.paginated { padding: 0; }
+      /* The flowing-document vertical inset lives on the repeating
+       * thead/tfoot spacers, not the sheet padding — they must go too,
+       * or each full-sheet .page is pushed ~margin down and spills onto
+       * a second sheet. Paginated pages are full-bleed by definition
+       * (content owns its insets). */
+      .sheet.paginated .hdr-space,
+      .sheet.paginated .ftr-space { height: 0; }
+      .paginated ::slotted(.page) {
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        margin: 0 !important;
+        /* Physical page-box sizing, no viewport units: Safari resolves
+         * 100vh against the window, not the page box, so a vh-sized card
+         * paginates wrong there. --doc-page-w/h are the named size by
+         * default and are overridden to the user's chosen paper by the
+         * export path, so every card is exactly one sheet either way.
+         * Width + height (same source values as @page size) rather than
+         * width + aspect-ratio: the ratio is a 6-decimal rounding of the
+         * same division, and a few millionths of overflow would spill a
+         * blank sheet after every page. The screen-only aspect-ratio
+         * (preview proportions) must not leak into print. cqh typography
+         * tracks the same box.
+         *
+         * Every declaration is !important: per CSS Scoping, unimportant
+         * shadow ::slotted rules LOSE to the document context, so a page
+         * section's authored inline style would silently beat this print
+         * geometry. A model-authored height:100% did exactly that — the
+         * percentage resolves as auto in the all-auto print ancestry, the
+         * base rule's size containment turns auto into ZERO, and
+         * overflow:hidden then paints nothing: a blank PDF with perfect
+         * page boxes. At print the component's geometry is the design's
+         * whole contract, so it must win over any authored sizing. */
+        aspect-ratio: auto !important;
+        width: var(--doc-page-w) !important;
+        height: var(--doc-page-h) !important;
+        overflow: hidden !important;
+      }
+      .paginated ::slotted(.page:not(:first-child)) {
+        break-before: page !important;
+        margin-top: 0 !important;
+      }
+    }
+    .fit-mode .fit-box {
+      width: calc(var(--doc-fit-w) * var(--doc-fit-scale));
+      height: calc(var(--doc-fit-h) * var(--doc-fit-scale));
+      margin: 0 auto;
+      break-inside: avoid;
+    }
+    /* Monolithic at print: Blink slices a transform-scaled child at
+     * fragmentainer boundaries mapped in UNSCALED layout coordinates
+     * (transforms are paint-time), so the .fit box (authored size, e.g.
+     * 1400x990) gets cut at the page's free block space and spills onto
+     * a second sheet even though its SCALED footprint fits the page by
+     * construction. overflow:hidden makes .fit-box a scroll container —
+     * monolithic under fragmentation (css-break-3) — so the scaled
+     * content prints atomically on one sheet. No clipping for content
+     * within the authored box: .fit-box is calc-sized to exactly the
+     * scaled footprint. (Content that bleeds past content-width/height
+     * is clipped at the footprint — fit mode's contract; it previously
+     * painted beyond it at print.) Print-only, so the screen rendering
+     * keeps visible overflow for editor affordances.
+     * The export path injects the same rule into frozen copies
+     * (print-eval.ts om-print-fit-contain). The .fit-mode scope is
+     * load-bearing: .fit-box wraps slotted content in EVERY mode, and an
+     * unscoped overflow:hidden would make whole flowing documents
+     * monolithic (one truncated sheet). overflow:hidden, never clip —
+     * clip is not a scroll container, so not monolithic. */
+    @media print {
+      .fit-mode .fit-box { overflow: hidden; }
+    }
+    .fit-mode .fit {
+      width: var(--doc-fit-w);
+      height: var(--doc-fit-h);
+      transform: scale(var(--doc-fit-scale));
+      transform-origin: top left;
+    }
+    .frame td, .frame th { padding: 0; text-align: left; font-weight: inherit; }
+    .hdr-space { height: var(--doc-hdr-h); }
+    .ftr-space { height: var(--doc-ftr-h); }
+    ::slotted([slot="header"]),
+    ::slotted([slot="footer"]) { display: block; box-sizing: border-box; }
+    @media print {
+      :host { background: none; padding: 0; min-width: 0; min-height: 0; }
+      .sheet {
+        width: auto; margin: 0; box-shadow: none; border-radius: 0;
+        padding: 0 var(--doc-page-margin);
+      }
+      /* The thead/tfoot spacers repeat on every page, so they carry the
+       * vertical page margin (which the sheet's own padding cannot, since
+       * that padding is consumed once on the first/last page). The running
+       * header/footer are fixed inside that band. */
+      /* The 0.35in is breathing room between a running header/footer and
+       * the body; without one the spacer is exactly the page margin, so a
+       * margin="0" full-bleed document gets truly full-bleed pages. */
+      .hdr-space { height: max(var(--doc-page-margin), calc(var(--doc-hdr-h) + var(--doc-hdr-pad))); }
+      .ftr-space { height: max(var(--doc-page-margin), calc(var(--doc-ftr-h) + var(--doc-ftr-pad))); }
+      /* WebKit flowing documents: @page carries the vertical margin (see
+       * _syncPrintPageRule), so the spacers keep only whatever a running
+       * header/footer needs BEYOND it — page 1 would otherwise double its
+       * top inset. Paginated sheets already zero their spacers above. */
+      .sheet.wk-print:not(.paginated) .hdr-space { height: max(0px, calc(max(var(--doc-page-margin), calc(var(--doc-hdr-h) + var(--doc-hdr-pad))) - var(--doc-page-margin))); }
+      .sheet.wk-print:not(.paginated) .ftr-space { height: max(0px, calc(max(var(--doc-page-margin), calc(var(--doc-ftr-h) + var(--doc-ftr-pad))) - var(--doc-page-margin))); }
+      ::slotted([slot="header"]) {
+        position: fixed; top: 0; left: 0; right: 0; margin: 0;
+        padding: calc(var(--doc-page-margin) * 0.45) var(--doc-page-margin) 0;
+      }
+      ::slotted([slot="footer"]) {
+        position: fixed; bottom: 0; left: 0; right: 0; margin: 0;
+        padding: 0 var(--doc-page-margin) calc(var(--doc-page-margin) * 0.45);
+      }
+    }
+  `;
+
+  class DocPage extends HTMLElement {
+    static get observedAttributes() {
+      return ['size', 'width', 'height', 'margin', 'orientation', 'content-width', 'content-height'];
+    }
+
+    constructor() {
+      super();
+      this._root = this.attachShadow({ mode: 'open' });
+      this._mo = typeof MutationObserver === 'function'
+        ? new MutationObserver(() => this._scheduleMeasure())
+        : null;
+    }
+
+    /** The named paper's [w, h], swapped when orientation="landscape".
+     *  Only the named size swaps — explicit width/height are exact values
+     *  the author already oriented. */
+    _paperSize() {
+      const named = PAPER[(this.getAttribute('size') || '').toLowerCase()] || PAPER.letter;
+      const landscape =
+        (this.getAttribute('orientation') || '').trim().toLowerCase() === 'landscape';
+      return landscape ? [named[1], named[0]] : named;
+    }
+    get pageWidth() {
+      return safeLen(this.getAttribute('width'), this._paperSize()[0]);
+    }
+    get pageHeight() {
+      return safeLen(this.getAttribute('height'), this._paperSize()[1]);
+    }
+    get pageMargin() { return safeLen(this.getAttribute('margin'), '0.75in'); }
+
+    /** Scaled-fit mode's content box [w, h] as CSS lengths, or null when
+     *  the mode is off (either attribute missing/invalid/zero — a partial
+     *  declaration falls back to normal flow rather than guessing). */
+    _contentFit() {
+      const w = safeLen(this.getAttribute('content-width'), null);
+      const h = safeLen(this.getAttribute('content-height'), null);
+      if (!w || !h) return null;
+      const wPx = toPx(w), hPx = toPx(h);
+      return wPx > 0 && hPx > 0 ? [w, h, wPx, hPx] : null;
+    }
+
+    connectedCallback() {
+      if (!this._sheet) this._render();
+      this._syncSize();
+      this._syncPrintPageRule();
+      this._ensureTextWrapDefaults();
+      this._ensureOwnsPrintMeta();
+      this._syncFixedSizeMeta();
+      this._syncPrintSizingMeta();
+      if (this._mo) this._mo.observe(this, {
+        subtree: true, childList: true, characterData: true, attributes: true,
+      });
+      this._onResize = () => this._scheduleMeasure();
+      window.addEventListener('resize', this._onResize);
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(() => this._scheduleMeasure());
+      }
+      this._scheduleMeasure();
+    }
+
+    disconnectedCallback() {
+      window.removeEventListener('resize', this._onResize);
+      if (this._mo) this._mo.disconnect();
+      if (this._raf) { cancelAnimationFrame(this._raf); this._raf = null; }
+      // Drop the head rules when the last doc-page leaves, so a deleted
+      // document's @page geometry and text-wrap defaults can't apply to
+      // whatever replaces it.
+      const survivor = document.querySelector('doc-page');
+      if (!survivor) {
+        ['doc-page-print', 'doc-page-text-wrap', 'doc-page-owns-print', 'doc-page-fixed-size', 'doc-page-print-sizing'].forEach((id) => {
+          const tag = document.getElementById(id);
+          if (tag) tag.remove();
+        });
+        // A live deck-stage deferred its own print-sizing meta to ours —
+        // hand the page-global meta over so the deck isn't left unmarked.
+        const deck = document.querySelector('deck-stage');
+        if (deck && typeof deck._ensurePrintSizingMeta === 'function') {
+          deck._ensurePrintSizingMeta();
+        }
+      } else {
+        // A departed owner hands each page-global meta to whatever
+        // doc-page remains (or it's removed).
+        if (typeof survivor._syncFixedSizeMeta === 'function') {
+          survivor._syncFixedSizeMeta();
+        }
+        if (typeof survivor._syncPrintSizingMeta === 'function') {
+          survivor._syncPrintSizingMeta();
+        }
+      }
+    }
+
+    attributeChangedCallback() {
+      if (!this._sheet) return;
+      this._syncSize();
+      this._syncPrintPageRule();
+      this._syncFixedSizeMeta();
+      this._syncPrintSizingMeta();
+      this._scheduleMeasure();
+    }
+
+    _render() {
+      this._root.innerHTML = `
+        <style>${stylesheet}</style>
+        <style id="vars"></style>
+        <div class="sheet" data-screen-label="Document">
+          <table class="frame" role="presentation">
+            <thead><tr><th><div class="hdr-space"><slot name="header"></slot></div></th></tr></thead>
+            <tbody><tr><td class="body"><div class="fit-box"><div class="fit"><slot></slot></div></div></td></tr></tbody>
+            <tfoot><tr><td><div class="ftr-space"><slot name="footer"></slot></div></td></tr></tfoot>
+          </table>
+        </div>`;
+      this._sheet = this._root.querySelector('.sheet');
+      this._vars = this._root.getElementById('vars');
+    }
+
+    /** Runtime sizing lives in a shadow <style> :host rule, never on the
+     *  light-DOM host element, so serialize-persist can't write it back. */
+    _syncSize(hdrH, ftrH) {
+      // Scaled-fit mode: content at its authored size, scaled onto the
+      // printable area (page minus margins on both axes). The factor is a
+      // plain number var so calc(length * number) stays valid; 4 decimals
+      // keeps the shadow style stable across re-measures. Upscaling is
+      // allowed — print transforms are vector, so text and CSS stay crisp
+      // (raster images soften, which the catalog bullet warns about).
+      const fit = this._contentFit();
+      let fitVars = '';
+      if (fit) {
+        const marginPx = toPx(this.pageMargin) || 0;
+        const availW = toPx(this.pageWidth) - 2 * marginPx;
+        const availH = toPx(this.pageHeight) - 2 * marginPx;
+        const scale = Math.min(availW / fit[2], availH / fit[3]);
+        if (scale > 0 && Number.isFinite(scale)) {
+          fitVars =
+            '--doc-fit-w:' + fit[0] + ';' +
+            '--doc-fit-h:' + fit[1] + ';' +
+            '--doc-fit-scale:' + scale.toFixed(4) + ';';
+        }
+      }
+      this._sheet.classList.toggle('fit-mode', !!fitVars);
+      // Numeric w/h ratio for the paginated page cards' aspect-ratio —
+      // aspect-ratio takes a number, not a length ratio, so compute it
+      // here (CSS length division isn't portable). 6 decimals keeps the
+      // shadow style stable across re-syncs.
+      const arW = toPx(this.pageWidth);
+      const arH = toPx(this.pageHeight);
+      const ar = arW > 0 && arH > 0 ? (arW / arH).toFixed(6) : '0.772727';
+      this._vars.textContent = ':host{' +
+        fitVars +
+        '--doc-page-ar:' + ar + ';' +
+        '--doc-page-w:' + this.pageWidth + ';' +
+        '--doc-page-h:' + this.pageHeight + ';' +
+        '--doc-page-margin:' + this.pageMargin + ';' +
+        '--doc-hdr-h:' + (hdrH || 0) + 'px;' +
+        '--doc-ftr-h:' + (ftrH || 0) + 'px;' +
+        '--doc-hdr-pad:' + (hdrH ? '0.35in' : '0px') + ';' +
+        '--doc-ftr-pad:' + (ftrH ? '0.35in' : '0px') + '}';
+    }
+
+    /** @page is a no-op inside shadow DOM, so the rule lives in <head>.
+     *  Re-appended on every sync so it stays last in source order — the
+     *  @page cascade is source-order per descriptor, so this rule wins
+     *  over any other @page rule in the document.
+     *
+     *  The @page SIZE is pinned where the page box IS part of the design:
+     *  explicit-fixed-size mode (width + height authored), scaled-fit
+     *  mode (the named sheet the fit targets), and explicit pagination
+     *  (the named size the cards share — so card and sheet agree on
+     *  every print path, and the export path's chosen paper overrides
+     *  BOTH with one later rule). For FLOWING documents no paper size is
+     *  emitted at all — the true size comes from the user's preference,
+     *  injected by the export path or chosen in the print dialog — so a
+     *  flowing document never fights the paper it lands on.
+     *  margin: 0 is emitted in every mode: it leaves Chrome no margin box
+     *  to draw its date/URL/page-count header in, and the visual margin
+     *  lives on the sheet's own padding. */
+    _syncPrintPageRule() {
+      const id = 'doc-page-print';
+      let tag = document.getElementById(id);
+      if (!tag) {
+        tag = document.createElement('style');
+        tag.id = id;
+      }
+      document.head.appendChild(tag);
+      // Three print-geometry regimes:
+      // - true-size: the page IS the design — pin its exact size.
+      // - scaled-fit (content-width/height): the fit factor is computed
+      //   against the NAMED paper's printable area, so that paper must
+      //   stay pinned or the scaled content overflows a smaller sheet
+      //   (the export path re-fits and re-pins at print time on top).
+      // - default modes: no paper size — but landscape still needs the
+      //   paper-agnostic 'size: landscape' keyword, because the size
+      //   descriptor is what carries orientation; without it a landscape
+      //   document prints portrait whenever nothing injects a size.
+      const landscape =
+        (this.getAttribute('orientation') || '').trim().toLowerCase() ===
+        'landscape';
+      // Explicit pagination pins the page box to the SAME values that
+      // size the cards (the named size by default, the export path's
+      // chosen paper when its later rule overrides both) — card and
+      // sheet agree on every print path, and a mismatched real paper
+      // shrinks-to-fit in the dialog instead of clipping a Letter card
+      // on A4. Declared before the paginated read below so both derive
+      // from one check.
+      const paginatedNow = this.querySelector(':scope > .page') !== null;
+      const sizeDescriptor = this._trueSizePx()
+        ? 'size: ' + this.pageWidth + ' ' + this.pageHeight + '; '
+        : this._contentFit()
+          ? 'size: ' + this.pageWidth + ' ' + this.pageHeight + '; '
+          : paginatedNow
+            ? 'size: ' + this.pageWidth + ' ' + this.pageHeight + '; '
+            : landscape
+              ? 'size: landscape; '
+              : '';
+      // WebKit never repeats the thead/tfoot spacers that carry a flowing
+      // document's vertical page margins (see WK_PRINT above), so pages
+      // after the first print edge-to-edge there. Carry the VERTICAL
+      // margins on @page for WebKit instead, and the shadow print CSS
+      // trims the first-page spacers by the same amount (.sheet.wk-print
+      // rules). Horizontal inset stays on the sheet's own padding in
+      // every engine. Blink keeps margin: 0 (a nonzero margin there
+      // re-opens the box Chrome draws its header furniture in). One cost,
+      // learned in testing: Safari's own date/URL headers are a USER
+      // dialog setting ("Print headers and footers") that renders in the
+      // margin area when room exists — margin: 0 only suppressed it by
+      // leaving no room, and no CSS controls it. The export dialog's
+      // Safari guide teaches turning the setting off for flowing
+      // documents. Explicitly paginated and fixed-size documents keep
+      // margin: 0 everywhere: their pages ARE the sheet.
+      const wkFlowing =
+        WK_PRINT && !paginatedNow && !this._trueSizePx() && !this._contentFit();
+      const marginDescriptor = wkFlowing
+        ? 'margin: ' + this.pageMargin + ' 0; '
+        : 'margin: 0; ';
+      // Shadow-internal marker (never serialized), kept in lockstep with
+      // the @page decision above: the print CSS trims the first-page
+      // spacers ONLY while @page actually carries the margins — a
+      // true-size or scaled-fit sheet keeps margin: 0 and must keep its
+      // spacers too. Re-synced here so attribute changes and pagination
+      // flips move both together.
+      if (this._sheet) this._sheet.classList.toggle('wk-print', wkFlowing);
+      tag.textContent =
+        '@page { ' + sizeDescriptor + marginDescriptor + '} ' +
+        '@media print { html, body { margin: 0 !important; padding: 0 !important; background: none !important; height: auto !important; overflow: visible !important; } ' +
+        'h1,h2,h3,h4,h5,h6 { break-after: avoid; } ' +
+        'figure,pre,blockquote,img,svg,tr { break-inside: avoid; } ' +
+        'p,li { orphans: 3; widows: 3; } ' +
+        '* { -webkit-print-color-adjust: exact; print-color-adjust: exact; ' +
+        'backdrop-filter: none !important; -webkit-backdrop-filter: none !important; } ' +
+        '*, *::before, *::after { animation-delay: -99s !important; animation-duration: .001s !important; ' +
+        'animation-iteration-count: 1 !important; animation-fill-mode: both !important; ' +
+        'animation-play-state: running !important; transition-duration: 0s !important; } }';
+    }
+
+    /** Typographic defaults for document text: balance headings, avoid
+     *  widowed/orphaned words in body copy (browsers without text-wrap
+     *  support drop the declarations). Zero-specificity via :where() so
+     *  any text-wrap authored on those elements wins; document-level so the
+     *  rules reach the slotted (light DOM) content — shadow styles can't.
+     *  data-omelette-injected marks the tag for the host editor to strip
+     *  at serialize, so it is never written back as authored source. */
+    _ensureTextWrapDefaults() {
+      if (document.getElementById('doc-page-text-wrap')) return;
+      const tag = document.createElement('style');
+      tag.id = 'doc-page-text-wrap';
+      tag.setAttribute('data-omelette-injected', '');
+      tag.textContent =
+        ':where(h1,h2,h3,h4,h5,h6){text-wrap:balance}' +
+        ':where(p,li,blockquote,figcaption){text-wrap:pretty}';
+      document.head.appendChild(tag);
+    }
+
+    /** Declares that this document owns its print CSS. The instant-PDF
+     *  export checks for the meta by NAME PRESENCE alone (content is
+     *  ignored) and skips its automatic print-CSS injections, so the
+     *  component's @page geometry is never overridden by a heuristic.
+     *  data-omelette-injected keeps it out of serialized source. */
+    _ensureOwnsPrintMeta() {
+      if (document.getElementById('doc-page-owns-print')) return;
+      const tag = document.createElement('meta');
+      tag.id = 'doc-page-owns-print';
+      tag.name = 'omelette-owns-print';
+      tag.content = 'true';
+      tag.setAttribute('data-omelette-injected', '');
+      document.head.appendChild(tag);
+    }
+
+    /** This page's valid true-size page box (explicit width AND height)
+     *  as [w, h] px ints, or null when the mode is off. */
+    _trueSizePx() {
+      if (
+        !safeLen(this.getAttribute('width'), null) ||
+        !safeLen(this.getAttribute('height'), null)
+      ) return null;
+      const w = Math.round(toPx(this.pageWidth));
+      const h = Math.round(toPx(this.pageHeight));
+      return w > 0 && h > 0 ? [w, h] : null;
+    }
+
+    /** True-size pages (explicit width AND height) also declare the page
+     *  box as the preview size: the in-app preview reads
+     *  meta[name="omelette-fixed-size"] (content "W,H" in px ints) and
+     *  scales the sheet into view — without it an 18in poster previews at
+     *  true size with scrollbars. Never overrides an author-set meta
+     *  (only the component's own id is managed). The meta is page-global
+     *  while doc-page instances are not, so every sync recomputes the
+     *  page-wide owner — the first connected true-size doc-page — and a
+     *  non-true-size sibling's sync can never delete the owner's meta.
+     *  Removed when no true-size page remains (the owner's disconnect
+     *  re-syncs via any survivor) or when an author-set meta exists. */
+    _syncFixedSizeMeta() {
+      const id = 'doc-page-fixed-size';
+      const own = document.getElementById(id);
+      const authored = document.querySelector(
+        'meta[name="omelette-fixed-size"]:not([data-omelette-injected])'
+      );
+      // The page-wide owner, not this instance: an upgraded true-size page
+      // anywhere in the document keeps the meta alive and sized.
+      let box = null;
+      for (const el of document.querySelectorAll('doc-page')) {
+        box = typeof el._trueSizePx === 'function' ? el._trueSizePx() : null;
+        if (box) break;
+      }
+      if (!box || authored) {
+        if (own) own.remove();
+        return;
+      }
+      const tag = own || document.createElement('meta');
+      tag.id = id;
+      tag.name = 'omelette-fixed-size';
+      tag.content = box[0] + ',' + box[1];
+      tag.setAttribute('data-omelette-injected', '');
+      if (!own) document.head.appendChild(tag);
+    }
+
+    /** This page's print-sizing mode: 'fixed' when an explicit width AND
+     *  height are authored (the page is the design's own size), else the
+     *  default paper in the authored orientation. */
+    _printSizingMode() {
+      if (this._trueSizePx()) return 'fixed';
+      const landscape =
+        (this.getAttribute('orientation') || '').trim().toLowerCase() ===
+        'landscape';
+      return landscape ? 'default-landscape' : 'default-portrait';
+    }
+
+    /** Announces the print-sizing mode to the host app:
+     *  meta[name="omelette-print-sizing"] with content 'default-portrait',
+     *  'default-landscape', or 'fixed' (fixed pages also carry the
+     *  omelette-fixed-size meta with the page box in px). The export path
+     *  probes it to decide what true paper size to inject at print time —
+     *  in the default modes the component emits no paper size of its own.
+     *  Same page-global ownership rules as the fixed-size meta above:
+     *  first connected doc-page owns it, an authored meta is never
+     *  overridden, removed when no doc-page remains. */
+    _syncPrintSizingMeta() {
+      const id = 'doc-page-print-sizing';
+      const own = document.getElementById(id);
+      const authored = document.querySelector(
+        'meta[name="omelette-print-sizing"]:not([data-omelette-injected])'
+      );
+      // A fixed page wins outright (mirroring the fixed-size loop above,
+      // so the two metas can never contradict each other in a mixed
+      // multi-page document); otherwise the first page's mode holds.
+      let mode = null;
+      for (const el of document.querySelectorAll('doc-page')) {
+        if (typeof el._printSizingMode !== 'function') continue;
+        const m = el._printSizingMode();
+        if (m === 'fixed') {
+          mode = m;
+          break;
+        }
+        if (mode === null) mode = m;
+      }
+      if (!mode || authored) {
+        if (own) own.remove();
+        return;
+      }
+      // A deck-stage that connected first injected its own meta and
+      // defers to any existing one — take it over, or the document ends
+      // up with two conflicting injected metas (a doc-page page is the
+      // document; the deck re-ensures its meta if every doc-page leaves).
+      const deckMeta = document.getElementById('deck-stage-print-sizing');
+      if (deckMeta) deckMeta.remove();
+      const tag = own || document.createElement('meta');
+      tag.id = id;
+      tag.name = 'omelette-print-sizing';
+      tag.content = mode;
+      tag.setAttribute('data-omelette-injected', '');
+      if (!own) document.head.appendChild(tag);
+    }
+
+    _scheduleMeasure() {
+      if (this._raf) return;
+      this._raf = requestAnimationFrame(() => { this._raf = null; this._measure(); });
+    }
+
+    /** Slot heights feed the print spacers (--doc-hdr-h / --doc-ftr-h), so
+     *  they re-measure on content mutation, resize, and font load. The
+     *  same pass detects explicit pagination (direct .page children) and
+     *  toggles the sheet between the flowing-document card and the
+     *  page-per-card stack — content edits can add or remove pages at any
+     *  time, so this tracks the same mutations the measurement does. */
+    _measure() {
+      const hdr = this.querySelector(':scope > [slot="header"]');
+      const ftr = this.querySelector(':scope > [slot="footer"]');
+      const wasPaginated = this._sheet.classList.contains('paginated');
+      this._sheet.classList.toggle(
+        'paginated',
+        this.querySelector(':scope > .page') !== null
+      );
+      // The WebKit @page margin is flowing-only, so a pagination flip
+      // must re-emit the rule (content edits can add or remove .page
+      // sections at any time).
+      if (this._sheet.classList.contains('paginated') !== wasPaginated) {
+        this._syncPrintPageRule();
+      }
+      this._syncSize(hdr ? hdr.offsetHeight : 0, ftr ? ftr.offsetHeight : 0);
+    }
+  }
+
+  if (!customElements.get('doc-page')) {
+    customElements.define('doc-page', DocPage);
+  }
+})();
+
+</script>
+</body>
+</html>
