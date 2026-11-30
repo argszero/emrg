@@ -4071,7 +4071,13 @@ class EmrgServer:
                 })
                 return
             session = self._get_or_create_session(session_id, Path(cwd))
-            records = session._read_history()
+            # The transcript, not the compactor's view of it (issue #3283): a client
+            # paging back wants what the conversation said, and `history.jsonl` keeps
+            # only the summary plus a short tail once a compaction has run. Both modes
+            # below read this list, so both reach past the compaction point, and
+            # `record_index` stays an absolute position in the same sequence for each
+            # of them.
+            records = session.read_transcript()
             # ── records mode (rant 2026-09-20T18:58:44) ──────────────────
             # A client replaying a session must show what the live stream
             # showed, so the answer has to be the same material: every message
@@ -4294,7 +4300,13 @@ class EmrgServer:
                 })
                 return
             session = self._get_or_create_session(session_id, Path(cwd))
-            records = session._read_history()
+            # The same sequence the client was handed by `list_history` (#3283), so a
+            # rewind point picked off the displayed transcript is the one cut here. A
+            # cut inside the compacted region is the honest meaning of rewinding there:
+            # those records go back into `history.jsonl`, and the file then starts with
+            # a message rather than a summary, which is what makes the transcript read
+            # agree with it afterwards.
+            records = session.read_transcript()
             if record_index < 0 or record_index >= len(records):
                 await self._send(ws, {
                     "type": "rewind_result",

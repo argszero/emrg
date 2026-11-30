@@ -1071,6 +1071,93 @@ class TestSessionCompact:
         assert "truncated" not in records[-1]
 
 
+class TestReadTranscript:
+    """The interface's history reaches past the last compaction (issue #3283)."""
+
+    def test_a_session_that_was_never_compacted_reads_as_the_model_does(self, tmp_path):
+        session = Session.create(tmp_path)
+        for i in range(4):
+            session.append_message({"role": "user", "content": f"msg {i}"})
+
+        assert session.read_transcript() == session._read_history()
+
+    def test_the_compacted_away_records_come_back_in_order(self, tmp_path):
+        session = Session.create(tmp_path)
+        for i in range(10):
+            session.append_message({"role": "user", "content": f"msg {i}"})
+        session.compact("the last three kept", keep_recent=3)
+
+        transcript = session.read_transcript()
+        assert [r["content"] for r in transcript if r.get("type") != "summary"] == [
+            f"msg {i}" for i in range(10)
+        ]
+
+    def test_the_summary_stays_where_the_compaction_put_it(self, tmp_path):
+        session = Session.create(tmp_path)
+        for i in range(10):
+            session.append_message({"role": "user", "content": f"msg {i}"})
+        session.compact("the last three kept", keep_recent=3)
+
+        # A record `append_message` wrote carries no `type`; a missing one means message,
+        # which is the spelling every reader of this file already uses.
+        assert [r.get("type") or "message" for r in session.read_transcript()] == (
+            ["message"] * 7 + ["summary"] + ["message"] * 3
+        )
+
+    def test_the_model_reads_the_compacted_view_and_not_the_transcript(self, tmp_path):
+        session = Session.create(tmp_path)
+        for i in range(10):
+            session.append_message({"role": "user", "content": f"msg {i}"})
+        session.compact("the last three kept", keep_recent=3)
+
+        assert len(session._read_history()) == 4
+        assert len(session.read_transcript()) == 11
+
+    def test_a_rewind_cut_does_not_come_back(self, tmp_path):
+        session = Session.create(tmp_path)
+        for i in range(10):
+            session.append_message({"role": "user", "content": f"msg {i}"})
+        session.compact("the last three kept", keep_recent=3)
+
+        # The write the rewind handler makes: keep what the client was shown, up to the
+        # cut, and rewrite history.jsonl from it.
+        session._write_history(session.read_transcript()[:5])
+
+        assert [r["content"] for r in session.read_transcript()] == [
+            f"msg {i}" for i in range(5)
+        ]
+
+    def test_a_record_removed_for_its_content_does_not_come_back(self, tmp_path):
+        session = Session.create(tmp_path)
+        for i in range(6):
+            session.append_message({"role": "user", "content": f"msg {i}"})
+        session.compact("the last three kept", keep_recent=3)
+        position = next(
+            i for i, r in enumerate(session.read_transcript())
+            if r.get("content") == "msg 1"
+        )
+
+        assert session.drop_history_records([position]) == 1
+
+        contents = [
+            r["content"] for r in session.read_transcript()
+            if r.get("type") != "summary"
+        ]
+        assert contents == ["msg 0", "msg 2", "msg 3", "msg 4", "msg 5"]
+
+    def test_clearing_a_session_does_not_resurrect_the_archive(self, tmp_path):
+        session = Session.create(tmp_path)
+        for i in range(6):
+            session.append_message({"role": "user", "content": f"msg {i}"})
+        session.compact("the last three kept", keep_recent=3)
+
+        session.clear()
+
+        assert [r["content"] for r in session.read_transcript()] == [
+            "[Session cleared]"
+        ]
+
+
 class TestSessionRename:
     """Tests for Session.rename()."""
 

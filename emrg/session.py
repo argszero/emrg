@@ -545,6 +545,20 @@ DAILY_HISTORY_DIR = "history"
 #: where they are: this module moves one class of file, so it names that class.
 _DAILY_ARCHIVE_NAME = re.compile(r"^history_\d{6}\.jsonl$")
 
+#: The `type` of an archive line that is not a transcript record but a note *about* the
+#: transcript: which records a content removal took out. See `Session.read_transcript`.
+_HISTORY_DROP_TYPE = "history_drop"
+
+
+def _record_digest(record: dict) -> str:
+    """Name a record by its content, so a marker can say which records went away.
+
+    Sorted keys, so the digest is a property of the record and not of the order its
+    fields happened to be written in.
+    """
+    payload = json.dumps(record, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
 
 class Session:
     """Manages a single conversation session on disk.
@@ -1126,6 +1140,112 @@ class Session:
                         logger.warning("corrupt line in history.jsonl, skipping")
         return records
 
+    def _archive_records(self) -> tuple[list[dict], set[str], str]:
+        """Every record the per-day archives hold, oldest first, and what was taken out.
+
+        The archive is append-only — `append_message` writes it and nothing rewrites it —
+        so it is the one place the whole conversation survives a compaction. Two kinds of
+        line are not transcript records and are separated out here: a `history_drop`
+        marker, which names what a removal took out, and a line that does not parse.
+
+        A marker names what it took out in one of two ways. `digests` is the
+        content-removal spelling: a handful of records, named one by one. `before` is the
+        clearing spelling: an instant, and everything written earlier is gone. The second
+        exists because a cleared session can hold thousands of records, and a digest list
+        for them would be a longer line than the conversation it describes.
+
+        Files are read in name order, and `history_YYMMDD` sorts chronologically, so the
+        result is the order the records were written in.
+        """
+        directory = self._history_dir()
+        try:
+            entries = sorted(directory.iterdir())
+        except OSError as exc:
+            logger.warning(
+                "session %s: cannot list %s for reading: %s",
+                self.session_id, directory, exc,
+            )
+            return [], set(), ""
+        records: list[dict] = []
+        dropped: set[str] = set()
+        cut = ""
+        for entry in entries:
+            if not _DAILY_ARCHIVE_NAME.match(entry.name):
+                continue
+            # An open is not a read: on a FIFO it waits for a peer that never comes, and
+            # this read runs on the daemon's event loop, so the block is every session at
+            # once. The kind is asked before the open, the way the rest of this module asks
+            # it — `migrate_daily_archives` reads the same directory under the same rule.
+            if non_regular_kind(entry) is not None:
+                continue
+            try:
+                with open(entry, encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            parsed = json.loads(line)
+                        except json.JSONDecodeError:
+                            logger.warning(
+                                "corrupt line in %s, skipping", entry.name,
+                            )
+                            continue
+                        if not isinstance(parsed, dict):
+                            continue
+                        if parsed.get("type") == _HISTORY_DROP_TYPE:
+                            dropped.update(str(d) for d in parsed.get("digests") or ())
+                            cut = max(cut, str(parsed.get("before") or ""))
+                            continue
+                        records.append(parsed)
+            except OSError as exc:
+                logger.warning("cannot read %s: %s", entry.name, exc)
+                continue
+        return records, dropped, cut
+
+    def read_transcript(self) -> list[dict]:
+        """The conversation as the interface shows it — everything, not only the tail.
+
+        `_read_history` answers the model's question: what does the context hold. A
+        compaction is allowed to shrink that answer. The interface's question is a
+        different one — what did this conversation say — and the per-day archives hold
+        every record ever written, in order, because nothing rewrites them.
+
+        The two are joined at the oldest record `history.jsonl` still holds. Everything
+        the archive has *before* that instant was summarized away by a compaction and
+        belongs in the transcript. Everything from that instant on is taken from
+        `history.jsonl` itself, and that is what keeps a rewind's cut from coming back:
+        a rewind removes a suffix, so the archive's copies of the removed records sit at
+        or after the boundary and are never read. The two writes that can reach further
+        back — `drop_history_records` for a content removal, `clear` for the whole
+        conversation — have no such guarantee, so each names what it took out in a
+        `history_drop` marker, subtracted here: by digest for the records a removal named,
+        by instant for the whole conversation a clear ended.
+
+        A session that has never been compacted reads exactly as `_read_history` does: an
+        empty archive, or one whose records all belong to the live window, contributes no
+        prefix. Compared as strings, which is chronological for the naive local timestamps
+        `append_message` writes.
+        """
+        live = self._read_history()
+        if not live:
+            return []
+        archived, dropped, cut = self._archive_records()
+        boundary = next(
+            (str(r.get("timestamp", "")) for r in live if r.get("type") != "summary"),
+            "",
+        )
+        prefix = [
+            r for r in archived
+            if boundary
+            and str(r.get("timestamp", "")) < boundary
+            and not (cut and str(r.get("timestamp", "")) < cut)
+        ] if archived else []
+        transcript = prefix + live
+        if not dropped:
+            return transcript
+        return [r for r in transcript if _record_digest(r) not in dropped]
+
     def _input_history_path(self) -> Path:
         """Where the prompts the host typed are kept, per session (issue #2349)."""
         return self._dir / "input_history.jsonl"
@@ -1355,14 +1475,70 @@ class Session:
         )
         return len(compacted)
 
+    def _note_dropped_records(
+        self,
+        records: Iterable[dict] = (),
+        *,
+        before: str | None = None,
+    ) -> None:
+        """Name, in the archive, what a write is about to take out of the view.
+
+        The per-day archive is append-only, so it cannot forget a record, and
+        `read_transcript` joins it back onto `history.jsonl`. A removal therefore has to
+        leave its mark where that read looks: a `history_drop` line naming what it took
+        out, which the read subtracts. `records` names them one digest each, which is what
+        a removal of a few records wants. `before` names an instant instead, and everything
+        written earlier is gone — what `clear` wants, since a cleared conversation can hold
+        thousands of records and a digest list for them would be the longer line.
+
+        Written *before* the removal rewrites `history.jsonl`, because the two orders fail
+        differently. A death between the two leaves a record hidden from the interface
+        while the model can still read it — wrong until the next look, and visible. The
+        other order leaves removed content coming back in the interface, which is the
+        failure this exists to prevent: a content removal that leaks.
+
+        A marker that cannot be written is logged, not raised. The removal it describes is
+        still the caller's decision, and refusing it would leave the content in the file
+        the model reads.
+        """
+        digests = sorted({_record_digest(r) for r in records})
+        if not digests and before is None:
+            return
+        marker: dict = {
+            "timestamp": datetime.now().isoformat(),
+            "type": _HISTORY_DROP_TYPE,
+        }
+        if digests:
+            marker["digests"] = digests
+        if before is not None:
+            marker["before"] = before
+        path = self._daily_history_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _refuse_a_non_regular_subject(path)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(marker, ensure_ascii=False) + "\n")
+        except (OSError, NotARegularFile) as exc:
+            logger.warning(
+                "session %s: cannot record %d dropped record(s) in %s: %s",
+                self.session_id, len(digests), path.name, exc,
+            )
+
     def drop_history_records(self, positions: Iterable[int]) -> int:
-        """Remove records at the given positions from history.jsonl.
+        """Remove records at the given positions from the conversation.
 
         Rant 2026-09-29T15:55:44.643795+08:00 (content-risk L2): the only cure for
         a trigger that is a word rather than a replaceable codepoint is taking the
         offending record out of the history, and this is that write. Positions are
-        absolute record indexes, the same handle `list_history include_records`
-        hands out, so a caller that located a record by reading can name it here.
+        absolute record indexes into `read_transcript`, the same handle
+        `list_history include_records` hands out, so a caller that located a record
+        by reading can name it here — a record a compaction took out of
+        `history.jsonl` included, because the interface shows that one too.
+
+        Such a record lives in one of two places. `history.jsonl` loses it in this
+        write; the per-day archive cannot, so the digests go into a drop marker that
+        `read_transcript` subtracts. A record only the archive held leaves no line
+        behind in the live file and is still gone from the transcript.
 
         The message count is recomputed the way `compact` recomputes it
         (message-type records only) rather than decremented: the caller may hand
@@ -1370,15 +1546,24 @@ class Session:
         records is the one that cannot drift from disk. Out-of-range positions are
         ignored, so a stale index removes nothing instead of removing a neighbour.
 
-        Returns the number of records actually removed.
+        Returns the number of records that left the transcript.
         """
-        records = self._read_history()
-        doomed = {p for p in positions if isinstance(p, int) and 0 <= p < len(records)}
-        if not doomed:
+        transcript = self.read_transcript()
+        doomed_positions = sorted(
+            p for p in positions if isinstance(p, int) and 0 <= p < len(transcript)
+        )
+        if not doomed_positions:
             return 0
-        kept = [r for i, r in enumerate(records) if i not in doomed]
-        self._write_history(kept)
-        removed = len(records) - len(kept)
+        taken = [transcript[p] for p in doomed_positions]
+        doomed = {_record_digest(r) for r in taken}
+        records = self._read_history()
+        kept = [r for r in records if _record_digest(r) not in doomed]
+        # The archive keeps every record it ever received, so the removal has to say
+        # which ones it took out — otherwise the transcript read hands them back.
+        self._note_dropped_records(taken)
+        if len(kept) != len(records):
+            self._write_history(kept)
+        removed = len(taken)
         self._message_count = sum(
             1 for r in kept if r.get("type", "message") == "message"
         )
@@ -1465,6 +1650,12 @@ class Session:
             "role": "system",
             "content": "[Session cleared]",
         }
+        # Everything written before this instant leaves the view, and the archive still
+        # holds it — the records a compaction had already summarized away included, which
+        # `history.jsonl` no longer names. Without this mark the transcript read would show
+        # the cleared conversation again from the archive, which is the opposite of what
+        # clearing means.
+        self._note_dropped_records(before=now)
         self._write_history([reset_record])
         self._message_count = 0
         self._updated_at = now
