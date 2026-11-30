@@ -1090,6 +1090,21 @@ _QUEUE_PREVIEW_CHARS = 60
 _HISTORY_PAGE_DEFAULT = 200
 
 
+def _history_page_default(session) -> int:
+    """How many records one answer carries when the client names no limit.
+
+    `_HISTORY_PAGE_DEFAULT` is a floor, not the answer: an answer never shrinks below the
+    live window it replaces. `history.jsonl` is what this read returned before the per-day
+    archives joined it, so a client that does not page — the TUI asks for `include_records`
+    and never reads `has_more` — keeps exactly the reach it had, and the bound falls on the
+    records the archive added rather than on the ones the answer already carried.
+
+    The second read is the live file alone, which is what this handler read in full before
+    the archives existed; the archive is read once, inside `read_transcript`.
+    """
+    return max(_HISTORY_PAGE_DEFAULT, len(session._read_history()))
+
+
 def _queue_preview(prompt: str) -> str:
     """A queued prompt's opening words: one line, short enough for a summary row.
 
@@ -4112,10 +4127,10 @@ class EmrgServer:
             # it renders 80 characters of a message it claims to be showing
             # (measured: a 5064-char assistant message displayed as 81 chars).
             if msg.get("include_records"):
-                # No limit is a page, not everything: see `_HISTORY_PAGE_DEFAULT`.
+                # No limit is a page, not everything: see `_history_page_default`.
                 limit = msg.get("limit")
                 if limit is None:
-                    limit = _HISTORY_PAGE_DEFAULT
+                    limit = _history_page_default(session)
                 offset = msg.get("offset", 0) or 0
                 before_index = msg.get("before_index")
                 total = len(records)
@@ -4244,7 +4259,7 @@ class EmrgServer:
             # carries the rest — the same rule as the records mode above.
             limit = msg.get("limit")
             if limit is None:
-                limit = _HISTORY_PAGE_DEFAULT
+                limit = _history_page_default(session)
             offset = msg.get("offset", 0)
             has_more = False
             if limit is not None:
