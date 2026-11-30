@@ -40,7 +40,7 @@ from typing import Any, Optional
 
 import httpx
 
-from emrg.config import CONFIG_FILE_MODE, auth_file
+from emrg.config import CONFIG_FILE_MODE, auth_file, read_config_text
 from emrg.memory import NotARegularFile
 from emrg.server.atomic import atomic_write_bytes
 from emrg.tools.base import non_regular_kind
@@ -142,6 +142,14 @@ class RemoteConfigError(Exception):
     ``pending`` / ``slow_down`` / ``expired`` / ``denied`` / ``not_enabled``
         The device login's answers (§05), which are steps of one flow rather than
         failures. ``retry_after`` carries the service's interval where it gave one.
+    ``bad_request``
+        A command's own message was unusable — ``set_config`` with no integer ``if_rev``,
+        ``login_poll`` with no ``device_code``. Not the service's answer: nothing was sent.
+    ``unreadable``
+        The local configuration file exists and cannot be read (a directory or a FIFO in
+        its place). Named rather than raised, because the command still has to answer.
+    ``unwritable``
+        The key file could not be written after the service accepted the login.
     """
 
     def __init__(
@@ -173,6 +181,11 @@ class RemoteConfigError(Exception):
         which quotes response text and is for the daemon's log.
         """
         out: dict[str, Any] = {"ok": False, "kind": self.kind, "status": self.status}
+        if self.retry_after is not None:
+            # The login flow's ``pending`` and ``slow_down`` answers carry a length of
+            # time, and it is the service's, not a constant on this side. A client showing
+            # a countdown has nowhere else to get it.
+            out["retry_after"] = self.retry_after
         if self.current is not None:
             out["rev"] = self.current.rev
             out["toml"] = self.current.toml
@@ -622,3 +635,170 @@ def _optional_positive(raw: Any) -> Optional[float]:
     if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
         return float(raw)
     return None
+
+
+# ------------------------------------------------------------------ the protocol commands
+#
+# Issue #3277 item 2: five commands on the daemon, shaped like `github_status` and
+# `github_connect` in `daemon.py` — one message in, one `*_result` frame out.
+#
+# Each is a plain function that **returns the frame's body** and never raises, so the
+# daemon's side is a `to_thread` and a `_send`, and this whole layer is testable against
+# `httpx.MockTransport` with no daemon, no socket and no service. The thread is not
+# decoration: every one of these is a socket read with a ten-second bound, and this
+# daemon's event loop serves every session on the machine.
+#
+# **The token never travels.** A frame says who is logged in, never the key itself. The key
+# file is the one place the token lives; a frame goes to whichever client asked, and the
+# words "which client" have no answer here.
+#
+# Every refusal is a :class:`RemoteConfigError` rendered through
+# :meth:`RemoteConfigError.as_dict` — the shape a client can act on. The response text and
+# the traceback stay in the daemon's log.
+
+
+def command_get_config(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
+    """``get_config`` — the configuration as the daemon would read it, and its source.
+
+    Two sources and one answer, and ``source`` says which the host is looking at:
+    ``service`` when a key file exists (the service is then authoritative, and ``rev`` is
+    the revision a save must name), and ``file`` otherwise — the self-hosted instance,
+    which is why the local file stays a source at all.
+
+    A ``file`` answer carries **no** ``rev``. Zero would be a revision no save could ever
+    match, and a screen rendering it would offer a save that cannot work.
+    """
+    try:
+        auth = read_auth()
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    if auth is None:
+        try:
+            text = read_config_text()
+        except (NotARegularFile, OSError) as exc:
+            return RemoteConfigError("unreadable", detail=str(exc)).as_dict()
+        return {"ok": True, "source": "file", "toml": text, "updated_at": ""}
+    try:
+        revision = RemoteConfig(auth, client=client).fetch()
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    return {
+        "ok": True,
+        "source": "service",
+        "rev": revision.rev,
+        "toml": revision.toml,
+        "updated_at": revision.updated_at,
+    }
+
+
+def command_set_config(
+    toml_text: Any, *, if_rev: Any, client: Optional[httpx.Client] = None
+) -> dict[str, Any]:
+    """``set_config`` — write one revision to the service, and answer the new ``rev``.
+
+    ``if_rev`` is required and must be an ``int``. A save naming no revision is an
+    unconditional overwrite, which is the one outcome the service's concurrency control
+    exists to prevent — so a missing or non-integer value is refused as ``bad_request``
+    rather than defaulted. The caller's next step differs, and it is "send one".
+
+    Without a key file this refuses as ``not_logged_in``. The file is still a *source*
+    (:func:`command_get_config`), but writing it from here needs a TOML serializer this
+    tree does not have; the settings page's save path and what a self-hosted instance saves
+    to are one decision, and they arrive with that page.
+    """
+    if not isinstance(toml_text, str):
+        return RemoteConfigError(
+            "bad_request",
+            detail=f"set_config needs toml text, not {type(toml_text).__name__}",
+        ).as_dict()
+    if not isinstance(if_rev, int) or isinstance(if_rev, bool):
+        return RemoteConfigError(
+            "bad_request", detail=f"set_config needs an integer if_rev, got {if_rev!r}"
+        ).as_dict()
+    try:
+        auth = read_auth()
+        if auth is None:
+            raise RemoteConfigError(
+                "not_logged_in", detail="no key file — this machine has not logged in"
+            )
+        rev = RemoteConfig(auth, client=client).save(toml_text, if_rev=if_rev)
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    return {"ok": True, "rev": rev}
+
+
+def command_login_start(
+    *, base_url: str = DEFAULT_BASE_URL, client: Optional[httpx.Client] = None
+) -> dict[str, Any]:
+    """``login_start`` — the code to show the host, and how long it lives (design §05)."""
+    try:
+        code = request_device_code(base_url, client=client)
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    return {"ok": True, **code}
+
+
+def command_login_poll(
+    device_code: Any,
+    *,
+    base_url: str = DEFAULT_BASE_URL,
+    client: Optional[httpx.Client] = None,
+) -> dict[str, Any]:
+    """``login_poll`` — one step of the login, and the key file when it completes.
+
+    One poll, never a loop. The timer belongs to the client, which is also the only side
+    that can cancel it, so ``pending`` is an answer here rather than something to wait on —
+    and it carries the service's own interval, in seconds, for the client's countdown.
+
+    The frame answers *who* logged in. The token goes to the key file and stays there.
+    """
+    if not isinstance(device_code, str) or not device_code.strip():
+        return RemoteConfigError(
+            "bad_request", detail="login_poll needs the device_code login_start answered"
+        ).as_dict()
+    try:
+        record = poll_device_token(base_url, device_code.strip(), client=client)
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    try:
+        write_auth(record)
+    except (NotARegularFile, OSError) as exc:
+        return RemoteConfigError("unwritable", detail=str(exc)).as_dict()
+    return {
+        "ok": True,
+        "login": record.login,
+        "user_id": record.user_id,
+        "base_url": record.base_url,
+    }
+
+
+def command_logout(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
+    """``logout`` — revoke the token on the service, then forget it here.
+
+    That order is the command. A service this machine cannot reach leaves the key file
+    where it is and the refusal in the frame, so the host can retry; forgetting first would
+    strand a live token on the service that nothing here can revoke.
+
+    Two answers clear the local key even though the service said no:
+
+    * ``unauthorized`` — the token is already dead there, which is the state logout was
+      trying to reach. Keeping it would make every later ``get_config`` fail the same way.
+    * ``bad_token_file`` — the key file cannot be read. Logout is the way out of a broken
+      login too; a corrupt file that blocked it would leave the host with no path back to
+      ``login_start`` except the filesystem.
+    """
+    try:
+        auth = read_auth()
+    except RemoteConfigError as exc:
+        if exc.kind != "bad_token_file":
+            return exc.as_dict()
+        clear_auth()
+        return {"ok": True, "was_logged_in": False, "cleared_unreadable_key": True}
+    if auth is None:
+        return {"ok": True, "was_logged_in": False, "cleared_unreadable_key": False}
+    try:
+        RemoteConfig(auth, client=client).logout()
+    except RemoteConfigError as exc:
+        if exc.kind != "unauthorized":
+            return exc.as_dict()
+    return {"ok": True, "was_logged_in": clear_auth(), "cleared_unreadable_key": False}

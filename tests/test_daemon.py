@@ -6403,3 +6403,60 @@ def test_the_editor_save_needs_the_session_it_resolves_its_policy_from(tmp_path)
         assert len(frames) == 1, frames
         assert "requires session_id and cwd" in frames[0].get("error", ""), frames
     assert not target.exists(), "nothing was written without a session to name"
+
+
+# ── configuration service commands (issue #3277 item 2) ──
+#
+# The command layer is measured in tests/test_remote_config.py. These two measure the part
+# a module test cannot see: the daemon really calls that module (so a replaced command is
+# the one that runs) and the revision the client named really travels.
+
+
+def test_get_config_dispatch_answers_a_result_frame(monkeypatch):
+    import asyncio
+
+    from emrg.server import remote_config as config_service
+
+    server = _make_server()
+    writer = _FakeWriter()
+    monkeypatch.setattr(
+        config_service,
+        "command_get_config",
+        lambda: {"ok": True, "source": "file", "toml": "x = 1\n", "updated_at": ""},
+    )
+
+    asyncio.run(server._process_message({"type": "get_config"}, writer))
+
+    assert len(writer._frames) == 1
+    reply = json.loads(writer._frames[0])
+    assert reply["type"] == "get_config_result"
+    assert reply["ok"] is True
+    assert reply["source"] == "file"
+
+
+def test_set_config_dispatch_passes_the_revision_the_client_named(monkeypatch):
+    import asyncio
+
+    from emrg.server import remote_config as config_service
+
+    server = _make_server()
+    writer = _FakeWriter()
+    seen: dict = {}
+
+    def fake_set_config(toml_text, *, if_rev):
+        seen["toml"] = toml_text
+        seen["if_rev"] = if_rev
+        return {"ok": True, "rev": 5}
+
+    monkeypatch.setattr(config_service, "command_set_config", fake_set_config)
+
+    asyncio.run(
+        server._process_message(
+            {"type": "set_config", "toml": "a = 1\n", "if_rev": 4}, writer
+        )
+    )
+
+    reply = json.loads(writer._frames[0])
+    assert reply["type"] == "set_config_result"
+    assert reply["rev"] == 5
+    assert seen == {"toml": "a = 1\n", "if_rev": 4}

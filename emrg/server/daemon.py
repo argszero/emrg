@@ -88,6 +88,7 @@ from emrg.sandbox.roots import (
     stored_grants,
 )
 from emrg.server import content_risk_probe
+from emrg.server import remote_config as config_service
 from emrg.server.tool_types import ToolResult
 from emrg.server.usage_ledger import UsageLedger
 from emrg.memory import (
@@ -3981,6 +3982,38 @@ class EmrgServer:
             # until the host authorizes in the browser.
             result = await self._github_connect_web_start()
             await self._send(ws, {"type": "github_connect_web_result", **result})
+
+        elif msg_type == "get_config":
+            # issue #3277 item 2: the configuration the daemon would use, and which source
+            # it came from. On a thread because the service call is a socket read with a
+            # ten-second bound, and this loop serves every session on the machine.
+            result = await asyncio.to_thread(config_service.command_get_config)
+            await self._send(ws, {"type": "get_config_result", **result})
+
+        elif msg_type == "set_config":
+            # `if_rev` is the caller's reading of the revision it is replacing; the command
+            # refuses a message without one rather than overwriting whatever is there.
+            result = await asyncio.to_thread(
+                config_service.command_set_config,
+                msg.get("toml", ""),
+                if_rev=msg.get("if_rev"),
+            )
+            await self._send(ws, {"type": "set_config_result", **result})
+
+        elif msg_type == "login_start":
+            result = await asyncio.to_thread(config_service.command_login_start)
+            await self._send(ws, {"type": "login_start_result", **result})
+
+        elif msg_type == "login_poll":
+            # One poll per message: the client owns the timer, so it also owns cancelling.
+            result = await asyncio.to_thread(
+                config_service.command_login_poll, msg.get("device_code", "")
+            )
+            await self._send(ws, {"type": "login_poll_result", **result})
+
+        elif msg_type == "logout":
+            result = await asyncio.to_thread(config_service.command_logout)
+            await self._send(ws, {"type": "logout_result", **result})
 
         elif msg_type == "cancel_queued":
             # Withdraw **one** queued message (issue #3204). Every removal path before

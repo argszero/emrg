@@ -403,3 +403,233 @@ def test_a_health_endpoint_that_is_not_there_is_named_with_its_status():
         rc.service_health("https://svc.test", client=client_for(handler))
     assert caught.value.kind == "bad_response"
     assert caught.value.status == 404
+
+
+# ------------------------------------------------------------------- the protocol commands
+#
+# issue #3277 item 2. Each command is a plain function returning a frame body, so these
+# need no daemon: the daemon's own wiring is measured in tests/test_daemon.py.
+
+
+def key_file() -> Path:
+    """Write a key file where the commands read one, and answer where it landed."""
+    return rc.write_auth(auth())
+
+
+def test_get_config_reads_the_service_when_a_key_file_exists():
+    key_file()
+    handler = lambda request: httpx.Response(200, json=revision(rev=3))
+
+    got = rc.command_get_config(client=client_for(handler))
+
+    assert got["ok"] is True
+    assert got["source"] == "service"
+    assert got["rev"] == 3
+    assert got["toml"] == '[llm]\nmodel = "m"\n'
+    assert got["updated_at"] == "2026-11-30T12:00:00Z"
+    # A frame goes to whichever client asked, so the key itself never travels in one.
+    assert "token" not in got
+
+
+def test_get_config_with_no_key_file_answers_the_local_file_and_no_revision():
+    import emrg.config as cfg_mod
+
+    target = cfg_mod.config_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('file = "source"\n', encoding="utf-8")
+
+    got = rc.command_get_config(client=client_for(lambda request: httpx.Response(500)))
+
+    assert got["ok"] is True
+    assert got["source"] == "file"
+    assert got["toml"] == 'file = "source"\n'
+    # No revision at all: zero would be a number no save could name, and a screen that
+    # rendered it would offer a save button that cannot work.
+    assert "rev" not in got
+
+
+def test_set_config_sends_the_revision_it_was_given_and_answers_the_new_one():
+    key_file()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"rev": 5})
+
+    got = rc.command_set_config("a = 1\n", if_rev=4, client=client_for(handler))
+
+    assert got == {"ok": True, "rev": 5}
+    assert json.loads(seen[0].content) == {"toml": "a = 1\n", "if_rev": 4}
+
+
+@pytest.mark.parametrize("if_rev", [None, "4", True, 4.0])
+def test_set_config_refuses_a_save_that_names_no_revision(if_rev):
+    """A save without a revision is an unconditional overwrite, so it is never sent."""
+    key_file()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"rev": 5})
+
+    got = rc.command_set_config("a = 1\n", if_rev=if_rev, client=client_for(handler))
+
+    assert got["ok"] is False and got["kind"] == "bad_request"
+    assert seen == [], f"a save naming no revision was sent anyway: {seen}"
+
+
+def test_set_config_without_a_key_file_names_the_login():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"rev": 2})
+
+    got = rc.command_set_config("a = 1\n", if_rev=1, client=client_for(handler))
+
+    assert got["ok"] is False and got["kind"] == "not_logged_in"
+    assert seen == []
+
+
+def test_set_config_conflict_answers_the_services_copy_rather_than_writing():
+    key_file()
+    handler = lambda request: httpx.Response(
+        409, json=revision(rev=9, toml_text="theirs = 1\n")
+    )
+
+    got = rc.command_set_config("mine = 1\n", if_rev=4, client=client_for(handler))
+
+    assert got["ok"] is False and got["kind"] == "conflict"
+    assert got["rev"] == 9 and got["toml"] == "theirs = 1\n"
+
+
+def test_login_start_answers_the_code_to_show():
+    handler = lambda request: httpx.Response(
+        200,
+        json={
+            "device_code": "dc",
+            "user_code": "ABCD-1234",
+            "verification_uri": "https://github.com/login/device",
+            "expires_in": 900,
+            "interval": 5,
+        },
+    )
+
+    got = rc.command_login_start(client=client_for(handler))
+
+    assert got["ok"] is True
+    assert got["user_code"] == "ABCD-1234"
+    assert got["verification_uri"] == "https://github.com/login/device"
+    assert got["interval"] == 5
+
+
+def test_login_start_names_a_service_with_no_client_id():
+    got = rc.command_login_start(
+        client=client_for(lambda request: httpx.Response(503, text="no client id"))
+    )
+    assert got["ok"] is False and got["kind"] == "not_enabled"
+
+
+def test_login_poll_writes_the_key_file_and_answers_who_logged_in():
+    handler = lambda request: httpx.Response(
+        200, json={"token": "tok-9", "login": "octocat", "user_id": 42}
+    )
+
+    got = rc.command_login_poll("dc", client=client_for(handler))
+
+    assert got["ok"] is True
+    assert got["login"] == "octocat"
+    assert got["user_id"] == "42"
+    assert "token" not in got, "the key travelled in a frame any client may ask for"
+
+    written = rc.read_auth()
+    assert written is not None and written.token == "tok-9"
+    assert stat.S_IMODE(os.stat(rc.auth_file()).st_mode) == 0o600
+
+
+def test_login_poll_pending_carries_the_interval_and_writes_nothing():
+    handler = lambda request: httpx.Response(202, json={"interval": 7})
+
+    got = rc.command_login_poll("dc", client=client_for(handler))
+
+    assert got["ok"] is False and got["kind"] == "pending"
+    assert got["retry_after"] == 7.0
+    assert rc.read_auth() is None, "a pending poll wrote a key file"
+
+
+def test_login_poll_needs_the_code_it_started_with():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"token": "t"})
+
+    got = rc.command_login_poll("", client=client_for(handler))
+
+    assert got["ok"] is False and got["kind"] == "bad_request"
+    assert seen == []
+
+
+def test_logout_revokes_then_forgets():
+    key_file()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={})
+
+    got = rc.command_logout(client=client_for(handler))
+
+    assert got == {"ok": True, "was_logged_in": True, "cleared_unreadable_key": False}
+    assert seen[0].method == "POST"
+    assert str(seen[0].url) == "https://svc.test/emrg/api/auth/logout"
+    assert rc.read_auth() is None, "logout left a key file behind"
+
+
+def test_logout_with_no_key_file_is_not_an_error():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={})
+
+    got = rc.command_logout(client=client_for(handler))
+
+    assert got == {"ok": True, "was_logged_in": False, "cleared_unreadable_key": False}
+    assert seen == []
+
+
+def test_logout_clears_a_key_the_service_already_rejects():
+    """A dead token is what logout was trying to reach, so it does not stay on disk."""
+    key_file()
+
+    got = rc.command_logout(
+        client=client_for(lambda request: httpx.Response(401, text="revoked"))
+    )
+
+    assert got == {"ok": True, "was_logged_in": True, "cleared_unreadable_key": False}
+    assert rc.read_auth() is None, "a token the service refuses stayed on disk"
+
+
+def test_logout_clears_an_unreadable_key_so_the_host_can_log_in_again():
+    target = rc.auth_file()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("{not json", encoding="utf-8")
+
+    got = rc.command_logout(client=client_for(lambda request: httpx.Response(200)))
+
+    assert got == {"ok": True, "was_logged_in": False, "cleared_unreadable_key": True}
+    assert not target.exists()
+
+
+def test_logout_keeps_the_key_when_the_service_cannot_be_reached():
+    """A token that may still be live is not forgotten before it is revoked."""
+    key_file()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route to the service")
+
+    got = rc.command_logout(client=client_for(handler))
+
+    assert got["ok"] is False and got["kind"] == "unreachable"
+    assert rc.read_auth() is not None, "a live token was forgotten without being revoked"

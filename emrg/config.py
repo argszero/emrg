@@ -417,6 +417,25 @@ def _read_config_text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def read_config_text(path: Optional[Path] = None) -> str:
+    """The configuration file's text, or ``""`` when there is no file at all.
+
+    The one way a reader outside this module may open the file (issue #3277): the daemon's
+    ``get_config`` command shows the configuration the host is running on, and it asks here
+    rather than through ``Path.read_text`` so the kind guard above is the only way in — a
+    FIFO in the file's place would otherwise block a command handler for ever instead of
+    answering.
+
+    A missing file is the fresh-install answer and is returned as empty text. Whether empty
+    text means "no file" or "an empty file" is not a distinction the caller can act on
+    differently: both render as no configuration.
+    """
+    target = config_path() if path is None else Path(path)
+    if not target.exists():
+        return ""
+    return _read_config_text(target)
+
+
 def load_config(path: Optional[Path] = None) -> EmrgConfig:
     """Load EMRG configuration from ~/.emrg/config.toml.
 
