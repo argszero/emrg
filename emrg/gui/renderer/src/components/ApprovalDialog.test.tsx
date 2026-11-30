@@ -16,7 +16,23 @@ import type { PendingApproval } from "../lib/daemonBridge";
 const PENDING: PendingApproval = {
   requestId: "appr-abc123",
   question:
-    "Approve a one-hop sandbox escalation for this command only?\n  read-only → workspace-write\n  justification: npm install",
+    "Approve a one-hop sandbox escalation for this call only?\n  subject: npm install\n  tier: read-only → workspace-write\n  justification: npm install",
+  parts: null,
+  sessionId: "s1",
+};
+
+// 帧里带了各部分的提问（rant 2026-11-30T20:44:24）：命令、档位变化与理由各成一块。
+const PENDING_WITH_PARTS: PendingApproval = {
+  requestId: "appr-abc456",
+  question: "the daemon's own sentence, which the blocks replace",
+  parts: {
+    subject: "npm install --save-dev vitest",
+    fromTier: "workspace-write",
+    toTier: "danger-full-access",
+    fromMeaning: "may write inside the workspace; anything outside it stays read-only",
+    toMeaning: "may write anywhere the process can reach; no fence is left",
+    justification: "the run needs the user's global npm cache",
+  },
   sessionId: "s1",
 };
 
@@ -71,5 +87,42 @@ describe("ApprovalDialog", () => {
   it("界面自己说明「不回答就是拒绝」（宿主不能把超时读成它自己取消了）", () => {
     setup(PENDING);
     expect(screen.getByTestId("approval-hint").textContent).toContain("拒绝");
+  });
+
+  it("帧带 parts → 三块各就各位，命令原样、档名照旧（rant 2026-11-30T20:44:24）", () => {
+    setup(PENDING_WITH_PARTS);
+    // 提问的那句话不再占据整个框：宿主看到的是三块，而不是一段话。
+    expect(screen.queryByTestId("approval-question")).toBeNull();
+    expect(screen.getByTestId("approval-subject").textContent).toContain(
+      PENDING_WITH_PARTS.parts!.subject,
+    );
+    const tier = screen.getByTestId("approval-tier").textContent!;
+    expect(tier).toContain("workspace-write → danger-full-access");
+    expect(screen.getByTestId("approval-reason").textContent).toContain(
+      PENDING_WITH_PARTS.parts!.justification,
+    );
+  });
+
+  it("档位含义用本语言译文；界面不认识的档照搬 daemon 那句", () => {
+    // 中文界面里「放开到什么程度」必须是中文，否则宿主读到的还是原来那点英文。
+    setup(PENDING_WITH_PARTS);
+    const tier = screen.getByTestId("approval-tier").textContent!;
+    expect(tier).toContain("工作区内可以写");
+    expect(tier).toContain("不再有围栏");
+    expect(tier).not.toContain("may write anywhere the process can reach");
+
+    // 一个界面没有译文的档：显示 daemon 发来的那句，而不是把键名当含义。
+    setup({
+      ...PENDING_WITH_PARTS,
+      parts: {
+        ...PENDING_WITH_PARTS.parts!,
+        toTier: "some-future-tier",
+        toMeaning: "a tier this build has never heard of",
+      },
+    });
+    const unknown = screen.getAllByTestId("approval-tier").at(-1)!.textContent!;
+    expect(unknown).toContain("some-future-tier");
+    expect(unknown).toContain("a tier this build has never heard of");
+    expect(unknown).not.toContain("approval.tierMeaning");
   });
 });

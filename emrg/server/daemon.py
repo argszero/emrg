@@ -2281,7 +2281,9 @@ class EmrgServer:
             except Exception:
                 pass  # individual subscriber failure is non-fatal
 
-    async def request_approval(self, session_id: str, question: str) -> bool | None:
+    async def request_approval(
+        self, session_id: str, question: str, parts: dict | None = None,
+    ) -> bool | None:
         """Ask this session's clients a yes/no question and wait for an answer.
 
         Rant 2026-09-29T15:52:38.987951+08:00, requirement 1: the escalation of
@@ -2334,7 +2336,7 @@ class EmrgServer:
         # announced must not be announced a second time with a different word.
         announced = False
         try:
-            await self._broadcast(session_id, {
+            frame = {
                 "type": "approval_request",
                 "session_id": session_id,
                 "request_id": request_id,
@@ -2349,7 +2351,15 @@ class EmrgServer:
                 # either side is edited (issue #1757, requirement 2's client
                 # bound generalised to the client that cannot read Python).
                 "timeout_seconds": escalation.APPROVAL_TIMEOUT_SECONDS,
-            })
+            }
+            # The question's parts ride beside its text, not inside it: a window can
+            # weight the command, the tier change and the reason separately without
+            # parsing the sentence it must not re-word (rant 2026-11-30T20:44:24).
+            # Absent when the caller has no parts, so a channel used by anything
+            # else sends exactly the frame it sent before.
+            if parts is not None:
+                frame["parts"] = parts
+            await self._broadcast(session_id, frame)
             try:
                 answer = await asyncio.wait_for(
                     future, timeout=escalation.APPROVAL_TIMEOUT_SECONDS,
@@ -2445,16 +2455,22 @@ class EmrgServer:
         future.set_result(answer)
         return True
 
-    async def _approval_channel(self, session_id: str):
+    async def _approval_channel(self, session_id: str, parts: dict | None = None):
         """The `ask` callable `approve_escalation` takes, bound to a session.
 
         A factory rather than a method reference because the target session is
         fixed per turn while the channel itself is generic: escalation is the
         first caller, not the only possible one.
+
+        `parts` is the asker's structured account of its own question — for
+        escalation, the command, the tier change and the reason. The askable
+        contract stays `ask(question) -> answer` (every test and every other
+        caller of `request_approval` depends on it), so the parts travel as a
+        bound argument rather than as a change to what `ask` receives.
         """
 
         async def ask(question: str) -> object:
-            return await self.request_approval(session_id, question)
+            return await self.request_approval(session_id, question, parts=parts)
 
         return ask
 
@@ -5029,6 +5045,23 @@ class EmrgServer:
             # a tier the model could name for its own child is not a boundary.
             args["_parent_sandbox"] = req.sandbox
 
+    @staticmethod
+    def _escalation_subject(args: dict) -> str:
+        """What the widening is for, in one readable line.
+
+        The arguments are the only place this fact exists: a shell call names its
+        command, a file call names its path. A call that names neither says so,
+        because an empty field reads as "nothing will run" — the one thing this
+        line must never suggest. Truncated at a length a dialog can show without
+        hiding the fact that there is more.
+        """
+        for key in ("command", "file_path"):
+            value = args.get(key)
+            if isinstance(value, str) and value.strip():
+                text = value.strip()
+                return text if len(text) <= 400 else text[:399] + "…"
+        return "(this call names no command and no path)"
+
     async def _apply_escalation(
         self, tc_name: str, args: dict, session, req: TaskRequest,
     ) -> str | None:
@@ -5071,11 +5104,24 @@ class EmrgServer:
             hop = escalation.validate_hop(current, str(target))
         except escalation.EscalationRefused as e:
             return f"⛔ escalation refused: {e}"
+        # What the host is being asked to open a boundary *for*. The call's own
+        # arguments are the only place that fact exists, and until now nothing
+        # carried it into the question (rant 2026-11-30T20:44:24).
+        subject = self._escalation_subject(args)
+        parts = {
+            "subject": subject,
+            "from_tier": hop.from_mode,
+            "to_tier": hop.to_mode,
+            "from_meaning": escalation.tier_meaning(hop.from_mode),
+            "to_meaning": escalation.tier_meaning(hop.to_mode),
+            "justification": justification or "",
+        }
         outcome = await escalation.approve_escalation(
             current_mode=hop.from_mode,
             target=hop.to_mode,
             justification=justification or "",
-            ask=await self._approval_channel(session.session_id),
+            subject=subject,
+            ask=await self._approval_channel(session.session_id, parts=parts),
             session_id=session.session_id,
         )
         if not outcome.approved:

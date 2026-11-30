@@ -285,8 +285,15 @@ def _record_approval_channel(asked):
     Refusing keeps the harness from running a command: the subject here is that
     the host is asked at all, and a green assertion must not depend on what the
     answer would have been.
+
+    `parts` is accepted and dropped because the real factory binds it
+    (``emrg/server/daemon.py::_approval_channel``): this stand-in has to carry the
+    production signature, or the first caller that hands over the asker's
+    structured account reddens here as a `TypeError` about the fake instead of
+    saying anything about the host's question. What the parts must contain is
+    pinned where they are built, in ``tests/test_sandbox_escalation.py``.
     """
-    async def channel(session_id):
+    async def channel(session_id, parts=None):
         asked.append(session_id)
 
         async def ask(question):
