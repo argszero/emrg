@@ -1074,17 +1074,29 @@ class TestSessionCompact:
 class TestReadTranscript:
     """The interface's history reaches past the last compaction (issue #3283)."""
 
+    @staticmethod
+    def _say(session, count: int) -> None:
+        """Append `count` user messages in the shape the daemon writes them.
+
+        Measured on a day's archive: 672 records, every one carrying a `type`
+        (`context` 9, `message` 141, `tool_result` 522). A test record without one is a
+        record the daemon's projection drops, so writing them that way would test a
+        conversation no client can be shown.
+        """
+        for i in range(count):
+            session.append_message(
+                {"type": "message", "role": "user", "content": f"msg {i}"}
+            )
+
     def test_a_session_that_was_never_compacted_reads_as_the_model_does(self, tmp_path):
         session = Session.create(tmp_path)
-        for i in range(4):
-            session.append_message({"role": "user", "content": f"msg {i}"})
+        self._say(session, 4)
 
         assert session.read_transcript() == session._read_history()
 
     def test_the_compacted_away_records_come_back_in_order(self, tmp_path):
         session = Session.create(tmp_path)
-        for i in range(10):
-            session.append_message({"role": "user", "content": f"msg {i}"})
+        self._say(session, 10)
         session.compact("the last three kept", keep_recent=3)
 
         transcript = session.read_transcript()
@@ -1094,20 +1106,16 @@ class TestReadTranscript:
 
     def test_the_summary_stays_where_the_compaction_put_it(self, tmp_path):
         session = Session.create(tmp_path)
-        for i in range(10):
-            session.append_message({"role": "user", "content": f"msg {i}"})
+        self._say(session, 10)
         session.compact("the last three kept", keep_recent=3)
 
-        # A record `append_message` wrote carries no `type`; a missing one means message,
-        # which is the spelling every reader of this file already uses.
-        assert [r.get("type") or "message" for r in session.read_transcript()] == (
+        assert [r.get("type") for r in session.read_transcript()] == (
             ["message"] * 7 + ["summary"] + ["message"] * 3
         )
 
     def test_the_model_reads_the_compacted_view_and_not_the_transcript(self, tmp_path):
         session = Session.create(tmp_path)
-        for i in range(10):
-            session.append_message({"role": "user", "content": f"msg {i}"})
+        self._say(session, 10)
         session.compact("the last three kept", keep_recent=3)
 
         assert len(session._read_history()) == 4
@@ -1115,8 +1123,7 @@ class TestReadTranscript:
 
     def test_a_rewind_cut_does_not_come_back(self, tmp_path):
         session = Session.create(tmp_path)
-        for i in range(10):
-            session.append_message({"role": "user", "content": f"msg {i}"})
+        self._say(session, 10)
         session.compact("the last three kept", keep_recent=3)
 
         # The write the rewind handler makes: keep what the client was shown, up to the
@@ -1129,8 +1136,7 @@ class TestReadTranscript:
 
     def test_a_record_removed_for_its_content_does_not_come_back(self, tmp_path):
         session = Session.create(tmp_path)
-        for i in range(6):
-            session.append_message({"role": "user", "content": f"msg {i}"})
+        self._say(session, 6)
         session.compact("the last three kept", keep_recent=3)
         position = next(
             i for i, r in enumerate(session.read_transcript())
@@ -1147,8 +1153,7 @@ class TestReadTranscript:
 
     def test_clearing_a_session_does_not_resurrect_the_archive(self, tmp_path):
         session = Session.create(tmp_path)
-        for i in range(6):
-            session.append_message({"role": "user", "content": f"msg {i}"})
+        self._say(session, 6)
         session.compact("the last three kept", keep_recent=3)
 
         session.clear()

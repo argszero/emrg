@@ -1079,6 +1079,16 @@ def build_tool_registry(
 
 _QUEUE_PREVIEW_CHARS = 60
 
+#: How many records a `list_history` answer carries when the client names no limit.
+#:
+#: The read behind it is the whole conversation (issue #3283), where it used to be the
+#: compaction's summary plus a tail: the live `history.jsonl` of this host's own session
+#: holds 118 records and its archives 76,132, and one uncapped answer measured ~172 MB —
+#: past any frame, and past the 5 s a client waits for it. So an absent limit means the
+#: newest window, and `has_more` says the rest is reachable: `before_index` in records
+#: mode, `offset` in the message mode. A client that asks for a number still gets it.
+_HISTORY_PAGE_DEFAULT = 200
+
 
 def _queue_preview(prompt: str) -> str:
     """A queued prompt's opening words: one line, short enough for a summary row.
@@ -4102,7 +4112,10 @@ class EmrgServer:
             # it renders 80 characters of a message it claims to be showing
             # (measured: a 5064-char assistant message displayed as 81 chars).
             if msg.get("include_records"):
+                # No limit is a page, not everything: see `_HISTORY_PAGE_DEFAULT`.
                 limit = msg.get("limit")
+                if limit is None:
+                    limit = _HISTORY_PAGE_DEFAULT
                 offset = msg.get("offset", 0) or 0
                 before_index = msg.get("before_index")
                 total = len(records)
@@ -4225,8 +4238,13 @@ class EmrgServer:
                 })
             # Optional pagination (rant 2026-08-13T14:15:12): limit/offset
             # count from the NEWEST message backwards (offset=0 = latest).
-            # Absent limit = full list (backward compatible, used by /rewind).
+            # An absent limit used to mean the full list, and that was safe only
+            # while a compaction bounded it; the read now reaches the whole
+            # conversation (#3283), so it means the newest page and `has_more`
+            # carries the rest — the same rule as the records mode above.
             limit = msg.get("limit")
+            if limit is None:
+                limit = _HISTORY_PAGE_DEFAULT
             offset = msg.get("offset", 0)
             has_more = False
             if limit is not None:
