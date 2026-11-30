@@ -390,9 +390,15 @@ def test_every_tier_has_a_reading_a_host_can_act_on():
     """The names are the protocol's; each one has to say what it opens.
 
     A tier the vocabulary grows without a sentence would reach a host as a name
-    and nothing else — which is the defect the readings exist to remove.
+    and nothing else — which is the defect these readings exist to remove. So the
+    subject is the vocabulary itself, read from the module that defines it: three
+    names written out here would keep answering green while a fourth tier arrived
+    with no reading at all, which is precisely the case this test is for. The set
+    is compared both ways — a tier with no sentence, and a sentence for a tier the
+    policy no longer has, are one defect seen from two sides.
     """
-    for mode in ("read-only", "workspace-write", DANGER_FULL_ACCESS):
+    assert set(escalation.TIER_MEANINGS) == set(escalation.SANDBOX_MODES)
+    for mode in escalation.SANDBOX_MODES:
         meaning = escalation.tier_meaning(mode)
         assert meaning, f"{mode} has no reading"
         assert mode not in meaning, "the sentence must explain the name, not repeat it"
