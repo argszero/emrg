@@ -1079,6 +1079,31 @@ def build_tool_registry(
 
 _QUEUE_PREVIEW_CHARS = 60
 
+#: How many records a `list_history` answer carries when the client names no limit.
+#:
+#: The read behind it is the whole conversation (issue #3283), where it used to be the
+#: compaction's summary plus a tail: the live `history.jsonl` of this host's own session
+#: holds 118 records and its archives 76,132, and one uncapped answer measured ~172 MB —
+#: past any frame, and past the 5 s a client waits for it. So an absent limit means the
+#: newest window, and `has_more` says the rest is reachable: `before_index` in records
+#: mode, `offset` in the message mode. A client that asks for a number still gets it.
+_HISTORY_PAGE_DEFAULT = 200
+
+
+def _history_page_default(session) -> int:
+    """How many records one answer carries when the client names no limit.
+
+    `_HISTORY_PAGE_DEFAULT` is a floor, not the answer: an answer never shrinks below the
+    live window it replaces. `history.jsonl` is what this read returned before the per-day
+    archives joined it, so a client that does not page — the TUI asks for `include_records`
+    and never reads `has_more` — keeps exactly the reach it had, and the bound falls on the
+    records the archive added rather than on the ones the answer already carried.
+
+    The second read is the live file alone, which is what this handler read in full before
+    the archives existed; the archive is read once, inside `read_transcript`.
+    """
+    return max(_HISTORY_PAGE_DEFAULT, len(session._read_history()))
+
 
 def _queue_preview(prompt: str) -> str:
     """A queued prompt's opening words: one line, short enough for a summary row.
@@ -4071,7 +4096,13 @@ class EmrgServer:
                 })
                 return
             session = self._get_or_create_session(session_id, Path(cwd))
-            records = session._read_history()
+            # The transcript, not the compactor's view of it (issue #3283): a client
+            # paging back wants what the conversation said, and `history.jsonl` keeps
+            # only the summary plus a short tail once a compaction has run. Both modes
+            # below read this list, so both reach past the compaction point, and
+            # `record_index` stays an absolute position in the same sequence for each
+            # of them.
+            records = session.read_transcript()
             # ── records mode (rant 2026-09-20T18:58:44) ──────────────────
             # A client replaying a session must show what the live stream
             # showed, so the answer has to be the same material: every message
@@ -4096,7 +4127,10 @@ class EmrgServer:
             # it renders 80 characters of a message it claims to be showing
             # (measured: a 5064-char assistant message displayed as 81 chars).
             if msg.get("include_records"):
+                # No limit is a page, not everything: see `_history_page_default`.
                 limit = msg.get("limit")
+                if limit is None:
+                    limit = _history_page_default(session)
                 offset = msg.get("offset", 0) or 0
                 before_index = msg.get("before_index")
                 total = len(records)
@@ -4219,8 +4253,13 @@ class EmrgServer:
                 })
             # Optional pagination (rant 2026-08-13T14:15:12): limit/offset
             # count from the NEWEST message backwards (offset=0 = latest).
-            # Absent limit = full list (backward compatible, used by /rewind).
+            # An absent limit used to mean the full list, and that was safe only
+            # while a compaction bounded it; the read now reaches the whole
+            # conversation (#3283), so it means the newest page and `has_more`
+            # carries the rest — the same rule as the records mode above.
             limit = msg.get("limit")
+            if limit is None:
+                limit = _history_page_default(session)
             offset = msg.get("offset", 0)
             has_more = False
             if limit is not None:
@@ -4294,7 +4333,13 @@ class EmrgServer:
                 })
                 return
             session = self._get_or_create_session(session_id, Path(cwd))
-            records = session._read_history()
+            # The same sequence the client was handed by `list_history` (#3283), so a
+            # rewind point picked off the displayed transcript is the one cut here. A
+            # cut inside the compacted region is the honest meaning of rewinding there:
+            # those records go back into `history.jsonl`, and the file then starts with
+            # a message rather than a summary, which is what makes the transcript read
+            # agree with it afterwards.
+            records = session.read_transcript()
             if record_index < 0 or record_index >= len(records):
                 await self._send(ws, {
                     "type": "rewind_result",

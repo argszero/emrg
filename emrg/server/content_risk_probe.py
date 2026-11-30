@@ -283,11 +283,16 @@ def scrub_session(
     the count stale is the defect that comment already records for compaction, and
     it would show the host a conversation longer than the one on disk.
 
-    `session` is duck-typed on purpose (`_read_history` / `drop_history_records`):
+    `session` is duck-typed on purpose (`read_transcript` / `drop_history_records`):
     a test drives a real `Session` on a temporary directory, and no provider is
     reached from here — the caller's `is_refused` owns that.
+
+    The read is the transcript rather than `_read_history`, because the positions
+    `drop_history_records` takes are positions in that sequence (issue #3283): the
+    interface shows the records a compaction summarized away, so a trigger in one of
+    them is a trigger the reader is served, and the search has to be able to name it.
     """
-    records = list(session._read_history())
+    records = list(session.read_transcript())
     index, probes, reason, traces = find_offending_index(
         records, is_refused, max_probes=max_probes
     )
