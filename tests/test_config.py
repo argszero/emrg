@@ -736,3 +736,29 @@ class TestTheConfigFileIsPrivate:
             ensure_config()
 
         assert chmod.call_count == 0, f"chmod reached a file already at the rule: {chmod.call_args_list}"
+
+
+def test_parse_config_is_the_one_parser_both_sources_use(tmp_path):
+    """The file source and the text source build the same object (issue #3277).
+
+    A second source that re-derived the fields would drift the day one of them is
+    touched — the settings page would save a key the daemon never reads — so the reading
+    that catches it is comparing the two objects, not reading either body.
+    """
+    text = (
+        '[llm]\nbase_url = "https://api.example/v1"\napi_key = "sk-test"\n'
+        'model = "m"\nmax_tokens = 1234\nvision = true\n'
+        '[[llm.models]]\nid = "a"\nmodel = "m-a"\n'
+        '[update]\nenabled = false\n'
+        '[client]\ntheme = "dark"\n'
+    )
+    path = tmp_path / "config.toml"
+    path.write_text(text, encoding="utf-8")
+
+    assert cfg_mod.parse_config(text) == load_config(path)
+
+
+def test_the_key_file_sits_beside_the_config_file():
+    """The service's key is a sibling of the file it replaces, named once (issue #3277)."""
+    assert cfg_mod.auth_file().name == "auth.json"
+    assert cfg_mod.auth_file().parent == config_path().parent

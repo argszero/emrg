@@ -331,6 +331,25 @@ def config_path() -> Path:
     return config_dir() / "config.toml"
 
 
+#: The name of the file holding the configuration service's token (issue #3277).
+AUTH_FILE_NAME = "auth.json"
+
+
+def auth_file() -> Path:
+    """Returns where the configuration service's key lives, beside the file it replaces.
+
+    ``~/.emrg/global/auth.json``: ``{base_url, token, login, user_id}``, written at
+    :data:`CONFIG_FILE_MODE`. It is a **key, not configuration** — the design keeps it on
+    the machine for one reason, that the alternative is a browser round-trip on every
+    start — and it is deliberately not the file the settings page edits.
+
+    The path is derived here rather than in the module that reads it so the two files
+    deciding where configuration comes from are one line apart, and so no second spelling
+    of the name appears: :func:`emrg.server.remote_config.read_auth` asks this function,
+    and nothing else names ``auth.json``.
+    """
+    return config_dir() / AUTH_FILE_NAME
+
 
 def _refuse_non_regular(path: Path) -> None:
     """Refuse a config subject that is not a regular file, naming its kind (issue #2103).
@@ -412,8 +431,23 @@ def load_config(path: Optional[Path] = None) -> EmrgConfig:
             f"config not found at {cfg_path} — create it with [llm] section"
         )
 
-    content = _read_config_text(cfg_path)
-    data = tomllib.loads(content)
+    return parse_config(_read_config_text(cfg_path))
+
+
+def parse_config(text: str) -> EmrgConfig:
+    """Build a configuration from TOML text, whoever read it (issue #3277).
+
+    Two sources now produce this text — the file :func:`load_config` reads, and the
+    configuration service (:mod:`emrg.server.remote_config`) — and they differ in **where
+    the bytes come from**, never in what the bytes mean. So the meaning lives here, once:
+    a field added to ``[llm]`` reaches both sources, and neither can resolve a placeholder
+    or default a key differently from the other.
+
+    ``tomllib.TOMLDecodeError`` propagates on purpose: a caller that was handed malformed
+    text has to say so, and the service answers 422 for exactly this case rather than
+    storing text it cannot read back.
+    """
+    data = tomllib.loads(text)
     llm_data = data.get("llm", {})
 
     # stream_options: None = no stream_options sent (for Kimi etc.)
