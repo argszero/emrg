@@ -1,11 +1,11 @@
 """The daemon's client for the configuration service (issue #3277).
 
-`~/.emrg/config.toml` has four readers and three writers, and when two of them disagree
-nothing on screen says which copy counts. `docs/config-service.html` moves that file's
-content to `https://app.args.fun/emrg` and makes the daemon the only reader and writer,
-so both clients ask the daemon. This module is the daemon's half of that conversation: it
-holds the token, speaks the design's six endpoints, and gives every refusal a name its
-caller can act on.
+The configuration file has four readers and three writers, and when two of them disagree
+nothing on screen says which copy counts. `docs/config-service.html` moves that
+configuration to `https://app.args.fun/emrg` and makes the daemon the only reader and
+writer, so both clients ask the daemon. This module is the daemon's half of that
+conversation: it holds the token, speaks the design's six endpoints, and gives every
+refusal a name its caller can act on.
 
 **Sync, not async, and the choice is load-bearing.** The two callers are a startup that
 runs before an event loop exists (`emrg/server/__main__.py`) and daemon commands that run
