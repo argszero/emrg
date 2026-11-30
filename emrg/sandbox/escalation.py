@@ -114,6 +114,30 @@ _STRICTLY_WIDER: dict[str, tuple[str, ...]] = {
     DANGER_FULL_ACCESS: (),
 }
 
+#: What each tier actually permits, in one plain sentence.
+#:
+#: The tier names are the protocol's (`policy.SANDBOX_MODES`) and stay in the
+#: question verbatim — this is the reading of them for a host who does not already
+#: know the vocabulary, and until now the question carried only the names (rant
+#: 2026-11-30T20:44:24: a host asked to approve `workspace-write →
+#: danger-full-access` cannot tell what is being opened).  This dict is the one
+#: producer: the frame carries these strings to every client, so no renderer keeps
+#: a copy that could drift from it.
+TIER_MEANINGS: dict[str, str] = {
+    "read-only":
+        "every write is refused; the call may read and nothing else",
+    "workspace-write":
+        "may write inside the workspace; anything outside it stays read-only",
+    DANGER_FULL_ACCESS:
+        "may write anywhere the process can reach; no fence is left",
+}
+
+
+def tier_meaning(mode: str) -> str:
+    """One plain sentence for `mode`, or ``""`` for a name nobody defined."""
+    return TIER_MEANINGS.get(mode, "")
+
+
 #: Appended to a refusal while the composition advertises escalation
 #: (``escalation.ts:84-86``).  It names the two arguments and no more: the model
 #: is being told how to ask, not whether it will be granted.
@@ -239,6 +263,28 @@ def validate_hop(current_mode: str, target: str) -> Hop:
     return Hop(from_mode=current_mode, to_mode=target)
 
 
+def question_text(*, hop: Hop, justification: str, subject: str = "") -> str:
+    """The question a host reads, line by line: what runs, which tier, and why.
+
+    One text rather than three fields, because a host at a terminal has to read
+    the same question a window shows.  The same parts also ride the frame
+    separately (`daemon.request_approval(..., parts=...)`), so a renderer can give
+    each its own weight instead of re-parsing this text — a parser here would be
+    the second source of truth the dialog exists to avoid (rant
+    2026-11-30T20:44:24).
+    """
+    lines = ["Approve a one-hop sandbox escalation for this call only?"]
+    if subject:
+        lines.append(f"  subject: {subject}")
+    lines.append(f"  tier: {hop.describe()}")
+    for mode in (hop.from_mode, hop.to_mode):
+        meaning = tier_meaning(mode)
+        if meaning:
+            lines.append(f"    {mode} = {meaning}")
+    lines.append(f"  justification: {justification}")
+    return "\n".join(lines)
+
+
 async def approve_escalation(
     *,
     current_mode: str,
@@ -247,6 +293,7 @@ async def approve_escalation(
     ask: Callable[[str], Awaitable[object]] | None,
     session_id: str | None = None,
     timeout: float = APPROVAL_TIMEOUT_SECONDS,
+    subject: str = "",
 ) -> ApprovalOutcome:
     """Run the ordered fail-closed sequence: table, then channel, then answer.
 
@@ -278,11 +325,10 @@ async def approve_escalation(
         )
         return ApprovalOutcome(False, False, "no-approval-channel")
 
-    question = (
-        f"Approve a one-hop sandbox escalation for this command only?\n"
-        f"  {hop.describe()}\n"
-        f"  justification: {justification}"
-    )
+    # `subject` names what the widening is for (a shell call's command line, a file
+    # call's path). It was never in the question, so a host was asked to open a
+    # boundary for "this command" without being shown it (rant 2026-11-30T20:44:24).
+    question = question_text(hop=hop, justification=justification, subject=subject)
     try:
         answer = await asyncio.wait_for(ask(question), timeout=timeout)
     except asyncio.TimeoutError:

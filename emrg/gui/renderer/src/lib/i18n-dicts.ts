@@ -617,6 +617,14 @@ export const ZH_DICT: Record<string, string> = {
   "approval.allow": "批准（仅此一次）",
   "approval.deny": "拒绝",
   "approval.silenceIsDenial": "不回答、关掉窗口或超时都按拒绝处理——只有点「批准」才是同意。",
+  // 三块的标题与两档的释义（rant 2026-11-30T20:44:24）：宿主是在放开一条边界，
+  // 得先看清放开的是什么、开到哪一档、为什么。档名照旧原样显示，译文只解释它。
+  "approval.subject": "要执行的",
+  "approval.tier": "放开到什么程度",
+  "approval.reason": "为什么",
+  "approval.tierMeaning.read-only": "只能读，任何写入都被拒绝",
+  "approval.tierMeaning.workspace-write": "工作区内可以写，工作区之外仍然只读",
+  "approval.tierMeaning.danger-full-access": "进程能碰到的文件都能写，不再有围栏",
   "app.unknown": "未知",
   "app.authFailed": "认证失败了，请检查设置里的 API Key。",
   "app.daemonStopped": "daemon 启动失败（已停止自动重试）。请在终端运行 `emrg server` 排查；\n{msg}",
@@ -1235,6 +1243,15 @@ export const EN_DICT: Record<string, string> = {
   "approval.allow": "Approve (this once)",
   "approval.deny": "Deny",
   "approval.silenceIsDenial": "No answer, a closed window or a timeout all count as a denial — only Approve is consent.",
+  // The three block titles and the tier readings (rant 2026-11-30T20:44:24): the
+  // host is opening a boundary, so it must see what runs, how far it opens and why.
+  // The tier name stays verbatim; the sentence only explains it.
+  "approval.subject": "What will run",
+  "approval.tier": "What gets opened",
+  "approval.reason": "Why",
+  "approval.tierMeaning.read-only": "reads only; every write is refused",
+  "approval.tierMeaning.workspace-write": "writes inside the workspace; outside it stays read-only",
+  "approval.tierMeaning.danger-full-access": "writes anywhere the process can reach; no fence is left",
   "app.unknown": "unknown",
   "app.authFailed": "Authentication failed — check your API Key in Settings.",
   "app.daemonStopped": "daemon failed to start (auto-retry stopped). Run `emrg server` in a terminal to debug;\n{msg}",

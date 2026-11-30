@@ -642,8 +642,49 @@ describe("createDaemonBridge", () => {
     const { emit, bridge } = setup();
     emit({ type: "approval_request", data: { request_id: "appr-1", question: "widen?" }, sid: "s1" });
     expect(bridge.store.get().pendingApproval).toEqual({
-      requestId: "appr-1", question: "widen?", sessionId: "s1",
+      requestId: "appr-1", question: "widen?", parts: null, sessionId: "s1",
     });
+  });
+
+  // Rant 2026-11-30T20:44:24：帧里的 `parts` 是 daemon 给的三块原料。界面据此
+  // 分块显示，不去解析 `question`；帧里没有 `parts`（老 daemon、或别的提问者）
+  // 时存 null，对话框照旧整段显示——不能造一个空壳块把原话顶掉。
+  it("approval_request 带 parts → 原样存下三块原料", () => {
+    const { emit, bridge } = setup();
+    emit({
+      type: "approval_request",
+      data: {
+        request_id: "appr-9",
+        question: "widen?",
+        parts: {
+          subject: "npm install",
+          from_tier: "read-only",
+          to_tier: "workspace-write",
+          from_meaning: "reads only",
+          to_meaning: "writes inside the workspace",
+          justification: "npm install",
+        },
+      },
+      sid: "s1",
+    });
+    expect(bridge.store.get().pendingApproval?.parts).toEqual({
+      subject: "npm install",
+      fromTier: "read-only",
+      toTier: "workspace-write",
+      fromMeaning: "reads only",
+      toMeaning: "writes inside the workspace",
+      justification: "npm install",
+    });
+  });
+
+  it("approval_request 的 parts 全空 → 当作没有，别把原话换成空白", () => {
+    const { emit, bridge } = setup();
+    emit({
+      type: "approval_request",
+      data: { request_id: "appr-10", question: "widen?", parts: {} },
+      sid: "s1",
+    });
+    expect(bridge.store.get().pendingApproval?.parts).toBeNull();
   });
 
   it("approval_resolved → pendingApproval 清空（超时也算一种结局）", () => {
