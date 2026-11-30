@@ -46,8 +46,9 @@ states a mode in a mode position is claiming this rule, whatever it is called an
 lives — so a fifth writer copied from one of these appears here. Two exclusions are rules, named
 because each was measured:
 
-* **``*.md``** — a document writes nothing; ``DEVELOPMENT.md`` names the config file and its mode
-  as prose.
+* **a document** — ``*.md`` and a markup page with no script of its own (``*.html``). A document
+  writes nothing; ``DEVELOPMENT.md`` names the config file and its mode as prose, and a design
+  page narrates the mode of the carriers it plans to retire without being one of them.
 * **a test path** — ``tests/``, ``test/`` or ``__tests__/`` anywhere in the path. A test writes a
   config to exercise the product, never to give a host one, and this file is the reason the rule
   has to be stated: it names the mode constructs as data, so without the exclusion discovery
@@ -131,9 +132,9 @@ def _is_test_path(rel: str) -> bool:
 def _discovered_carriers() -> set[str]:
     found: set[str] = set()
     for rel in _tracked_files():
-        # A document writes nothing and a test writes a config to exercise the product — see the
-        # module docstring; both exclusions were measured.
-        if rel.endswith(".md") or _is_test_path(rel):
+        # A document writes nothing (a markup page included) and a test writes a config to
+        # exercise the product — see the module docstring; both exclusions were measured.
+        if rel.endswith((".md", ".html")) or _is_test_path(rel):
             continue
         path = REPO_ROOT / rel
         if not path.is_file():
