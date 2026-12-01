@@ -601,7 +601,9 @@ describe("EditorPanel as an editor (rant 2026-11-20T18:01:52)", () => {
     const note = await screen.findByTestId("editor-readonly-note");
     expect(note).toHaveTextContent("read only");
     expect(surface()).toHaveAttribute("data-readonly", "true");
-    expect(editor().state.readOnly).toBe(true);
+    // The note and the view land in one commit, but the view is appended by a mount effect,
+    // so finding the note does not yet mean `editor()` can read `.cm-editor` out of the DOM.
+    await waitFor(() => expect(editor().state.readOnly).toBe(true));
   });
 
   it("只读到开头的文件也是只读：把它整份存回去会删掉后面全部", async () => {
