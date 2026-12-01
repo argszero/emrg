@@ -850,6 +850,47 @@ def test_a_stuck_round_may_look_outside_for_a_method_but_never_past_the_gate():
     )
 
 
+def test_the_outside_question_is_bounded_in_what_it_may_carry():
+    """The route out carries a bound on its content, and it bounds the ask, not the reply.
+
+    Measured 2026-12-02 (cycle cyc20261202-064738). The paragraph described the question as
+    "what the data looks like, what has been tried, what each attempt answered" and bounded
+    only what happens once the reply arrives. A round reading it had nothing telling it which
+    material stays in the workspace, while the Forbidden list bounds where competition data may
+    be stored and never where it may be disclosed.
+    """
+    text = PROMPT.read_text(encoding="utf-8")
+    parts = text.split("**The blocker rule**", 1)
+    assert len(parts) == 2, "the blocker rule is gone, so the third case has no home"
+    rule = parts[1].split("\n### ", 1)[0]
+
+    marker = "What travels with the question is bounded"
+    conditions = "Two conditions are settled before the proposal is used"
+    assert marker in rule, (
+        "the outside question is unbounded in content: a round may carry an answer key or "
+        "private data out with it, which is the disclosure this bound refuses"
+    )
+    for kept_home in ("credentials", "answer key", "leaderboard", "private", "personal"):
+        assert kept_home in rule, (
+            f"'{kept_home}' is gone from the bound: the sentence no longer says that material "
+            f"may not travel with the question"
+        )
+    # Placement, not presence alone: the bound governs what is sent, so it is stated before the
+    # conditions on the reply. Read after them it becomes a third reason to distrust the answer.
+    assert rule.index(marker) < rule.index(conditions), (
+        "the content bound must sit above the two conditions on using the reply, or it reads as "
+        "a third condition instead of a bound on what may be sent"
+    )
+    # And it states no rule twice: the two conditions already carry the rules-first and the
+    # testability requirement, so the bound above them must not repeat either.
+    bound = rule[rule.index(marker) : rule.index(conditions)]
+    for restated in ("the rules are read first", "testable against"):
+        assert restated not in bound, (
+            f"'{restated}' is restated inside the content bound; the conditions below already "
+            f"state it, and a rule in two places is one a later edit updates in one"
+        )
+
+
 # --- §0.0: the cadence rule the host asked to be written *in this file* --------------------------
 #
 # Measured 2026-10-07 (cycle cyc20261007-130240). The host asked, by name, for the
