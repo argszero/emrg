@@ -1178,6 +1178,18 @@ class EmrgServer:
         # server that never entered `_run()` (tests drive single revisions);
         # its baseline fingerprint is the file the daemon was started from.
         self._config_reloader = ConfigReloader(llm_config, live_update=self._update_config)
+        # Which copy of the configuration is authoritative (issue #3277, design
+        # §"读写都经守护进程"). A machine that has logged in reads the service, and the
+        # file stops being applied over it; a machine that has not keeps the file,
+        # which is why the file source survives at all (self-hosting, self-test).
+        # `read_auth` is the seam a test replaces: `tests/conftest.py` pins the key
+        # file away from the host's, so no test reads host state or opens a socket.
+        self._config_service_auth = config_service.read_auth
+        #: When the service was last asked, on the clock the gate measures with.
+        self._last_config_service_poll: float = 0.0
+        #: The kind of the last service failure, so one unreachable service owns one
+        #: log line rather than one line every two seconds.
+        self._config_service_error: Optional[str] = None
         # Pre-declared so a server that never entered `_run()` (a unit test
         # driving one revision) is torn down by the same code path as a live
         # one — `_shutdown_all` walks this attribute like its siblings.
@@ -1628,16 +1640,48 @@ class EmrgServer:
         except Exception:
             logger.debug("sessions index rebuild failed", exc_info=True)
 
-    async def _config_reload_loop(self) -> None:
-        """Apply `~/.emrg/config.toml` edits without restarting (rant 2026-09-17T16:52:57).
+    def _config_service_due(self) -> bool:
+        """Whether this tick may ask the service — and the request is all this gates.
 
-        One tick reads the file and hashes it (see `config_reload.POLL_INTERVAL_SECONDS`
-        and `config_reload.fingerprint` for why a stat is not enough); it is parsed
-        only when the hash moved. A revision
-        that cannot be parsed — or whose fields are wrongly typed — is
-        rejected whole and the previous good configuration stays in force; the
-        next write is a new fingerprint and is retried. Never raises: a bad
-        config must not be able to stop the daemon.
+        The file is fingerprinted every two seconds because that is a local read of a
+        small file. A `rev` read is a network request, so it runs on the interval the
+        design gives the service (`remote_config.POLL_INTERVAL_SECONDS`, 30 s): asking
+        fifteen times more often would buy a change no tick could show any sooner. The
+        key file is still looked at on every tick, because that is what notices a
+        machine logging in or out — so the gate wraps the request, never the decision.
+        """
+        now = time.monotonic()
+        if now - self._last_config_service_poll < config_service.POLL_INTERVAL_SECONDS:
+            return False
+        self._last_config_service_poll = now
+        return True
+
+    def _fetch_config_revision(self, auth) -> "config_service.ConfigRevision":
+        """One conditional read of the service — a method so a test answers without a socket."""
+        return config_service.RemoteConfig(auth).fetch()
+
+    def _note_config_service_failure(self, exc: BaseException) -> None:
+        """One log line per failure *kind*, so an offline service owns one line, not thirty."""
+        kind = f"{exc.__class__.__name__}:{getattr(exc, 'kind', '')}"
+        if kind == self._config_service_error:
+            return
+        self._config_service_error = kind
+        logger.warning(
+            "configuration service unavailable (%s) — keeping the live configuration", exc
+        )
+
+    async def _config_reload_loop(self) -> None:
+        """Apply a configuration edit to the running daemon without restarting it.
+
+        Two sources and one tick (issue #3277). A machine without a key file is served
+        by `config_reload.fingerprint` — a content hash of the file, because a stat
+        cannot rule out a same-size edit inside one timestamp granule — parsed only
+        when that hash moved. A machine with one is served by the service's revision
+        number, asked on the service's own interval. Either way a revision that cannot
+        be parsed, or whose fields are wrongly typed, is rejected whole and the
+        previous good configuration stays in force; the next write is a new fingerprint
+        or a new `rev` and is retried. Never raises: a bad config must not be able to
+        stop the daemon.
         """
         while self._running:
             await asyncio.sleep(POLL_INTERVAL_SECONDS)
@@ -1651,8 +1695,33 @@ class EmrgServer:
 
         Split from the loop so a test can drive exactly one revision without
         sleeping, and so the loop body stays a timer.
+
+        Which copy it reads is decided first (issue #3277): a machine holding a key
+        file reads the service and treats its revision number as the answer to "is this
+        new"; a machine holding none reads the file and treats a fingerprint as that
+        answer. A service that cannot be reached keeps the live configuration rather
+        than falling back to a file the service is authoritative over — applying the
+        file there is the two-writers defect this stage exists to remove.
         """
-        outcome = self._config_reloader.poll()
+        try:
+            auth = self._config_service_auth()
+        except (config_service.RemoteConfigError, OSError, ValueError) as exc:
+            # A key file that exists and cannot be read is still a logged-in machine:
+            # the service stays the source, and the file is not applied over it.
+            self._note_config_service_failure(exc)
+            return None
+        if auth is None:
+            outcome = self._config_reloader.poll()
+        elif not self._config_service_due():
+            return None
+        else:
+            try:
+                revision = await asyncio.to_thread(self._fetch_config_revision, auth)
+            except (config_service.RemoteConfigError, OSError, ValueError) as exc:
+                self._note_config_service_failure(exc)
+                return None
+            self._config_service_error = None
+            outcome = self._config_reloader.apply_remote(revision.rev, revision.toml)
         if outcome is None:
             return None
         if outcome.error is not None:

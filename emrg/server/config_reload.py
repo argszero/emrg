@@ -55,7 +55,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from emrg.config import EmrgConfig, LlmConfig, UpdateConfig, config_path, load_config
+from emrg.config import (
+    EmrgConfig,
+    LlmConfig,
+    UpdateConfig,
+    config_path,
+    load_config,
+    parse_config,
+)
 from emrg.tools.base import non_regular_kind
 
 logger = logging.getLogger("emrg.server")
@@ -235,10 +242,49 @@ class ConfigReloader:
         # The daemon loaded this file at startup, so its current bytes are
         # already in force: the baseline is "seen", not "pending".
         self._seen = fingerprint(self.path)
+        #: The last revision number the service handed over (`apply_remote`). Kept
+        #: apart from `_seen`: a fingerprint and a revision number are two sources'
+        #: own names for "which revision is this", and folding them into one slot
+        #: would let a file hash stand in for a revision number the moment a machine
+        #: logs in or out.
+        self._seen_rev: Optional[int] = None
         # Kept for the log line: a revision that changes nothing effective is
         # still worth one line, because "I saved the file and nothing
         # happened" is exactly what the host could not distinguish before.
         self.rejected_revisions = 0
+
+    def apply_remote(self, rev: int, toml_text: str) -> Optional[ReloadOutcome]:
+        """Apply one revision the configuration service handed the daemon (issue #3277).
+
+        **The input moved; the applier did not.** `poll()` fingerprints a file,
+        which answers "did these bytes change?" by reading them — right for a file,
+        wrong for a service that already numbers every revision it holds. `rev` is
+        that number: an integer comparison replaces the hash, the text arrives with
+        the answer instead of being read a second time, and a revision the service
+        hands out twice is applied once.
+
+        Everything downstream is the file path's own code — `parse_config` for the
+        meaning of the bytes, `validate` for the whole-revision check, `_apply` for
+        the in-place assignment — because a service revision and a file revision
+        differ in where the bytes come from and in nothing else.
+
+        `rev` is recorded as seen *before* the parse, exactly as `poll()` records the
+        fingerprint first: a revision that cannot be parsed must not be re-reported on
+        every tick, and the host's next save arrives as a new number.
+        """
+        if rev == self._seen_rev:
+            return None
+        self._seen_rev = rev
+        try:
+            cfg = parse_config(toml_text)
+        except Exception as exc:  # TOMLDecodeError, and whatever else the parser raises
+            self.rejected_revisions += 1
+            return ReloadOutcome(error=f"{exc.__class__.__name__}: {exc}")
+        reason = validate(cfg.llm, cfg.update if self.live_update is not None else None)
+        if reason is not None:
+            self.rejected_revisions += 1
+            return ReloadOutcome(error=reason)
+        return self._apply(cfg)
 
     def poll(self) -> Optional[ReloadOutcome]:
         """None when nothing changed; otherwise what to do about the new revision."""
