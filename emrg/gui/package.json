@@ -54,6 +54,7 @@
       "atp_login.js",
       "theme_setting.js",
       "config_fields.js",
+      "settings_store.js",
       "config-fields.json",
       "package.json",
       "scripts/**"

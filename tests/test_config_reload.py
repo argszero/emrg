@@ -26,11 +26,13 @@ import dataclasses
 import os
 from pathlib import Path
 
+import httpx
 import pytest
 
 from emrg import config as cfg_mod
 from emrg.config import LlmConfig, load_config
 from emrg.server import config_reload as cr
+from emrg.server import remote_config as rc
 from emrg.server.config_reload import ConfigReloader, describe
 from emrg.server.daemon import EmrgServer
 from tests.bounded_read import DEADLINE_SECONDS, within
@@ -748,3 +750,297 @@ def test_a_reloader_built_on_a_fifo_constructs_and_keeps_the_live_config(tmp_pat
 
     assert within(DEADLINE_SECONDS, reloader.poll) is None
     assert reloader._seen is None, "the baseline is the unreadable answer, not a hash"
+
+
+# ── the service as a source: `rev` in place of a fingerprint (issue #3277) ──
+
+SERVICE_TOML = BASE.replace("max_tokens = 100", "max_tokens = 900")
+
+
+def _raise(exc: BaseException):
+    raise exc
+
+
+def _serve(server, fetch) -> list:
+    """Point one server at a fake service, and count the requests it makes.
+
+    `read_auth` answering a record is what a logged-in machine looks like; the request
+    itself is `_fetch_config_revision`, a method for exactly this reason — a test that
+    let the real one run would open a socket to a service that is not there.
+    """
+    calls: list = []
+
+    def _wrapped(auth):
+        calls.append(auth)
+        return fetch(len(calls))
+
+    server._config_service_auth = lambda: rc.AuthRecord(
+        base_url="http://service.invalid", token="t0ken"
+    )
+    server._fetch_config_revision = _wrapped
+    return calls
+
+
+def test_a_service_revision_reaches_the_live_config(tmp_path):
+    """`rev` replaces the fingerprint as the input, and nothing downstream differs.
+
+    So the assertions are the file source's assertions: the same `_apply` has to move
+    the live object the `LlmClient` reads, and the file has to be left alone entirely.
+    """
+    server, cfg_path = _server(tmp_path)
+    _serve(server, lambda n: rc.ConfigRevision(rev=7, toml=SERVICE_TOML))
+
+    outcome = asyncio.run(server._reload_config_once())
+
+    assert outcome is not None and outcome.error is None
+    assert "max_tokens" in outcome.applied
+    assert server.llm.config.max_tokens == 900
+    assert cfg_path.read_text(encoding="utf-8") == BASE, "the file was neither read nor written"
+
+
+def test_the_service_is_the_source_once_this_machine_is_logged_in(tmp_path):
+    """A logged-in machine does not apply its file over the service's copy.
+
+    This is the two-writers defect the stage removes: `config.toml` and the service both
+    holding a revision, and whichever was read last winning. The file here is newer than
+    the service's copy in every sense a fingerprint could see, and it still loses.
+    """
+    server, cfg_path = _server(tmp_path)
+    _write(cfg_path, BASE.replace("max_tokens = 100", "max_tokens = 111"))
+    _serve(server, lambda n: rc.ConfigRevision(rev=3, toml=SERVICE_TOML))
+
+    outcome = asyncio.run(server._reload_config_once())
+
+    assert outcome is not None and outcome.error is None
+    assert server.llm.config.max_tokens == 900, "the file's 111 is not the source"
+
+
+def test_an_unreachable_service_keeps_the_live_config_rather_than_the_file(tmp_path):
+    """A failed read may not silently promote the file to the source.
+
+    The service stays authoritative while it is unreachable; applying the file instead
+    would let a stale local edit land, and the service's next revision would overwrite
+    it — the same confusion, one network outage later. The tick answers `None`, nothing
+    moves, and `_note_config_service_failure` is what says so once.
+    """
+    server, cfg_path = _server(tmp_path)
+    _write(cfg_path, BASE.replace("max_tokens = 100", "max_tokens = 333"))
+    _serve(server, lambda n: _raise(rc.RemoteConfigError("unreachable", detail="no route")))
+
+    assert asyncio.run(server._reload_config_once()) is None
+    assert server.llm.config.max_tokens == 100, "the file's 333 must not land"
+    assert server._config_service_error is not None, "the failure is recorded, not swallowed"
+
+
+def test_one_revision_number_is_applied_once(tmp_path):
+    """The service numbers a revision once, so reading it twice is one revision."""
+    server, _ = _server(tmp_path)
+    reloader = server._config_reloader
+
+    first = reloader.apply_remote(7, SERVICE_TOML)
+    assert first is not None and "max_tokens" in first.applied
+    assert reloader.apply_remote(7, SERVICE_TOML) is None, "same number, same revision"
+    # A new number is a new revision even when its text is identical: the host asked for
+    # a save, and the answer to that save is "applied, and nothing effective differs".
+    again = reloader.apply_remote(8, SERVICE_TOML)
+    assert again is not None and again.applied == []
+
+
+def test_a_service_revision_that_will_not_parse_is_refused_whole(tmp_path):
+    server, _ = _server(tmp_path)
+    reloader = server._config_reloader
+
+    outcome = reloader.apply_remote(1, "not toml [")
+
+    assert outcome is not None and outcome.error is not None
+    assert reloader.live.max_tokens == 100
+    assert reloader.rejected_revisions == 1
+
+
+def test_a_wrongly_typed_service_field_rejects_the_whole_revision(tmp_path):
+    """The type table is the file source's, and a service revision goes through it."""
+    server, _ = _server(tmp_path)
+    reloader = server._config_reloader
+
+    outcome = reloader.apply_remote(1, BASE.replace("max_tokens = 100", 'max_tokens = "many"'))
+
+    assert outcome is not None and outcome.error is not None
+    assert "max_tokens" in outcome.error
+    assert reloader.live.max_tokens == 100
+
+
+def test_the_service_is_asked_on_its_interval_not_on_every_tick(tmp_path):
+    """A 2 s tick with a 30 s request: three ticks inside one window are one request."""
+    server, _ = _server(tmp_path)
+    calls = _serve(server, lambda n: rc.ConfigRevision(rev=n, toml=BASE))
+
+    asyncio.run(server._reload_config_once())
+    asyncio.run(server._reload_config_once())
+    asyncio.run(server._reload_config_once())
+
+    assert len(calls) == 1, "the gate belongs to the request, not to the decision"
+    server._last_config_service_poll = 0.0
+    asyncio.run(server._reload_config_once())
+    assert len(calls) == 2, "the next window opens on its own"
+
+
+def test_the_gate_never_delays_the_file_source(tmp_path):
+    """Without a key file the file is the source, and its 2 s cadence is untouched.
+
+    The regression this pins: a gate wrapped around the whole decision would leave an
+    edit to `config.toml` unapplied for up to 30 s on a machine that has never logged in
+    — the very complaint `POLL_INTERVAL_SECONDS = 2.0` exists to answer.
+    """
+    server, cfg_path = _server(tmp_path)
+
+    _write(cfg_path, BASE.replace("max_tokens = 100", "max_tokens = 444"))
+    assert asyncio.run(server._reload_config_once()) is not None
+    assert server.llm.config.max_tokens == 444
+    # A second tick immediately after: not due for the service, still due for the file.
+    _write(cfg_path, BASE.replace("max_tokens = 100", "max_tokens = 445"))
+    assert asyncio.run(server._reload_config_once()) is not None
+    assert server.llm.config.max_tokens == 445
+
+
+# ── startup: which source the process starts on (issue #3277) ────────────────
+
+SERVICE_ONLY = """[llm]
+base_url = "http://service.invalid/v1"
+model = "service-model"
+api_key = "sk-service"
+"""
+
+
+def _client_for(handler) -> httpx.Client:
+    """A client whose every request the handler answers, and nothing else."""
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def _key_file(tmp_path) -> Path:
+    """A key file as a logged-in machine holds one."""
+    return rc.write_auth(
+        rc.AuthRecord(base_url="http://service.invalid", token="t0ken"),
+        tmp_path / "auth.json",
+    )
+
+
+def test_startup_takes_the_service_configuration_when_this_machine_is_logged_in(tmp_path):
+    """The service wins, and the file is not read at all — the two-writers defect."""
+    key = _key_file(tmp_path)
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(BASE, encoding="utf-8")
+
+    def handler(request):
+        return httpx.Response(200, json={"rev": 4, "toml": SERVICE_ONLY})
+
+    cfg = cr.load_config_for_startup(
+        auth_path=key, config_file=cfg_path, client=_client_for(handler)
+    )
+
+    assert cfg.llm.model == "service-model"
+    assert cfg_path.read_text(encoding="utf-8") == BASE, "the file was not consulted"
+
+
+def test_startup_without_a_key_file_reads_the_file_and_asks_nobody(tmp_path):
+    """The file source survives: a machine that never logged in still starts."""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(BASE, encoding="utf-8")
+    asked: list = []
+
+    def handler(request):
+        asked.append(request)
+        return httpx.Response(200, json={"rev": 1, "toml": SERVICE_ONLY})
+
+    cfg = cr.load_config_for_startup(
+        auth_path=tmp_path / "auth.json",
+        config_file=cfg_path,
+        client=_client_for(handler),
+    )
+
+    assert cfg.llm.model == load_config(cfg_path).llm.model
+    assert asked == [], "a machine with no key file has no service to ask"
+
+
+def test_startup_names_the_address_and_the_status_when_the_service_refuses(tmp_path):
+    """Fatal, and legible: the address that was tried and the answer that came back."""
+    key = _key_file(tmp_path)
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(BASE, encoding="utf-8")
+
+    with pytest.raises(cr.StartupConfigError) as caught:
+        cr.load_config_for_startup(
+            auth_path=key,
+            config_file=cfg_path,
+            client=_client_for(lambda request: httpx.Response(503, text="not configured")),
+        )
+
+    err = caught.value
+    assert err.base_url == "http://service.invalid"
+    assert err.status == 503
+    assert "http://service.invalid" in str(err)
+    assert "503" in str(err)
+
+
+def test_startup_reports_a_timeout_as_a_timeout_and_does_not_fall_back(tmp_path):
+    """No file is named, so a fallback would have raised `FileNotFoundError` instead."""
+    key = _key_file(tmp_path)
+
+    def handler(request):
+        raise httpx.ConnectTimeout("no route")
+
+    with pytest.raises(cr.StartupConfigError) as caught:
+        cr.load_config_for_startup(
+            auth_path=key,
+            config_file=tmp_path / "absent.toml",
+            client=_client_for(handler),
+        )
+
+    assert caught.value.kind == "timeout"
+    assert caught.value.status is None
+
+
+def test_startup_refuses_a_key_file_it_cannot_read(tmp_path):
+    """A corrupt key file is a logged-in machine, not a fresh install."""
+    key = tmp_path / "auth.json"
+    key.write_text("{not json", encoding="utf-8")
+
+    with pytest.raises(cr.StartupConfigError) as caught:
+        cr.load_config_for_startup(
+            auth_path=key, config_file=tmp_path / "config.toml"
+        )
+
+    assert caught.value.kind == "bad_token_file"
+
+
+def test_startup_parses_the_service_text_with_the_config_modules_own_parser(tmp_path):
+    """One parser for both sources, or a new `[llm]` field reaches only one of them."""
+    key = _key_file(tmp_path)
+    text = BASE + '\n[[llm.models]]\nname = "m2"\nmodel = "m2"\nvision = true\n'
+
+    cfg = cr.load_config_for_startup(
+        auth_path=key,
+        config_file=tmp_path / "absent.toml",
+        client=_client_for(lambda request: httpx.Response(200, json={"rev": 2, "toml": text})),
+    )
+
+    assert cfg == cfg_mod.parse_config(text)
+
+
+def test_startup_refuses_service_text_it_cannot_parse(tmp_path):
+    key = _key_file(tmp_path)
+
+    with pytest.raises(cr.StartupConfigError) as caught:
+        cr.load_config_for_startup(
+            auth_path=key,
+            config_file=tmp_path / "absent.toml",
+            client=_client_for(lambda request: httpx.Response(200, json={"rev": 9, "toml": "x ="})),
+        )
+
+    assert caught.value.kind == "unparseable"
+
+
+def test_the_daemon_startup_path_uses_this_loader():
+    """The caller that matters: `main()` must not read the file directly any more."""
+    source = Path(cr.__file__).with_name("__main__.py").read_text(encoding="utf-8")
+    assert "load_config_for_startup()" in source
+    assert "from emrg.config import load_config" not in source

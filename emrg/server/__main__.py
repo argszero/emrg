@@ -171,7 +171,7 @@ def _redirect_std_streams() -> None:
 
 
 def main() -> None:
-    from emrg.config import load_config
+    from emrg.server.config_reload import load_config_for_startup
 
     # The root's migration runs **here**, and first, because this is the process every
     # launch path ends in: the GUI spawns `python -m emrg.server`, the TUI client spawns
@@ -228,7 +228,7 @@ def main() -> None:
     # reaches `emrgd.log` (the channel that report *does* read) and the exit record,
     # whatever the crash log keeps as the low-level sink.
     try:
-        config = load_config()
+        config = load_config_for_startup()
         # The agent register's move from its pre-rename name runs here and only here
         # (#2521): this is the one process that owns the file, and it runs before the
         # server object below asks `emrg.config.register_for_reading()` which file to

@@ -55,7 +55,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from emrg.config import EmrgConfig, LlmConfig, UpdateConfig, config_path, load_config
+import httpx
+
+from emrg import config as config_module
+from emrg.server import remote_config as config_service
+
+from emrg.config import (
+    EmrgConfig,
+    LlmConfig,
+    UpdateConfig,
+    config_path,
+    load_config,
+    parse_config,
+)
 from emrg.tools.base import non_regular_kind
 
 logger = logging.getLogger("emrg.server")
@@ -209,6 +221,99 @@ def validate(cfg: LlmConfig, update: Optional[UpdateConfig] = None) -> Optional[
     return _first_type_error(update, update_reloadable_fields(), _UPDATE_TYPES, "[update] ")
 
 
+class StartupConfigError(Exception):
+    """Why this process cannot start, in the terms the client's screen can show.
+
+    A daemon that cannot read its configuration cannot serve, so this is the one read
+    whose failure ends the process. It must not end it with a bare "startup timeout":
+    the host is told which address was tried and what came back, so the next step is a
+    login, a network, or the service's own health — never a guess. The fields are kept
+    apart from the sentence because a caller may want the address without parsing it
+    back out of the text.
+    """
+
+    def __init__(
+        self, base_url: str, kind: str, status: Optional[int], detail: str
+    ) -> None:
+        self.base_url = base_url
+        self.kind = kind
+        self.status = status
+        self.detail = detail
+        answered = kind if status is None else f"{kind} (HTTP {status})"
+        super().__init__(
+            f"no configuration to start on — {base_url or '(no address)'} "
+            f"answered {answered}: {detail}"
+        )
+
+
+def load_config_for_startup(
+    *,
+    auth_path: Optional[Path] = None,
+    config_file: Optional[Path] = None,
+    client: Optional[httpx.Client] = None,
+) -> EmrgConfig:
+    """The configuration this process starts on, from whichever source serves it.
+
+    One decision, made here once and made again by every reload tick: a machine holding
+    a key file is served by the configuration service, and a machine holding none is
+    served by ``config.toml`` (issue #3277). Deciding it in two places is how the two
+    would drift — a startup that read the file while the tick read the service would
+    apply the host's local edit and undo it thirty seconds later.
+
+    A failure here is **fatal and says why**, which is the design's own rule for the
+    startup path: an unreachable service does not fall back to the file, because the
+    file is not authoritative over a machine that has logged in, and starting on it
+    would serve a configuration the service is about to overwrite.
+
+    ``auth_path`` and ``config_file`` exist so a test owns both subjects; neither is
+    resolved when the caller passes one.
+
+    The file source is read through ``emrg.config``'s own attribute rather than the
+    ``load_config`` this module imported above, and that is not style. `main()` used to
+    read the file with a deferred ``from emrg.config import load_config``, so the three
+    tests that drive the daemon entry point fake the file source at
+    ``emrg.config.load_config``; binding that name here at import time would leave those
+    fakes in place while the real loader ran, and they would fail on a missing config
+    instead of measuring the order, the logging and the PATH they exist for.
+    """
+    try:
+        auth = config_service.read_auth(auth_path)
+    except (config_service.RemoteConfigError, OSError, ValueError) as exc:
+        # A key file that exists and cannot be read is still a logged-in machine: the
+        # service stays the source, and the file is not applied in its place.
+        raise StartupConfigError(
+            config_service.DEFAULT_BASE_URL,
+            getattr(exc, "kind", "bad_token_file"),
+            getattr(exc, "status", None),
+            str(exc),
+        ) from exc
+    if auth is None:
+        # No path when the caller named none, so the module's own default stays the
+        # default and a caller that fakes this seam with a zero-argument stub — as the
+        # daemon entry point's tests do — keeps answering.
+        if config_file is None:
+            return config_module.load_config()
+        return config_module.load_config(config_file)
+    try:
+        revision = config_service.RemoteConfig(auth, client=client).fetch()
+    except (config_service.RemoteConfigError, OSError, ValueError) as exc:
+        raise StartupConfigError(
+            auth.base_url,
+            getattr(exc, "kind", "unreachable"),
+            getattr(exc, "status", None),
+            str(exc),
+        ) from exc
+    try:
+        return parse_config(revision.toml)
+    except (ValueError, TypeError) as exc:
+        # The service answers 422 for text it cannot read back, so this is a copy
+        # edited by something else. Named, because "the service returned a revision"
+        # and "that revision means nothing" are different reports to the host.
+        raise StartupConfigError(
+            auth.base_url, "unparseable", None, f"rev {revision.rev}: {exc}"
+        ) from exc
+
+
 class ConfigReloader:
     """Decides whether the config file has moved to a revision worth applying.
 
@@ -235,10 +340,49 @@ class ConfigReloader:
         # The daemon loaded this file at startup, so its current bytes are
         # already in force: the baseline is "seen", not "pending".
         self._seen = fingerprint(self.path)
+        #: The last revision number the service handed over (`apply_remote`). Kept
+        #: apart from `_seen`: a fingerprint and a revision number are two sources'
+        #: own names for "which revision is this", and folding them into one slot
+        #: would let a file hash stand in for a revision number the moment a machine
+        #: logs in or out.
+        self._seen_rev: Optional[int] = None
         # Kept for the log line: a revision that changes nothing effective is
         # still worth one line, because "I saved the file and nothing
         # happened" is exactly what the host could not distinguish before.
         self.rejected_revisions = 0
+
+    def apply_remote(self, rev: int, toml_text: str) -> Optional[ReloadOutcome]:
+        """Apply one revision the configuration service handed the daemon (issue #3277).
+
+        **The input moved; the applier did not.** `poll()` fingerprints a file,
+        which answers "did these bytes change?" by reading them — right for a file,
+        wrong for a service that already numbers every revision it holds. `rev` is
+        that number: an integer comparison replaces the hash, the text arrives with
+        the answer instead of being read a second time, and a revision the service
+        hands out twice is applied once.
+
+        Everything downstream is the file path's own code — `parse_config` for the
+        meaning of the bytes, `validate` for the whole-revision check, `_apply` for
+        the in-place assignment — because a service revision and a file revision
+        differ in where the bytes come from and in nothing else.
+
+        `rev` is recorded as seen *before* the parse, exactly as `poll()` records the
+        fingerprint first: a revision that cannot be parsed must not be re-reported on
+        every tick, and the host's next save arrives as a new number.
+        """
+        if rev == self._seen_rev:
+            return None
+        self._seen_rev = rev
+        try:
+            cfg = parse_config(toml_text)
+        except Exception as exc:  # TOMLDecodeError, and whatever else the parser raises
+            self.rejected_revisions += 1
+            return ReloadOutcome(error=f"{exc.__class__.__name__}: {exc}")
+        reason = validate(cfg.llm, cfg.update if self.live_update is not None else None)
+        if reason is not None:
+            self.rejected_revisions += 1
+            return ReloadOutcome(error=reason)
+        return self._apply(cfg)
 
     def poll(self) -> Optional[ReloadOutcome]:
         """None when nothing changed; otherwise what to do about the new revision."""

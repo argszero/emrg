@@ -12,8 +12,9 @@ const path = require("path");
 const { pathToFileURL, fileURLToPath } = require("url");
 const { spawn } = require("child_process");
 const crypto = require("crypto");
-const { parse: parseToml, stringify: stringifyToml } = require("smol-toml");
+const { parse: parseToml } = require("smol-toml");
 const { generateSessionId, isSessionId, pickSessionCwd, installedPython, installedPythonPath } = require("./daemon_client");
+const settingsStore = require("./settings_store.js");
 const { ConnManager } = require("./conn-manager");
 const {
   guiStatePath,
@@ -341,12 +342,6 @@ vision = false
     } catch { return {}; }
   }
 
-  function writeConfig(toml) {
-    // G69：mode 0o600（含明文 api_key）
-    writeConfigText(stringifyToml(toml));
-  }
-
-  /** 已是 TOML 文本的写入点（issue #2774：登录后的合并结果只有文本，不再回到对象）。 */
   function writeConfigText(text) {
     fs.mkdirSync(path.dirname(configPath()), { recursive: true });
     fs.writeFileSync(configPath(), text, { mode: 0o600 });
@@ -395,32 +390,48 @@ vision = false
   // 走自定义控件的字符串键，从字段清单取，不再手写一份——手写白名单正是缺陷本身
   // （issue #3221）：没被列出的键被静默丢掉，保存却报成功，于是表单说"已保存"而文件没动。
   // `models` 下面有自己一段；`lang` 落在 `[gui]`、不是 `config.py` 的字段，也不在四节清单里。
-  const CUSTOM_STRING_IPC = configFields.FIELDS
-    .filter((f) => f.control === "custom" && f.widget !== "models")
-    .map((f) => f.ipc)
-    .concat(["lang"]);
+  /** The key file's path, named here once beside the configuration's (issue #3277).
+   *
+   * `emrg/config.py`'s `AUTH_FILE_NAME` owns this name; `tests/test_config_field_coverage.py`
+   * compares the two spellings, so a rename on one side cannot leave this one reading a file that
+   * no longer exists. What it is for: a machine holding a key file is served by the service, so a
+   * missing daemon there is a refusal rather than a licence to read the local file.
+   */
+  function authPath() { return path.join(os.homedir(), ".emrg", "global", "auth.json"); }
 
-  function validateConfig(c) {
-    // 设计 §7.1：直接接收所需字段 + 基本类型检查（防写坏 config.toml 的健壮性，非安全设计）
-    const out = {};
-    for (const k of CUSTOM_STRING_IPC) {
-      if (c[k] !== undefined) out[k] = typeof c[k] === "string" ? c[k] : String(c[k]);
+  function loggedIn() { return fs.existsSync(authPath()); }
+
+  function readConfigFileText() {
+    try { return fs.readFileSync(configPath(), "utf8"); } catch { return ""; }
+  }
+
+  /**
+   * The configuration, and the source it came from — the daemon's answer whenever it can give one.
+   *
+   * The daemon is the only reader `docs/config-service.html` names, and its `get_config` names the
+   * source itself: `service` on a machine that has logged in, `file` otherwise. So this reads the
+   * file by itself only when no daemon can answer **and** there is no login — the fresh install,
+   * where the file is all there is. A logged-in machine whose daemon is down is told so instead,
+   * because showing it a file the service is about to overwrite is the divergence this removes.
+   */
+  async function settingsRead() {
+    const current = () => connManager?.daemonConn() || null;
+    if (!current() || !current().connected) {
+      if (!loggedIn()) return { ok: true, source: "file", text: readConfigFileText() };
+      try {
+        await ensureConnected();
+      } catch {
+        // No daemon, so no service either — the refusal below is the answer.
+      }
     }
-    if (Array.isArray(c.models)) {
-      // models: [{name, model?, vision?}] → 写 [[llm.models]]（name 必填）
-      out.models = c.models
-        .filter((m) => m && typeof m === "object")
-        .map((m) => {
-          const name = String(m.name || "").trim();
-          if (!name) return null;
-          const item = { name };
-          if (m.model && String(m.model).trim() && String(m.model).trim() !== name) item.model = String(m.model).trim();
-          if (m.vision !== undefined) item.vision = Boolean(m.vision);
-          return item;
-        })
-        .filter(Boolean);
+    const conn = current();
+    if (!conn || !conn.connected) return { ok: false, kind: "daemon_unreachable" };
+    try {
+      // Fifteen seconds because the daemon's own fetch to the service is bounded at ten.
+      return settingsStore.readReply(await conn.sendCommandAndWait("get_config", {}, 15000));
+    } catch (e) {
+      return { ok: false, kind: "unreachable", message: e.message };
     }
-    return out;
   }
 
   function registerIpc() {
@@ -1543,7 +1554,14 @@ vision = false
     });
 
     ipcMain.handle("emrg:getSettings", async () => {
-      const cfg = readConfig();
+      // issue #3277: the daemon is the only reader (`docs/config-service.html`). It answers the
+      // configuration it would run on and names the source it took — the service for a machine
+      // that has logged in, the file otherwise — so the page shows the copy that counts.
+      const read = await settingsRead();
+      if (!read.ok) throw new Error(settingsStore.refusalMessage(read.kind));
+      const parsed = settingsStore.parse(read.text);
+      if (!parsed.ok) throw new Error(settingsStore.refusalMessage("bad_toml"));
+      const cfg = parsed.cfg;
       const key = cfg.llm?.api_key || "";
       // G118：占位符返回空串；camelCase 形状
       // models：name 字符串数组（向后兼容旧 renderer 下拉）；modelDetails：完整对象数组（§7.1 多模型编辑用）
@@ -1577,60 +1595,59 @@ vision = false
         // `[gui] theme` 仍然被读，于是升级后宿主原来的选择不会丢。
         theme: themeSetting.themeForUi(cfg),
         lang: cfg.gui?.lang || "", // rant 22:22:50：语言持久化（""=跟随系统 / zh / en）
+        // Which copy this page is showing. Extra fields are ignored by a renderer that does not
+        // read them, and the next stage (the page's login prompt) needs exactly this.
+        source: read.source,
       };
     });
 
     ipcMain.handle("emrg:saveSettings", async (_e, rawConfig) => {
-      const cfg = validateConfig(rawConfig || {});
       const wasRunning = Boolean(connManager?.daemonConn()?.connected); // G123：daemon 已连 = 运行中
-      let text;
-      if (!fs.existsSync(configPath())) {
-        text = await ensureConfigTemplate(); // G116
-        if (!text) text = "";
-      } else {
-        text = fs.readFileSync(configPath(), "utf8");
+      // issue #3277: read the copy that counts, then write back to the source it came from.
+      const read = await settingsRead();
+      if (!read.ok) return { ok: false, message: settingsStore.refusalMessage(read.kind) };
+      // Seeding stays where it was: a machine with no file yet saves on top of the template the
+      // daemon ships, so the first-run save still leaves a configuration that starts.
+      const seeded = read.source === "file" && !read.text.trim()
+        ? { ...read, text: await ensureConfigTemplate() }
+        : read;
+      const plan = settingsStore.planSave(seeded, rawConfig || {});
+      if (!plan.ok) {
+        // A refusal names the field it refused and writes nothing, locally or remotely — the
+        // property `config_fields.js` held on the file path, now held on both.
+        return { ok: false, field: plan.field || "", message: plan.message };
       }
-      const toml = text ? parseToml(text) : {};
-      // G60：全量读-改-写（保留 [llm] 全部键 + 其它段）
-      toml.llm = toml.llm || {};
-      if (cfg.apiKey !== undefined) toml.llm.api_key = cfg.apiKey;
-      if (cfg.baseUrl !== undefined) toml.llm.base_url = cfg.baseUrl;
-      if (cfg.model !== undefined) toml.llm.model = cfg.model;
-      if (cfg.theme !== undefined) {
-        // 一个键（issue #3013）：写 `[client] theme`，并把旧的 `[gui] theme` 删掉——只写不删
-        // 就等于每次保存都把两个键重新种回去，而 TUI 读的是 `[client]`，端到端又对不上了。
-        themeSetting.writeTheme(toml, cfg.theme);
+      if (plan.target === "service") {
+        const conn = connManager?.daemonConn();
+        if (!conn || !conn.connected) {
+          return { ok: false, message: settingsStore.refusalMessage("daemon_unreachable") };
+        }
+        // The revision that was read travels with the save: `set_config` refuses one that names
+        // none, and a save that overwrote another machine's write is the outcome the conditional
+        // exists to prevent.
+        const res = await conn.sendCommandAndWait(
+          "set_config",
+          { toml: plan.toml, if_rev: plan.if_rev },
+          15000,
+        );
+        if (!res || res.ok === false) {
+          return { ok: false, message: settingsStore.refusalMessage(res && res.kind) };
+        }
+        // Nothing is written on this machine. The service holds the configuration now, and a local
+        // copy would be the second source this change exists to remove.
+        return { ok: true, daemon_was_running: wasRunning, source: "service", rev: res.rev };
       }
-      if (cfg.lang !== undefined) {
-        toml.gui = toml.gui || {};
-        toml.gui.lang = cfg.lang; // rant 22:22:50：语言持久化（""=跟随系统 / zh / en）
-      }
-      if (cfg.models !== undefined) {
-        // §7.1：多模型保存——合并写 [[llm.models]]（保留已有项的 context_window 等高级字段）
-        const existing = toml.llm.models || [];
-        toml.llm.models = cfg.models.map((item) => {
-          const prev = existing.find((p) => (p.name || p.model) === item.name);
-          return { ...(prev || {}), ...item };
-        });
-      }
-      // 自动控件的字段（issue #3221）：校验**全部**通过才落笔，任何一个不合法就整份不写，并把
-      // 拒绝原话交回界面。`applyAll` 先全量校验再写，所以拒绝时内存里的 toml 与磁盘上的文件
-      // 都是原文——"不合法就地报错、文件不变"由这里保证，不是由界面自觉。
-      const applied = configFields.applyAll(toml, rawConfig || {});
-      if (!applied.ok) return { ok: false, field: applied.field, message: applied.message };
-      writeConfig(toml);
+      writeConfigText(plan.toml);
       // 保存后不需要重启：运行中的 daemon 自己监视该文件，并在原地应用新版本
       // （emrg/server/config_reload.py，2s 轮询读字节+sha256；变更键会写进
       //  ~/.emrg/global/logs/emrgd.log 的 "config.toml reloaded: changed=…" 一行）。
       // 旧机制已删除：客户端曾比对 config mtime 并 SIGTERM/SIGKILL 整个 daemon
       // ——一次配置编辑不该杀掉正在跑的调度器（含演化周期）与所有已连客户端。
-      if (wasRunning) {
-        // G119：不主动重连（等 ws close 自然触发）
-      } else {
+      if (!wasRunning) {
         // G123：首启保存（config 从无到有）→ 主动拉起
         await ensureConnected();
       }
-      return { ok: true, daemon_was_running: wasRunning };
+      return { ok: true, daemon_was_running: wasRunning, source: "file" };
     });
 
     ipcMain.handle("emrg:cancel", async (_e, sessionId) => {

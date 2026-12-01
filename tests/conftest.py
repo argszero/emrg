@@ -1299,3 +1299,24 @@ def pin_default_manifest(monkeypatch):
         return rows
 
     return _pin
+
+
+@pytest.fixture(autouse=True)
+def _the_key_file_is_never_the_hosts(monkeypatch, tmp_path):
+    """No test reads the host's real key file, so no test can reach the service.
+
+    The daemon's reload tick asks `remote_config.read_auth()` which copy of the
+    configuration is authoritative (issue #3277). On a host that has logged in the real
+    `~/.emrg/global/auth.json` exists, so an unguarded suite would read host state and —
+    on the service's own tick — post a request to the real service. That is the shape of
+    the upgrade-chain accident and it is silent for the same reason: the test that trips
+    it is not the test that owns the path, and the result no assertion depends on stays
+    invisible until a later edit makes one depend on it.
+
+    Autouse and suite-wide because any test may construct `EmrgServer`, and a test whose
+    subject *is* the source decision replaces the server's `_config_service_auth` seam
+    rather than writing here.
+    """
+    from emrg.server import remote_config
+
+    monkeypatch.setattr(remote_config, "auth_file", lambda: tmp_path / "no-auth.json")

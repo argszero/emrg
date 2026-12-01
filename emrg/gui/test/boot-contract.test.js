@@ -175,12 +175,24 @@ test("boot chain: renderer DaemonBridgeProvider must call window.emrg.init() on 
 function handlerArrow(source, channel) {
   const at = source.indexOf(`ipcMain.handle("${channel}"`);
   if (at < 0) return null;
-  const start = source.indexOf("async () => {", at);
+  const start = source.indexOf("async (", at);
   if (start < 0) return null;
+  // Walk the parameter list to its own closing paren before looking for the body's brace. A
+  // handler that takes the IPC event and a payload spells `async (_e, payload) => {`, and a
+  // search for `async () => {` simply finds nothing there — `emrg:saveSettings` is that shape,
+  // which is what made this helper read the parameter list instead of assuming it is empty. The
+  // walk also survives a destructured parameter (`cancel_queued` takes one), because the first
+  // `{` after the closing paren is the body whatever the parameters held.
+  let parens = 0;
+  let i = source.indexOf("(", start);
+  for (; i < source.length; i++) {
+    if (source[i] === "(") parens++;
+    else if (source[i] === ")" && --parens === 0) break;
+  }
   let depth = 0;
-  for (let i = source.indexOf("{", start); i < source.length; i++) {
-    if (source[i] === "{") depth++;
-    else if (source[i] === "}" && --depth === 0) return source.slice(start, i + 1);
+  for (let j = source.indexOf("{", i); j < source.length; j++) {
+    if (source[j] === "{") depth++;
+    else if (source[j] === "}" && --depth === 0) return source.slice(start, j + 1);
   }
   return null;
 }
@@ -403,4 +415,120 @@ test("#3172: 「重启生效」用的是安装树自己的解释器，不是宿�
       `${fn} must derive from installedPrefix(), not spell a path of its own`
     );
   }
+});
+
+test("settings save: a service read is sent as set_config and writes no local file", async () => {
+  // `docs/config-service.html`'s acceptance line for the settings page is that a remote-mode save
+  // counts zero local writes. Two halves make that true and only one of them is in
+  // `settings_store.js`: the module says `target: "service"`, and THIS handler must obey it. A
+  // handler that answered the plan and then called `writeConfigText` as well would keep the
+  // service's copy and the file in step for exactly as long as it took the daemon to poll.
+  //
+  // Driven rather than matched: the real arrow runs, its dependencies are stubs, and the write spy
+  // is the measurement. A regex for `set_config` would bless the spelling of a line without
+  // asking whether anything was written.
+  const arrow = handlerArrow(read("main.js"), "emrg:saveSettings");
+  assert.ok(arrow, "main.js must contain an emrg:saveSettings ipcMain.handle arrow");
+  const settingsStore = require("../settings_store.js");
+  const writes = [];
+  const sent = [];
+  const handler = new Function(
+    "connManager",
+    "settingsRead",
+    "settingsStore",
+    "writeConfigText",
+    "ensureConfigTemplate",
+    "ensureConnected",
+    `return (${arrow});`
+  );
+  const call = (read_) =>
+    handler(
+      {
+        daemonConn: () => ({
+          connected: true,
+          sendCommandAndWait: async (type, payload) => {
+            sent.push([type, payload]);
+            return { ok: true, rev: 8 };
+          },
+        }),
+      },
+      async () => read_,
+      settingsStore,
+      (text) => writes.push(text),
+      async () => "",
+      async () => {}
+    )(null, { model: "gpt-x" });
+
+  const res = await call({ ok: true, source: "service", rev: 7, text: '[llm]\nmodel = "old"\n' });
+  assert.deepStrictEqual(writes, [], "a remote-mode save must not write this machine's file");
+  assert.strictEqual(sent.length, 1, "exactly one command, and it is the save");
+  assert.strictEqual(sent[0][0], "set_config");
+  assert.strictEqual(sent[0][1].if_rev, 7, "the revision that was read travels with the save");
+  assert.match(sent[0][1].toml, /gpt-x/);
+  assert.deepStrictEqual(res, { ok: true, daemon_was_running: true, source: "service", rev: 8 });
+});
+
+test("settings save: a file read writes the file and sends no command", async () => {
+  // The other half of the same rule, and the half that keeps a machine with no login working: on a
+  // `file` read the file IS the configuration the daemon starts on, so the save goes there and the
+  // service is not asked. One rule — write back to the source the read answered with.
+  const arrow = handlerArrow(read("main.js"), "emrg:saveSettings");
+  const settingsStore = require("../settings_store.js");
+  const writes = [];
+  const sent = [];
+  const handler = new Function(
+    "connManager",
+    "settingsRead",
+    "settingsStore",
+    "writeConfigText",
+    "ensureConfigTemplate",
+    "ensureConnected",
+    `return (${arrow});`
+  );
+  const res = await handler(
+    { daemonConn: () => ({ connected: true, sendCommandAndWait: async (t) => sent.push(t) }) },
+    async () => ({ ok: true, source: "file", text: '[llm]\nmodel = "old"\n' }),
+    settingsStore,
+    (text) => writes.push(text),
+    async () => "",
+    async () => {}
+  )(null, { model: "gpt-x" });
+
+  assert.deepStrictEqual(sent, [], "a file-mode save must not ask the service");
+  assert.strictEqual(writes.length, 1);
+  assert.match(writes[0], /gpt-x/);
+  assert.strictEqual(res.ok, true);
+  assert.strictEqual(res.source, "file");
+});
+
+test("settings save: a refused field writes nothing at all", async () => {
+  // issue #3221's property, now held on both paths: a value of the wrong shape is refused by name
+  // and nothing moves. The refusal must not reach the disk OR the wire.
+  const arrow = handlerArrow(read("main.js"), "emrg:saveSettings");
+  const settingsStore = require("../settings_store.js");
+  const writes = [];
+  const sent = [];
+  const handler = new Function(
+    "connManager",
+    "settingsRead",
+    "settingsStore",
+    "writeConfigText",
+    "ensureConfigTemplate",
+    "ensureConnected",
+    `return (${arrow});`
+  );
+  const res = await handler(
+    { daemonConn: () => ({ connected: true, sendCommandAndWait: async (t) => sent.push(t) }) },
+    async () => ({ ok: true, source: "service", rev: 3, text: '[llm]\nmodel = "old"\n' }),
+    settingsStore,
+    (text) => writes.push(text),
+    async () => "",
+    async () => {}
+  )(null, { temperature: "nominal" });
+
+  assert.deepStrictEqual(writes, []);
+  assert.deepStrictEqual(sent, []);
+  assert.strictEqual(res.ok, false);
+  assert.strictEqual(res.field, "temperature");
+  assert.match(res.message, /\[llm\] temperature/);
 });
