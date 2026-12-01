@@ -26,6 +26,7 @@ import dataclasses
 import os
 from pathlib import Path
 
+import httpx
 import pytest
 
 from emrg import config as cfg_mod
@@ -899,3 +900,147 @@ def test_the_gate_never_delays_the_file_source(tmp_path):
     _write(cfg_path, BASE.replace("max_tokens = 100", "max_tokens = 445"))
     assert asyncio.run(server._reload_config_once()) is not None
     assert server.llm.config.max_tokens == 445
+
+
+# ── startup: which source the process starts on (issue #3277) ────────────────
+
+SERVICE_ONLY = """[llm]
+base_url = "http://service.invalid/v1"
+model = "service-model"
+api_key = "sk-service"
+"""
+
+
+def _client_for(handler) -> httpx.Client:
+    """A client whose every request the handler answers, and nothing else."""
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def _key_file(tmp_path) -> Path:
+    """A key file as a logged-in machine holds one."""
+    return rc.write_auth(
+        rc.AuthRecord(base_url="http://service.invalid", token="t0ken"),
+        tmp_path / "auth.json",
+    )
+
+
+def test_startup_takes_the_service_configuration_when_this_machine_is_logged_in(tmp_path):
+    """The service wins, and the file is not read at all — the two-writers defect."""
+    key = _key_file(tmp_path)
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(BASE, encoding="utf-8")
+
+    def handler(request):
+        return httpx.Response(200, json={"rev": 4, "toml": SERVICE_ONLY})
+
+    cfg = cr.load_config_for_startup(
+        auth_path=key, config_file=cfg_path, client=_client_for(handler)
+    )
+
+    assert cfg.llm.model == "service-model"
+    assert cfg_path.read_text(encoding="utf-8") == BASE, "the file was not consulted"
+
+
+def test_startup_without_a_key_file_reads_the_file_and_asks_nobody(tmp_path):
+    """The file source survives: a machine that never logged in still starts."""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(BASE, encoding="utf-8")
+    asked: list = []
+
+    def handler(request):
+        asked.append(request)
+        return httpx.Response(200, json={"rev": 1, "toml": SERVICE_ONLY})
+
+    cfg = cr.load_config_for_startup(
+        auth_path=tmp_path / "auth.json",
+        config_file=cfg_path,
+        client=_client_for(handler),
+    )
+
+    assert cfg.llm.model == load_config(cfg_path).llm.model
+    assert asked == [], "a machine with no key file has no service to ask"
+
+
+def test_startup_names_the_address_and_the_status_when_the_service_refuses(tmp_path):
+    """Fatal, and legible: the address that was tried and the answer that came back."""
+    key = _key_file(tmp_path)
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(BASE, encoding="utf-8")
+
+    with pytest.raises(cr.StartupConfigError) as caught:
+        cr.load_config_for_startup(
+            auth_path=key,
+            config_file=cfg_path,
+            client=_client_for(lambda request: httpx.Response(503, text="not configured")),
+        )
+
+    err = caught.value
+    assert err.base_url == "http://service.invalid"
+    assert err.status == 503
+    assert "http://service.invalid" in str(err)
+    assert "503" in str(err)
+
+
+def test_startup_reports_a_timeout_as_a_timeout_and_does_not_fall_back(tmp_path):
+    """No file is named, so a fallback would have raised `FileNotFoundError` instead."""
+    key = _key_file(tmp_path)
+
+    def handler(request):
+        raise httpx.ConnectTimeout("no route")
+
+    with pytest.raises(cr.StartupConfigError) as caught:
+        cr.load_config_for_startup(
+            auth_path=key,
+            config_file=tmp_path / "absent.toml",
+            client=_client_for(handler),
+        )
+
+    assert caught.value.kind == "timeout"
+    assert caught.value.status is None
+
+
+def test_startup_refuses_a_key_file_it_cannot_read(tmp_path):
+    """A corrupt key file is a logged-in machine, not a fresh install."""
+    key = tmp_path / "auth.json"
+    key.write_text("{not json", encoding="utf-8")
+
+    with pytest.raises(cr.StartupConfigError) as caught:
+        cr.load_config_for_startup(
+            auth_path=key, config_file=tmp_path / "config.toml"
+        )
+
+    assert caught.value.kind == "bad_token_file"
+
+
+def test_startup_parses_the_service_text_with_the_config_modules_own_parser(tmp_path):
+    """One parser for both sources, or a new `[llm]` field reaches only one of them."""
+    key = _key_file(tmp_path)
+    text = BASE + '\n[[llm.models]]\nname = "m2"\nmodel = "m2"\nvision = true\n'
+
+    cfg = cr.load_config_for_startup(
+        auth_path=key,
+        config_file=tmp_path / "absent.toml",
+        client=_client_for(lambda request: httpx.Response(200, json={"rev": 2, "toml": text})),
+    )
+
+    assert cfg == cfg_mod.parse_config(text)
+
+
+def test_startup_refuses_service_text_it_cannot_parse(tmp_path):
+    key = _key_file(tmp_path)
+
+    with pytest.raises(cr.StartupConfigError) as caught:
+        cr.load_config_for_startup(
+            auth_path=key,
+            config_file=tmp_path / "absent.toml",
+            client=_client_for(lambda request: httpx.Response(200, json={"rev": 9, "toml": "x ="})),
+        )
+
+    assert caught.value.kind == "unparseable"
+
+
+def test_the_daemon_startup_path_uses_this_loader():
+    """The caller that matters: `main()` must not read the file directly any more."""
+    source = Path(cr.__file__).with_name("__main__.py").read_text(encoding="utf-8")
+    assert "load_config_for_startup()" in source
+    assert "from emrg.config import load_config" not in source

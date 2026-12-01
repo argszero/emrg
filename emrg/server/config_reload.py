@@ -55,6 +55,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+import httpx
+
+from emrg import config as config_module
+from emrg.server import remote_config as config_service
+
 from emrg.config import (
     EmrgConfig,
     LlmConfig,
@@ -214,6 +219,99 @@ def validate(cfg: LlmConfig, update: Optional[UpdateConfig] = None) -> Optional[
     if reason is not None or update is None:
         return reason
     return _first_type_error(update, update_reloadable_fields(), _UPDATE_TYPES, "[update] ")
+
+
+class StartupConfigError(Exception):
+    """Why this process cannot start, in the terms the client's screen can show.
+
+    A daemon that cannot read its configuration cannot serve, so this is the one read
+    whose failure ends the process. It must not end it with a bare "startup timeout":
+    the host is told which address was tried and what came back, so the next step is a
+    login, a network, or the service's own health — never a guess. The fields are kept
+    apart from the sentence because a caller may want the address without parsing it
+    back out of the text.
+    """
+
+    def __init__(
+        self, base_url: str, kind: str, status: Optional[int], detail: str
+    ) -> None:
+        self.base_url = base_url
+        self.kind = kind
+        self.status = status
+        self.detail = detail
+        answered = kind if status is None else f"{kind} (HTTP {status})"
+        super().__init__(
+            f"no configuration to start on — {base_url or '(no address)'} "
+            f"answered {answered}: {detail}"
+        )
+
+
+def load_config_for_startup(
+    *,
+    auth_path: Optional[Path] = None,
+    config_file: Optional[Path] = None,
+    client: Optional[httpx.Client] = None,
+) -> EmrgConfig:
+    """The configuration this process starts on, from whichever source serves it.
+
+    One decision, made here once and made again by every reload tick: a machine holding
+    a key file is served by the configuration service, and a machine holding none is
+    served by ``config.toml`` (issue #3277). Deciding it in two places is how the two
+    would drift — a startup that read the file while the tick read the service would
+    apply the host's local edit and undo it thirty seconds later.
+
+    A failure here is **fatal and says why**, which is the design's own rule for the
+    startup path: an unreachable service does not fall back to the file, because the
+    file is not authoritative over a machine that has logged in, and starting on it
+    would serve a configuration the service is about to overwrite.
+
+    ``auth_path`` and ``config_file`` exist so a test owns both subjects; neither is
+    resolved when the caller passes one.
+
+    The file source is read through ``emrg.config``'s own attribute rather than the
+    ``load_config`` this module imported above, and that is not style. `main()` used to
+    read the file with a deferred ``from emrg.config import load_config``, so the three
+    tests that drive the daemon entry point fake the file source at
+    ``emrg.config.load_config``; binding that name here at import time would leave those
+    fakes in place while the real loader ran, and they would fail on a missing config
+    instead of measuring the order, the logging and the PATH they exist for.
+    """
+    try:
+        auth = config_service.read_auth(auth_path)
+    except (config_service.RemoteConfigError, OSError, ValueError) as exc:
+        # A key file that exists and cannot be read is still a logged-in machine: the
+        # service stays the source, and the file is not applied in its place.
+        raise StartupConfigError(
+            config_service.DEFAULT_BASE_URL,
+            getattr(exc, "kind", "bad_token_file"),
+            getattr(exc, "status", None),
+            str(exc),
+        ) from exc
+    if auth is None:
+        # No path when the caller named none, so the module's own default stays the
+        # default and a caller that fakes this seam with a zero-argument stub — as the
+        # daemon entry point's tests do — keeps answering.
+        if config_file is None:
+            return config_module.load_config()
+        return config_module.load_config(config_file)
+    try:
+        revision = config_service.RemoteConfig(auth, client=client).fetch()
+    except (config_service.RemoteConfigError, OSError, ValueError) as exc:
+        raise StartupConfigError(
+            auth.base_url,
+            getattr(exc, "kind", "unreachable"),
+            getattr(exc, "status", None),
+            str(exc),
+        ) from exc
+    try:
+        return parse_config(revision.toml)
+    except (ValueError, TypeError) as exc:
+        # The service answers 422 for text it cannot read back, so this is a copy
+        # edited by something else. Named, because "the service returned a revision"
+        # and "that revision means nothing" are different reports to the host.
+        raise StartupConfigError(
+            auth.base_url, "unparseable", None, f"rev {revision.rev}: {exc}"
+        ) from exc
 
 
 class ConfigReloader:
