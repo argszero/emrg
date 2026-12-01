@@ -116,3 +116,19 @@ def test_ipc_field_names_are_unique() -> None:
     """Two entries sharing an ipc name would write each other's value."""
     names = [entry["ipc"] for entry in _manifest() if entry.get("ipc")]
     assert len(names) == len(set(names)), f"duplicate ipc names: {sorted({n for n in names if names.count(n) > 1})}"
+
+
+def test_the_gui_names_the_key_file_the_way_this_tree_names_it():
+    """The settings page falls back to the local file only for a machine with no login.
+
+    That check needs the key file's path, and the GUI is JavaScript — it cannot import
+    ``AUTH_FILE_NAME``, so the name is spelled there too. This is the one place the two
+    spellings meet: a rename on this side would otherwise leave the GUI opening a file that no
+    longer exists, which answers "not logged in" and reopens the divergence the change closes
+    (issue #3277).
+    """
+    source = (MANIFEST.parent / "main.js").read_text(encoding="utf-8")
+    assert f'"{emrg_config.AUTH_FILE_NAME}"' in source, (
+        f"emrg/gui/main.js must name {emrg_config.AUTH_FILE_NAME!r} as its key file, "
+        "the name emrg/config.py gives it"
+    )

@@ -648,7 +648,7 @@ class TestTheConfigFileIsPrivate:
 
     Measured 2026-10-12 before the fix, with `HOME` pinned to a scratch tree: `ensure_config()`
     created `~/.emrg/config.toml` at **0644** under umask 022, while
-    `emrg/gui/main.js`'s `ensureConfigTemplate()` and `writeConfig()` both pass `0o600`. One
+    `emrg/gui/main.js`'s `ensureConfigTemplate()` and `writeConfigText()` both pass `0o600`. One
     file, two writers, two answers — and the host's own install, made before the rule existed,
     carries the wider one.
 

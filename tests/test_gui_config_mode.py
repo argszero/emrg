@@ -10,7 +10,7 @@ host's packaged install has — the daemon calls `load_config()`, never `ensure_
 Why the rule lives in `config_mode.js` and is driven from here
 --------------------------------------------------------------
 `main.js` is an Electron main script: requiring it starts the app, so no test can call
-`writeConfig()` even with electron installed. The main-process modules that *are* testable
+`writeConfigText()` even with electron installed. The main-process modules that *are* testable
 (`gui-state.js`, `conn-manager.js`, `daemon_client.js`) each hold one subject and have a
 behaviour test, so the rule goes in one of those — `config_mode.js` — and `main.js` calls it.
 The behavioural arms run the real module through `node` in a subprocess, on files under
@@ -20,7 +20,7 @@ The guard asks two questions, because one of them cannot see the other's answer
 ----------------------------------------------------------------------------------
 Running the module proves the rule; it cannot prove that the writer *calls* it — a missing wire
 is exactly the defect this file exists for, and `main.js` has no runtime coverage. So the last
-two tests read `main.js` statically: `writeConfig`'s body must carry the call, and the negative
+two tests read `main.js` statically: `writeConfigText`'s body must carry the call, and the negative
 control applies the same extraction to `readConfig`, which must not (a reader that wrote would
 be a surprise of its own).
 """
@@ -145,7 +145,7 @@ def test_a_world_readable_config_file_is_tightened(tmp_path):
     assert reading["existsBefore"] is True, "the fixture did not create the subject"
     assert reading["after"] == 0o600, (
         f"the file was left at {oct(reading['after'])} — the config file holds `api_key` in "
-        "plaintext, and `writeConfig` is the save path the host's packaged GUI uses"
+        "plaintext, and `writeConfigText` is the save path the host's packaged GUI uses"
     )
     assert reading["calls"] == 1, f"expected one chmod, saw {reading['calls']}"
     assert reading["content"] == 'api_key = "a-real-key"\n', (
@@ -168,7 +168,7 @@ def test_a_file_the_owner_closed_further_is_left_alone(tmp_path):
 
 @posix_only
 def test_no_chmod_when_the_mode_is_already_the_rule(tmp_path):
-    """`writeConfig` runs on every settings save, so the rule must be a no-op at the rule.
+    """`writeConfigText` runs on every settings save, so the rule must be a no-op at the rule.
 
     Observing it as "no syscall" rather than as "the same mode after" is the difference between
     reading the predicate and reading its effect: `chmod 0600` on a `0600` file is invisible in
@@ -211,7 +211,7 @@ def _strip_js_comments(source: str) -> str:
 
     A plain substring search cannot tell a call from a commented-out one — measured on this
     guard's first mutation arm: commenting `makeConfigPrivate(configPath());` out in
-    `writeConfig` left it green, because the text it searched for was still there. The scanner
+    `writeConfigText` left it green, because the text it searched for was still there. The scanner
     tracks string literals, so a `//` inside a URL or a path is not read as a comment.
     """
     out: list[str] = []
@@ -267,10 +267,9 @@ def test_the_config_writer_applies_the_rule_and_the_neighbour_does_not(tmp_path)
     """The wire, read in both directions on the same extractor.
 
     A module test cannot see a missing call, and the function that writes `config.toml` is the
-    seam this whole issue is about. Since issue #2774 that function is `writeConfigText`:
-    `writeConfig` hands it the serialized TOML, and the aitokenpool login hands it merged text.
-    So the rule is pinned where the write happens, and the delegation is pinned with it — a
-    guard naming only `writeConfig` would pass on a body that no longer writes anything.
+    seam this whole issue is about. Since issue #2774 that function is `writeConfigText`: the
+    settings save hands it the serialized TOML and the aitokenpool login hands it merged text,
+    so one function is the only writer and the rule is pinned where the write happens.
     `readConfig` is the control: the extractor has to be able to answer "no" for it, or "yes"
     for the writer would only be evidence that the pattern matches anything.
     Comments are stripped first, because a commented-out call is not a call.
@@ -287,11 +286,6 @@ def test_the_config_writer_applies_the_rule_and_the_neighbour_does_not(tmp_path)
     )
     assert "fs.writeFileSync(" in writer, (
         "writeConfigText no longer writes the file, so this guard is watching the wrong function"
-    )
-    delegator = _function_body(source, "writeConfig")
-    assert "writeConfigText(" in delegator, (
-        "writeConfig no longer goes through writeConfigText, so the permission rule is not on "
-        "every path that writes config.toml (issue #2148)"
     )
     reader = _function_body(source, "readConfig")
     assert "makeConfigPrivate(" not in reader, (

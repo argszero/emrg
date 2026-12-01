@@ -2342,7 +2342,7 @@ async def interactive(init_auto_evolve: bool = False, console=None):
                         status.update(center="select model: ↑↓ Enter Esc  (j/k vim)")
                     else:
                         model_sel.pending = False
-                        chat.add("system", "No models configured. Add [[llm.models]] to ~/.emrg/config.toml.")
+                        chat.add("system", "No models configured. Add one in the EMRG GUI's settings page.")
                     term.render()
                     continue
 

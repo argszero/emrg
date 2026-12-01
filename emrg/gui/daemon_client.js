@@ -245,6 +245,12 @@ const RESPONSE_TYPES = {
   task_template_create: "template_result",
   task_template_update: "template_result",
   task_template_delete: "template_result",
+  // issue #3277: the settings page reads and writes through the daemon, so both of these commands
+  // have to be paired with the frame the daemon actually sends. Without the pairing the client
+  // waits on `get_config` / `set_config`, which nothing ever emits, and every read and save sits
+  // for the full timeout and then reports a failure the daemon had already answered.
+  get_config: "get_config_result", // daemon.py `_process_message` → config_service.command_get_config
+  set_config: "set_config_result", // daemon.py `_process_message` → config_service.command_set_config
 };
 
 /** The response types the renderer reads as a `command_result` (issue #2982).

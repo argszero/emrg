@@ -6,7 +6,7 @@
 // the same rule, and it exists because the GUI cannot state it through `fs.writeFileSync`'s
 // `mode` option: Node applies that option **only when it creates the file**, so a file an
 // earlier install left at 0644 keeps 0644 through every rewrite (measured 2026-10-12, issue
-// #2148). `main.js::writeConfig()` is the Save path (`emrg:saveSettings`), i.e. the only path
+// #2148). `main.js::writeConfigText()` is the save path (`emrg:saveSettings`), i.e. the only path
 // the host's packaged GUI has for an existing file — the daemon calls `load_config()`, never
 // `ensure_config()`, so nothing else tightens it there.
 "use strict";

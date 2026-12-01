@@ -8,7 +8,7 @@ That rule is stated as code in four places:
 * ``install.sh`` — ``chmod 600 "$cfg"`` in ``generate_config_template``, the ``curl … | bash``
   installer, which runs before anything else and writes the file itself;
 * ``emrg/gui/main.js`` — the ``mode: 0o600`` of both ``writeFileSync(configPath(), …)`` calls
-  (``ensureConfigTemplate`` and ``writeConfig``, measured while reviewing #2149);
+  (``ensureConfigTemplate`` and ``writeConfigText``, measured while reviewing #2149);
 * ``emrg/gui/config_mode.js`` — ``CONFIG_FILE_MODE``, the GUI's copy of the rule, the module
   #2149 adds because ``fs.writeFileSync``'s ``mode`` option applies only when the file is
   **created**.
