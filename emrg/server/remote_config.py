@@ -672,6 +672,12 @@ def command_get_config(*, client: Optional[httpx.Client] = None) -> dict[str, An
         auth = read_auth()
     except RemoteConfigError as exc:
         return exc.as_dict()
+    except (OSError, ValueError) as exc:
+        # A key file that exists and cannot be read: a directory or a FIFO at that path
+        # (`NotARegularFile` is an `OSError`), one this user may not open, or bytes that
+        # are not UTF-8 (`UnicodeDecodeError` is a `ValueError`). The reader raises the
+        # class the failure has; this layer promises a frame, so it answers one.
+        return RemoteConfigError("bad_token_file", detail=str(exc)).as_dict()
     if auth is None:
         try:
             text = read_config_text()
@@ -724,6 +730,11 @@ def command_set_config(
         rev = RemoteConfig(auth, client=client).save(toml_text, if_rev=if_rev)
     except RemoteConfigError as exc:
         return exc.as_dict()
+    except (OSError, ValueError) as exc:
+        # The same family `get_config` absorbs, for the same reason: this function's
+        # contract is a frame body, and a key file a host can create by accident must not
+        # turn a save into a traceback in the daemon's log.
+        return RemoteConfigError("bad_token_file", detail=str(exc)).as_dict()
     return {"ok": True, "rev": rev}
 
 
@@ -793,6 +804,18 @@ def command_logout(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
         if exc.kind != "bad_token_file":
             return exc.as_dict()
         clear_auth()
+        return {"ok": True, "was_logged_in": False, "cleared_unreadable_key": True}
+    except (OSError, ValueError) as exc:
+        # Unreadable rather than merely unparsable, and logout is still the way out of a
+        # broken login: remove what can be removed. A directory is not a key file, so a
+        # path this call cannot remove is answered instead of reported as cleared.
+        try:
+            clear_auth()
+        except OSError:
+            return RemoteConfigError(
+                "unreadable",
+                detail=f"{auth_file()} cannot be read or removed: {exc}",
+            ).as_dict()
         return {"ok": True, "was_logged_in": False, "cleared_unreadable_key": True}
     if auth is None:
         return {"ok": True, "was_logged_in": False, "cleared_unreadable_key": False}

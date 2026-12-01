@@ -636,6 +636,55 @@ def test_logout_clears_an_unreadable_key_so_the_host_can_log_in_again():
     assert not target.exists()
 
 
+# ------------------------------------------------ a key file the reader cannot parse or open
+#
+# `read_auth` raises the class the failure has — `NotARegularFile` (an `OSError`) for a
+# directory or FIFO, `PermissionError` for a file this user may not open, and
+# `UnicodeDecodeError` (a `ValueError`) for bytes that are not UTF-8. Every command above
+# promises a frame body and never a raise, so each of the three that read the key file is
+# measured here against the same two shapes. A directory carries the first and works on
+# every platform, which is why the arm is not skipped on the Windows leg.
+
+
+def test_get_config_answers_a_frame_when_the_key_file_is_a_directory():
+    target = rc.auth_file()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.mkdir()
+
+    got = rc.command_get_config(client=client_for(lambda request: httpx.Response(200)))
+
+    assert got["ok"] is False and got["kind"] == "bad_token_file"
+
+
+def test_set_config_sends_nothing_when_the_key_file_is_not_utf8():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=revision())
+
+    target = rc.auth_file()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"\xff\xfe not utf-8")
+
+    got = rc.command_set_config("a = 1\n", if_rev=1, client=client_for(handler))
+
+    assert got["ok"] is False and got["kind"] == "bad_token_file"
+    assert seen == [], "a save was sent with a key file the command could not read"
+
+
+def test_logout_reports_a_key_path_it_can_neither_read_nor_remove():
+    """A directory is not a key file: logout answers, and leaves it where it is."""
+    target = rc.auth_file()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.mkdir()
+
+    got = rc.command_logout(client=client_for(lambda request: httpx.Response(200)))
+
+    assert got["ok"] is False and got["kind"] == "unreadable"
+    assert target.is_dir(), "logout removed a path that was not a key file"
+
+
 def test_logout_keeps_the_key_when_the_service_cannot_be_reached():
     """A token that may still be live is not forgotten before it is revoked."""
     key_file()
