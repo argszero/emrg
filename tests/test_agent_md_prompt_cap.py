@@ -26,6 +26,7 @@ rule pins for documented counts in `tests/test_doc_counts.py`.
 
 from __future__ import annotations
 
+import re
 import tempfile
 from pathlib import Path
 
@@ -43,6 +44,52 @@ def _make_server() -> EmrgServer:
     return server
 
 
+def _section_sizes(text: str) -> list[tuple[str, int]]:
+    """Characters per section, largest first, summing to the whole file.
+
+    A section starts at a ``## `` heading and runs to the next one; whatever precedes the
+    first heading is its own row. Deeper headings stay inside the section that holds them,
+    because a fixer shortens a section rather than a line.
+    """
+    starts = [match.start() for match in re.finditer(r"(?m)^## ", text)]
+    if not starts:
+        return [("(the whole file: no `## ` heading)", len(text))]
+    rows: list[tuple[str, int]] = []
+    if starts[0] > 0:
+        rows.append(("(before the first `## ` heading)", starts[0]))
+    for index, start in enumerate(starts):
+        end = starts[index + 1] if index + 1 < len(starts) else len(text)
+        rows.append((text[start:end].splitlines()[0].strip(), end - start))
+    return sorted(rows, key=lambda row: -row[1])
+
+
+def _cap_failure_message(text: str) -> str:
+    """What a red cap prints: how far over the file is, and where the room is.
+
+    This message has always named measurements, PR numbers and cycle ids. Two of those
+    three find nothing in the file (measured 2026-12-01: 0 lines carrying a PR number, 0
+    carrying a cycle id), so a fixer read advice about content that was not there and then
+    had to find the room by hand, under a red test (issue #3290). The table is that
+    measurement, computed.
+
+    A file inside the cap loses nothing, so the corrected count is 0 there rather than a
+    negative number: the caller only prints this from the failing branch.
+    """
+    over = max(len(text) - PROJECT_CONTEXT_MAX_CHARS, 0)
+    table = "\n".join(f"  {size:6d}  {name}" for name, size in _section_sizes(text))
+    return (
+        f"Agent.md is {len(text)} chars, and the daemon keeps at most "
+        f"{PROJECT_CONTEXT_MAX_CHARS} of each agent-context file — so its last "
+        f"{over} chars never reach the model. "
+        "Keep the file a brief (principles and conventions); move measurements, "
+        "PR numbers and cycle ids to the memory records and the scripts' own "
+        "docstrings (rant 2026-09-14T07:20:11). "
+        "Where the room is — every section, largest first, summing to the file:\n"
+        f"{table}\n"
+        f"Shorten from the top of that list until at least {over} chars are gone."
+    )
+
+
 def test_the_cap_is_the_stated_one() -> None:
     """Pinned so moving the cap stays a decision rather than an accident."""
     assert PROJECT_CONTEXT_MAX_CHARS == 8000
@@ -55,14 +102,10 @@ def test_this_repos_agent_md_reaches_the_prompt_whole() -> None:
     which is where a brief's later conventions are.
     """
     text = (REPO_ROOT / "Agent.md").read_text(encoding="utf-8")
-    assert len(text) <= PROJECT_CONTEXT_MAX_CHARS, (
-        f"Agent.md is {len(text)} chars, and the daemon keeps at most "
-        f"{PROJECT_CONTEXT_MAX_CHARS} of each agent-context file — so its last "
-        f"{len(text) - PROJECT_CONTEXT_MAX_CHARS} chars never reach the model. "
-        "Keep the file a brief (principles and conventions); move measurements, "
-        "PR numbers and cycle ids to the memory records and the scripts' own "
-        "docstrings (rant 2026-09-14T07:20:11)."
-    )
+    # Built only from the failing branch: a green run pays nothing, and a red one reads
+    # where the room is instead of measuring the file by hand (issue #3290).
+    if len(text) > PROJECT_CONTEXT_MAX_CHARS:
+        raise AssertionError(_cap_failure_message(text))
 
 
 def test_one_char_over_the_cap_is_cut(tmp_path: Path) -> None:
@@ -124,3 +167,33 @@ def test_a_file_at_the_cap_is_not_cut(tmp_path: Path) -> None:
     content = server._collect_agent_context(session)[0]["content"]
     assert content == body
     assert "truncated" not in content
+
+
+def test_the_failure_message_says_where_the_room_is(tmp_path: Path) -> None:
+    """A red cap names the section to shorten, not only the characters to lose.
+
+    The synthetic file's largest section is written **second** and its size is known in
+    advance, so a message printing a canned table, or the sections in file order without
+    their sizes, fails here. This is the half that measures the measurement.
+    """
+    small = "## Small Section\n" + "s" * 200
+    big = "## Big Section\n" + "b" * (PROJECT_CONTEXT_MAX_CHARS + 500)
+    text = small + "\n" + big + "\n"
+    path = tmp_path / "Agent.md"
+    path.write_text(text, encoding="utf-8")
+
+    message = _cap_failure_message(path.read_text(encoding="utf-8"))
+
+    assert str(len(text)) in message, "the message must state the file's own size"
+    over = str(len(text) - PROJECT_CONTEXT_MAX_CHARS)
+    assert over in message, "and how far over the cap it is"
+    rows = re.findall(r"(?m)^\s+(\d+)\s+(## .*)$", message)
+    assert [name for _, name in rows] == ["## Big Section", "## Small Section"], rows
+    # A section owns its heading, its text, and the newline that ends it — so the sizes
+    # are exact here rather than approximate, and a table that is one char out per row
+    # fails on this line.
+    assert {name: int(size) for size, name in rows} == {
+        "## Big Section": len(big) + 1,
+        "## Small Section": len(small) + 1,
+    }, rows
+    assert sum(int(size) for size, _ in rows) == len(text), "the sizes must sum to the file"
