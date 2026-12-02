@@ -2086,3 +2086,107 @@ def test_the_source_states_the_constraint_and_never_instructs_a_self_close():
     assert "enabled: false" not in source, (
         "the template instructs a round to disable its own task, which the round cannot carry out"
     )
+
+
+# --- the blocker rule's outside route, in the render ----------------------------------------------
+#
+# Measured 2026-12-02 (`cyc20261202-231134`, issue #3294). #3293 bounded what the outside question
+# may carry and pinned that bound at the file level. Twenty of this file's sixty-six tests take the
+# `rendered` fixture and read what a round is actually sent; none of them touched the blocker rule.
+# So the paragraph that decides whether a round may look outside itself at all, and what it may
+# carry when it does, was pinned only where a Jinja construct cannot be seen — the exact shape
+# measured for §0.0 in issue #1904, where every file-level assertion stayed green while the render
+# dropped every phrase. These assertions read the render; the source half is kept beside each one
+# because a rule deleted from the source must also fail.
+
+
+def _rendered_outside_route(rendered: str) -> str:
+    """The outside-route paragraph as the round reads it — or a failure to measure.
+
+    Fails rather than passing quietly: a paragraph a Jinja construct removed must never read as
+    "nothing to assert", which is the shape a guard takes when its subject is gone.
+    """
+    head = "**A method the round does not know may be looked for outside it.**"
+    parts = rendered.split(head, 1)
+    assert len(parts) == 2, (
+        "the rendered competition prompt has no outside-route paragraph — the round is sent a "
+        "prompt that never names the one route out of a blocker whose third case is 'no way past "
+        "is found', whether or not `competition_prompt.md` still carries it"
+    )
+    block = parts[1].split("**The Forbidden list is not a blocker to be bypassed.**", 1)[0]
+    assert block.strip(), (
+        "the rendered outside-route paragraph has its heading and an empty body — a template "
+        "construct kept the first sentence and sent nothing that follows it"
+    )
+    # The lead is put back: it is the sentence that names the route, so a guard that examined
+    # only the body would drop the subject it exists to watch for.
+    return head + block
+
+
+def test_the_blocker_rules_outside_route_reaches_the_round(rendered):
+    """What a round is sent, not what the file carries.
+
+    A Jinja comment around this paragraph leaves every phrase in the source and drops all of them
+    from the prompt, so a file-level guard reports a route no round can take. Each phrase is
+    therefore asserted against the render first, and against the source second.
+    """
+    def flat(text: str) -> str:
+        return re.sub(r"\s+", " ", text)
+
+    route = flat(_rendered_outside_route(rendered))
+    source = flat(PROMPT.read_text(encoding="utf-8"))
+
+    for phrase, why in (
+        ("looked for outside it",
+         "the route out of the third case — without it a round that has run out of the ways it "
+         "knows can only ask the host"),
+        ("proposed method, never as an answer",
+         "what the reply is; read as an answer it would be submitted unverified"),
+        ("What travels with the question is bounded",
+         "the content bound #3293 added — without it the paragraph invites describing the data "
+         "and says nothing about what may leave the workspace"),
+        ("answer key",
+         "one of the materials the bound refuses; the sentence names them so a round has a rule "
+         "rather than a principle"),
+        ("the rules are read first",
+         "a competition's own rules may forbid outside help, and reading them first is what keeps "
+         "the request legal"),
+        ("`blocked` item for the host",
+         "a competition that forbids outside help must fall back to the host, never to a bypass"),
+        ("testable against the competition's own data and a known baseline",
+         "without a test the proposal cannot earn an attempt"),
+    ):
+        assert phrase in route, (
+            f"the rendered outside-route paragraph does not carry {why}; {phrase!r} is not in "
+            "what a round is sent"
+        )
+        assert phrase in source, (
+            f"{phrase!r} is not in the source either, so this guard would pass on a render that "
+            "carried it — a rule deleted from the template has to fail somewhere"
+        )
+
+
+def test_the_outside_routes_ordering_survives_the_render(rendered):
+    """Placement is the half a render can silently lose.
+
+    #3293 requires the content bound to sit above the two conditions on the reply, so it reads as
+    a bound on what is asked rather than a third reason to distrust the answer. A render that
+    moved or dropped either half would leave the assertion about its text green while the round
+    read the rule the other way round.
+    """
+    def flat(text: str) -> str:
+        return re.sub(r"\s+", " ", text)
+
+    route = flat(_rendered_outside_route(rendered))
+    bound = "What travels with the question is bounded"
+    conditions = "Two conditions are settled before the proposal is used"
+
+    for phrase in (bound, conditions):
+        assert phrase in route, (
+            f"{phrase!r} is missing from what a round is sent, so the ordering below has no "
+            "subject — this is a failure to measure, not a clean reading"
+        )
+    assert route.index(bound) < route.index(conditions), (
+        "the rendered paragraph puts the content bound after the two conditions, which reads it "
+        "as a third condition on the reply instead of a bound on the question"
+    )
