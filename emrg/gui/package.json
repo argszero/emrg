@@ -35,6 +35,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "preview-preload.js",
       "renderer/**",
       "!renderer/node_modules{,/**/*}",
       "!renderer/src{,/**/*}",
