@@ -195,7 +195,11 @@ export function Shell() {
   const [leftWidth, setLeftWidth] = useState(() => storedColumnWidth(LS_LEFT_WIDTH, LEFT_COLUMN_DEFAULT));
   const [rightWidth, setRightWidth] = useState(() => storedColumnWidth(LS_RIGHT_WIDTH, RIGHT_COLUMN_DEFAULT));
   const [leftOpen, setLeftOpen] = useState(true);
-  const [rightOpen, setRightOpen] = useState(true);
+  // The right column starts closed (host, 2026-12-03): it holds the file editor, which is
+  // something the host asks for on purpose, so the conversation keeps the width until then.
+  // Nothing remembers this choice — closed is the beginning of every launch, and opening a
+  // file from the session column is what opens it.
+  const [rightOpen, setRightOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   // The window width is read once and then tracked: the left column's ceiling is what
   // the window leaves the body, so it has to be a live number, not a constant.
@@ -747,9 +751,25 @@ export function Shell() {
   // The editor's tabs are opened from the session column's trees, so this column needs a
   // handle on the panel that owns them (issue #3068).
   const editorRef = useRef<EditorPanelHandle | null>(null);
+  // A column that is closed has no panel mounted, so it has no handle either: a file picked
+  // in the session column would be handed to nothing. The request waits here for the one
+  // render it takes the column to open, and opening it is what mounts the panel.
+  const pendingEditorOpen = useRef<{ path: string; root: string; preview: boolean } | null>(null);
   const openFileInEditor = useCallback((req: { path: string; root: string; pin: boolean }) => {
-    editorRef.current?.openFile({ path: req.path, root: req.root, preview: !req.pin });
+    const open = { path: req.path, root: req.root, preview: !req.pin };
+    if (editorRef.current) {
+      editorRef.current.openFile(open);
+      return;
+    }
+    pendingEditorOpen.current = open;
+    setRightOpen(true);
   }, []);
+  useEffect(() => {
+    const pending = pendingEditorOpen.current;
+    if (!rightOpen || !pending || !editorRef.current) return;
+    pendingEditorOpen.current = null;
+    editorRef.current.openFile(pending);
+  }, [rightOpen]);
 
   /**
    * The whole register's sessions, fetched each time the overlay opens (issue #2978).
