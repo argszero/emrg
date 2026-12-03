@@ -28,11 +28,13 @@
  * strings. No node, no element, no selector to evaluate: the main process forwards it and the
  * renderer composes the message with `composeMessage`.
  *
- * Selecting text is the whole gesture. A selection is wrapped in a `<mark>` in place, its
- * containing block becomes the quote, and the element path becomes the address — the rendered
- * words are not the source words, so the file and the element are what make the annotation
- * locatable again. Marks are not reattached after the page reloads: this layer keeps no store, and
- * an annotation that silently moved is worse than one that is gone.
+ * Selecting text is the whole gesture, and it is also the only one. A selection is wrapped in a
+ * `<mark>` in place, its containing block becomes the quote, and the element path becomes the
+ * address — the rendered words are not the source words, so the file and the element are what make
+ * the annotation locatable again. The panel is built once per document, so the close button hides
+ * it rather than taking it away, and the next selection brings it back with whatever was left
+ * unsent. Marks are not reattached after the page reloads: this layer keeps no store, and an
+ * annotation that silently moved is worse than one that is gone.
  */
 
 const { ipcRenderer } = require("electron");
@@ -199,7 +201,22 @@ function main() {
     ui.panel.style.width = `${box.w}px`;
     ui.panel.style.height = `${box.h}px`;
   };
-  place();
+
+  // Closing hides the panel; it does not destroy it. The panel is built once, when the document
+  // loads, so a close that took it out of the DOM would be a feature that works once per page
+  // load — the host closed it, selected another paragraph, and nothing came back. `show` puts it
+  // back where it was, pulled inside the viewport if the page was resized in between.
+  const show = () => {
+    const vp = viewport();
+    box.x = clamp(box.x, 0, Math.max(0, vp.w - box.w));
+    box.y = clamp(box.y, 0, Math.max(0, vp.h - box.h));
+    place();
+    ui.host.style.display = "";
+  };
+  const hide = () => {
+    ui.host.style.display = "none";
+  };
+  show();
 
   const render = () => {
     ui.count.textContent = items.length ? String(items.length) : "";
@@ -260,15 +277,25 @@ function main() {
   const submit = () => {
     const payload = items
       .filter((i) => i.body.trim().length > 0)
-      .map((i) => ({ paragraph: i.paragraph, body: i.body.trim(), selector: i.selector }));
+      // `exact` travels with the block, not instead of it (host 2026-12-03T22:08): the container
+      // says which paragraph, and only the selected words say which part of it the annotation is
+      // about. Sending the block alone left the model reading a whole paragraph and guessing.
+      .map((i) => ({
+        exact: i.exact,
+        paragraph: i.paragraph,
+        body: i.body.trim(),
+        selector: i.selector,
+      }));
     if (payload.length === 0) return;
     ipcRenderer.send("emrg:pageAnnotate", { items: payload });
     items.length = 0;
     render();
-    ui.host.remove();
+    hide();
   };
   ui.send.addEventListener("click", submit);
-  ui.close.addEventListener("click", () => ui.host.remove());
+  // Closing keeps the annotations that have not been sent: their marks are still on the page, and
+  // a panel that threw them away would leave marks explaining nothing.
+  ui.close.addEventListener("click", hide);
 
   // ── Moving and resizing: the panel belongs to the person dragging it ──
   let drag = null;
@@ -347,6 +374,9 @@ function main() {
       mark,
     });
     render();
+    // Selecting text is also how a closed panel comes back — it is the same gesture that makes
+    // an annotation, and the only gesture this layer offers.
+    show();
   });
 }
 

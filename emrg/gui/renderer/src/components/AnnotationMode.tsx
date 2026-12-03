@@ -332,6 +332,9 @@ export function AnnotationMode({ sid, root, messageKey, t, onSend, onClose }: An
         // A stale anchor has no paragraph to quote any more, so the stored words travel instead —
         // the reader then sees exactly what the annotation was attached to.
         paragraph: stale.includes(a.id) ? a.exact : paragraphTextAt(root, a.start) || a.exact,
+        // The words themselves, so the blockquote is not the only thing saying what was meant
+        // (host 2026-12-03T22:08).
+        exact: a.exact,
         body: a.body,
       })),
     );

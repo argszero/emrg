@@ -81,6 +81,31 @@ test("the annotation preload hands the page nothing at all", () => {
   assert.doesNotMatch(code, /window\.emrg\s*=/);
 });
 
+test("closing the panel hides it, so the next selection brings it back", () => {
+  // 宿主 2026-12-03T21:47：点关闭之后，再选文字就没有任何反应。原因是关闭把面板从文档里摘掉，
+  // 而面板只在文档加载时建一次——一个每个页面只能开一次的功能。关闭只能是隐藏。
+  const code = codeOnly(PAGE_PRELOAD);
+  assert.doesNotMatch(code, /ui\.host\.remove\(\)/, "关闭或发送都不得把面板摘出文档");
+  assert.match(code, /ui\.close\.addEventListener\("click", hide\)/, "关闭绑到隐藏");
+  assert.match(code, /style\.display = "none"/, "隐藏就是 display:none");
+  // 选字是这一层唯一的手势，也是把面板叫回来的那一个。
+  const selectAt = code.indexOf('document.addEventListener("mouseup"');
+  assert.ok(selectAt >= 0, "找不到选字处理处");
+  const tail = code.slice(selectAt);
+  assert.match(tail, /show\(\)/, "选字之后要把面板显示出来");
+});
+
+test("the words the person selected travel out of the page, not just the block around them", () => {
+  // 宿主 2026-12-03T22:08：整段引文里看不出选中了哪几个字——preload 采集了 `exact`，却在
+  // 组装 payload 时丢掉，于是消息里只有整段。这条线要两端都钉住，少一端就静默回退。
+  const submitAt = PAGE_PRELOAD.indexOf("const submit = ()");
+  assert.ok(submitAt >= 0, "找不到 submit");
+  const submit = PAGE_PRELOAD.slice(submitAt, submitAt + 900);
+  assert.match(submit, /exact:\s*i\.exact/, "preload 要把选中原文发出去");
+  assert.match(SHELL, /const exact = typeof item\.exact === "string"/, "Shell 要读 exact");
+  assert.match(SHELL, /rows\.push\(\{\s*\n?\s*exact,/, "Shell 要把 exact 交给组装函数");
+});
+
 test("the app subscribes once and the batch leaves through the composer", () => {
   assert.match(APP_PRELOAD, /onPageAnnotation:/);
   assert.match(APP_PRELOAD, /ipcRenderer\.on\("emrg:pageAnnotation"/);

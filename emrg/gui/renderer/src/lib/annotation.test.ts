@@ -246,6 +246,55 @@ describe("the sent message is CommonMark", () => {
       ]),
     ).toBe("1. > 甲\n\n   一\n\n2. > 乙\n\n   第一行\n   第二行");
   });
+
+  it("names the words that were selected, between the quote and the annotation", () => {
+    // 宿主 2026-12-03T22:08：整段引文里看不出选中了哪几个字。
+    expect(
+      composeMessage([
+        {
+          exact: "本地",
+          paragraph: "专家的一切都从磁盘这几个目录来。前三个由档案决定，模板层与运行态同一套。",
+          body: "添加“本地”",
+        },
+      ]),
+    ).toBe(
+      "> 专家的一切都从磁盘这几个目录来。前三个由档案决定，模板层与运行态同一套。\n\n" +
+        "选中：本地\n\n" +
+        "添加“本地”",
+    );
+  });
+
+  it("keeps each annotation's selected words inside its own list item", () => {
+    expect(
+      composeMessage([
+        { exact: "本地", paragraph: "一、档案决定目录", body: "加这个" },
+        { exact: "capabilityType=EXPERT_SKILL 的那些", paragraph: "二、档案里的技能", body: "这三个字不要" },
+      ]),
+    ).toBe(
+      "1. > 一、档案决定目录\n\n   选中：本地\n\n   加这个\n\n" +
+        "2. > 二、档案里的技能\n\n   选中：capabilityType=EXPERT_SKILL 的那些\n\n   这三个字不要",
+    );
+  });
+
+  it("adds no selected-words line when the selection is the whole block, or unknown", () => {
+    // 选中整块：「选中：」只是把引文再抄一遍。
+    expect(composeMessage([{ exact: "整段文字", paragraph: "整段文字", body: "看这里" }])).toBe(
+      "> 整段文字\n\n看这里",
+    );
+    // 老 payload 没有 exact，输出与原来逐字相同。
+    expect(composeMessage([{ paragraph: "整段文字", body: "看这里" }])).toBe("> 整段文字\n\n看这里");
+    expect(composeMessage([{ exact: "  ", paragraph: "整段文字", body: "看这里" }])).toBe(
+      "> 整段文字\n\n看这里",
+    );
+  });
+
+  it("keeps the file address after the selected words and the annotation", () => {
+    expect(
+      composeMessage([
+        { exact: "本地", paragraph: "整段", body: "改这里", source: "`/a/b.html` · `body > p`" },
+      ]),
+    ).toBe("> 整段\n\n选中：本地\n\n改这里\n\n`/a/b.html` · `body > p`");
+  });
 });
 
 describe("a reply is keyed by its own text, per session", () => {

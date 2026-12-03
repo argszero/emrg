@@ -280,14 +280,26 @@ export function Shell() {
     return emrg.onPageAnnotation((raw) => {
       const data = raw as { file?: unknown; items?: unknown } | null;
       const file = typeof data?.file === "string" ? data.file : "";
-      const rows: { paragraph: string; body: string; source?: string }[] = [];
+      const rows: { paragraph: string; body: string; exact?: string; source?: string }[] = [];
       for (const entry of Array.isArray(data?.items) ? data.items : []) {
-        const item = entry as { paragraph?: unknown; body?: unknown; selector?: unknown };
+        const item = entry as {
+          paragraph?: unknown;
+          body?: unknown;
+          selector?: unknown;
+          exact?: unknown;
+        };
         const paragraph = typeof item.paragraph === "string" ? item.paragraph : "";
         const body = typeof item.body === "string" ? item.body : "";
         const selector = typeof item.selector === "string" ? item.selector : "";
+        // The words the person picked, which the blockquote alone cannot say (host 2026-12-03T22:08).
+        const exact = typeof item.exact === "string" ? item.exact : "";
         if (!paragraph || !body.trim()) continue;
-        rows.push({ paragraph, body, source: selector && file ? sourceLine(file, selector) : undefined });
+        rows.push({
+          exact,
+          paragraph,
+          body,
+          source: selector && file ? sourceLine(file, selector) : undefined,
+        });
       }
       const composed = composeMessage(rows);
       if (!composed) return;
