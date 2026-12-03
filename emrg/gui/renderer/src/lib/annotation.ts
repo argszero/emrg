@@ -265,6 +265,31 @@ function flatten(text: string): string {
 }
 
 /**
+ * The line that names the words the person selected, or `null` when it adds nothing.
+ *
+ * The block alone is not enough (host 2026-12-03T22:08). A screenshot of one real batch showed two
+ * annotations whose quoted paragraphs were both far longer than the selections: one had 「本地」
+ * picked out of a paragraph and the other 「capabilityType=EXPERT_SKILL 的那些」 out of a table
+ * cell, and the message the model received quoted the paragraphs and never mentioned the words. The
+ * opinion arrived attached to a block, with nothing saying which part of it was meant.
+ *
+ * So the words are sent as their own line rather than being marked inside the quote. Marking them
+ * would need the words to occur exactly once in the flattened block — a selection that crosses an
+ * element boundary flattens differently, and a word that repeats would be marked at the wrong
+ * place — and a wrong mark is worse than none. A separate line cannot be wrong about position
+ * because it does not claim one; the blockquote above it already says where to look.
+ *
+ * It is omitted when the selection is the whole block, and when the caller had no selection text
+ * at all (a payload from an older preload), so a message composed from blocks alone is unchanged.
+ */
+function selectedLineOf(item: { paragraph: string; exact?: string }): string | null {
+  const exact = (item.exact ?? "").replace(/\s+/g, " ").trim();
+  if (exact.length === 0) return null;
+  if (exact === item.paragraph.replace(/\s+/g, " ").trim()) return null;
+  return `选中：${exact}`;
+}
+
+/**
  * The message a batch of annotations sends: CommonMark, in the shape a review comment already
  * uses — the containing paragraph as a blockquote, a blank line, then what the person wrote.
  *
@@ -274,7 +299,7 @@ function flatten(text: string): string {
  * is the anchor, and its own words are the address.
  */
 export function composeMessage(
-  items: readonly { paragraph: string; body: string; source?: string }[],
+  items: readonly { paragraph: string; body: string; exact?: string; source?: string }[],
 ): string {
   const usable = items.filter((i) => i.body.trim().length > 0);
   if (usable.length === 0) return "";
@@ -285,14 +310,18 @@ export function composeMessage(
   };
   if (usable.length === 1) {
     const [only] = usable;
+    const selected = selectedLineOf(only);
     const origin = only.source ? `\n\n${only.source}` : "";
-    return `${quoteOf(only.paragraph).join("\n")}\n\n${only.body.trim()}${origin}`;
+    const marked = selected ? `\n\n${selected}` : "";
+    return `${quoteOf(only.paragraph).join("\n")}${marked}\n\n${only.body.trim()}${origin}`;
   }
   return usable
     .map((item, i) => {
       const quote = quoteOf(item.paragraph);
       const head = `${i + 1}. ${quote[0]}`;
       const rest = quote.slice(1).map((l) => `   ${l}`);
+      const selected = selectedLineOf(item);
+      const marks = selected ? ["", `   ${selected}`] : [];
       const body = item.body
         .trim()
         .split("\n")
@@ -301,7 +330,7 @@ export function composeMessage(
       // useless to the reader without the file it came from, and leaving it out of the list item
       // would put the address of the second page under the first one's opinion.
       const origin = item.source ? ["", `   ${item.source}`] : [];
-      return [head, ...rest, "", ...body, ...origin].join("\n");
+      return [head, ...rest, ...marks, "", ...body, ...origin].join("\n");
     })
     .join("\n\n");
 }

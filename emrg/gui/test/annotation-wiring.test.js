@@ -95,6 +95,17 @@ test("closing the panel hides it, so the next selection brings it back", () => {
   assert.match(tail, /show\(\)/, "选字之后要把面板显示出来");
 });
 
+test("the words the person selected travel out of the page, not just the block around them", () => {
+  // 宿主 2026-12-03T22:08：整段引文里看不出选中了哪几个字——preload 采集了 `exact`，却在
+  // 组装 payload 时丢掉，于是消息里只有整段。这条线要两端都钉住，少一端就静默回退。
+  const submitAt = PAGE_PRELOAD.indexOf("const submit = ()");
+  assert.ok(submitAt >= 0, "找不到 submit");
+  const submit = PAGE_PRELOAD.slice(submitAt, submitAt + 900);
+  assert.match(submit, /exact:\s*i\.exact/, "preload 要把选中原文发出去");
+  assert.match(SHELL, /const exact = typeof item\.exact === "string"/, "Shell 要读 exact");
+  assert.match(SHELL, /rows\.push\(\{\s*\n?\s*exact,/, "Shell 要把 exact 交给组装函数");
+});
+
 test("the app subscribes once and the batch leaves through the composer", () => {
   assert.match(APP_PRELOAD, /onPageAnnotation:/);
   assert.match(APP_PRELOAD, /ipcRenderer\.on\("emrg:pageAnnotation"/);

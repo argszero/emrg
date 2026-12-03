@@ -277,7 +277,15 @@ function main() {
   const submit = () => {
     const payload = items
       .filter((i) => i.body.trim().length > 0)
-      .map((i) => ({ paragraph: i.paragraph, body: i.body.trim(), selector: i.selector }));
+      // `exact` travels with the block, not instead of it (host 2026-12-03T22:08): the container
+      // says which paragraph, and only the selected words say which part of it the annotation is
+      // about. Sending the block alone left the model reading a whole paragraph and guessing.
+      .map((i) => ({
+        exact: i.exact,
+        paragraph: i.paragraph,
+        body: i.body.trim(),
+        selector: i.selector,
+      }));
     if (payload.length === 0) return;
     ipcRenderer.send("emrg:pageAnnotate", { items: payload });
     items.length = 0;

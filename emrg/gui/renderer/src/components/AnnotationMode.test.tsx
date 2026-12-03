@@ -124,7 +124,7 @@ const REPLY =
   "<p>先把这个弹窗关掉</p><p>再回来处理那个弹窗的宽度，宽度不对会挡住校验</p>";
 
 describe("annotating a reply", () => {
-  it("turns a selection into a card and sends the containing paragraph once", async () => {
+  it("turns a selection into a card and sends the paragraph with the words that were selected", async () => {
     const sent: string[] = [];
     render(<Harness html={REPLY} onSend={(text) => sent.push(text)} />);
 
@@ -133,8 +133,10 @@ describe("annotating a reply", () => {
     fireEvent.change(body, { target: { value: "这个宽度不对" } });
 
     fireEvent.click(screen.getByTestId("anno-send"));
+    // The blockquote is the container; `选中：` is the words (host 2026-12-03T22:08). Without the
+    // second line the model reads a whole paragraph and has to guess what the opinion is about.
     expect(sent).toEqual([
-      "> 再回来处理那个弹窗的宽度，宽度不对会挡住校验\n\n这个宽度不对",
+      "> 再回来处理那个弹窗的宽度，宽度不对会挡住校验\n\n选中：弹窗\n\n这个宽度不对",
     ]);
   });
 
