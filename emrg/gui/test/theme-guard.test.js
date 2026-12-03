@@ -8,10 +8,17 @@
  * ——均为发布后宿主才发现，本守卫把主题完整性变成 PR CI 即红的静态检查。
  *
  * 双维度：
- *   1. 所有渲染器 CSS（shell.css + css/*.css，tokens.css 除外）中无回退的
- *      `var(--x)` 必须能在 tokens.css 找到定义 —— 未定义变量使声明在计算期失效
- *      （background→transparent、border-radius→0、font-size→inherit），是静默 bug。
- *      实测发现并修复过 4 个此类缺失（--fs-small/--bg-1/--bg-hover/--radius-sm）。
+ *   1. 所有渲染器 CSS（shell.css + css/*.css，tokens.css 除外）里用到的 `var(--x)`
+ *      必须能在 tokens.css 找到定义，**带颜色回退也算缺失**。两种失败形态：
+ *        - 无回退：未定义变量使声明在计算期失效（background→transparent、
+ *          border-radius→0、font-size→inherit），是静默 bug。实测发现并修复过 4 个
+ *          此类缺失（--fs-small/--bg-1/--bg-hover/--radius-sm）。
+ *        - 带颜色回退：声明照样生效，于是**回退色值成了唯一的值**，主题永远换不过去。
+ *          #3296 的原始缺陷正是这个形状 —— `var(--panel-bg, rgba(20,20,24,0.96))`，
+ *          `--panel-bg` 全仓没有定义，浅色主题下浮着一个深色块（host 2026-12-03T16:11:38）。
+ *          本守卫原先按「有回退即放行」跳过，恰好漏掉这整类，故补上。
+ *          同批实测发现 --danger / --ok / --fg-dim / --line 四个名字从未定义。
+ *      回退值是另一个 `var()` 的照旧放行：它跟着主题走，只是退化而已。
  *   2. Catppuccin 深色调色板 hex 不得出现在 tokens.css 之外（注释剔除后）——
  *      #1047 回归的精确形态：主题色硬编码绕过变量层。
  *
@@ -49,9 +56,13 @@ function rendererCssFiles() {
   return files.filter((f) => !f.endsWith("tokens.css"));
 }
 
-test("theme: every bare var(--x) in renderer CSS must be defined in tokens.css", () => {
-  // 未定义变量的 var(--x)（无内联回退）使整条声明在 computed-value 期失效——
-  // 静默 UI bug（背景透明 / 圆角归零 / 字号继承）。tokens.css 是唯一变量源。
+/** 回退值本身是不是写死的颜色（而不是另一个变量、长度或阴影）。 */
+const COLOUR_LITERAL = /^(#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\()/;
+
+test("theme: every var(--x) in renderer CSS must be defined in tokens.css, colour fallbacks included", () => {
+  // 两种失败形态都必须报：无回退的让整条声明在 computed-value 期失效（背景透明 /
+  // 圆角归零 / 字号继承）；带颜色回退的让回退色值成为唯一的值 —— 那是 #3296 的形状，
+  // 浅色主题拿到深色浮块。后者原先被「有回退即放行」整个跳过。
   const tokens = read("css/tokens.css");
   const defined = new Set([...tokens.matchAll(/--([a-z0-9-]+):/g)].map((m) => m[1]));
 
@@ -60,17 +71,20 @@ test("theme: every bare var(--x) in renderer CSS must be defined in tokens.css",
     const text = stripComments(read(rel));
     for (const m of text.matchAll(/var\(--([a-z0-9-]+)([^)]*)\)/g)) {
       const [, name, rest] = m;
-      const hasFallback = rest.includes(","); // var(--x, fallback) 无需定义
-      if (!defined.has(name) && !hasFallback) {
-        const line = text.slice(0, m.index).split("\n").length;
-        missing.push(`${rel}:${line} var(--${name})`);
+      if (defined.has(name)) continue;
+      const fallback = rest.includes(",") ? rest.slice(rest.indexOf(",") + 1).trim() : "";
+      const line = text.slice(0, m.index).split("\n").length;
+      if (!fallback) {
+        missing.push(`${rel}:${line} var(--${name}) — 未定义且无回退，整条声明失效`);
+      } else if (COLOUR_LITERAL.test(fallback)) {
+        missing.push(`${rel}:${line} var(--${name}, ${fallback}) — 未定义，回退色值成了唯一的值`);
       }
     }
   }
   assert.deepStrictEqual(
     missing,
     [],
-    `bare var(--x) without a tokens.css definition (silent invalid declaration):\n${missing.join("\n")}`
+    `var(--x) not defined in tokens.css (silent invalid declaration, or a hardcoded colour standing in for a theme token):\n${missing.join("\n")}`
   );
 });
 

@@ -785,6 +785,7 @@ function AssistantView({
           root={root}
           messageKey={entry.id}
           t={t}
+          onClose={() => setOpen(false)}
           onSend={(text) => {
             setOpen(false);
             onAnnotateSend?.(text);

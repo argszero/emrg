@@ -16,6 +16,8 @@ import {
   type Annotation,
 } from "../lib/annotation";
 import { t as translate } from "../lib/i18n";
+// 样式表走 Vite 的 `?raw`，不走 `node:fs`（`tests/test_renderer_node_types.py`）。
+import annotationCss from "../annotation.css?raw";
 
 /** Node 22+'s experimental localStorage shadows jsdom's — same stub the storage suites install. */
 function memoryStorage(): Storage {
@@ -50,11 +52,13 @@ function Harness({
   sid = "s_test",
   messageKey,
   onSend,
+  onClose,
 }: {
   html: string;
   sid?: string;
   messageKey?: string;
   onSend: (text: string) => void;
+  onClose?: () => void;
 }) {
   const [root, setRoot] = useState<HTMLElement | null>(null);
   return (
@@ -71,7 +75,14 @@ function Harness({
         </span>
       </div>
       {root ? (
-        <AnnotationMode sid={sid} root={root} messageKey={messageKey} t={translate} onSend={onSend} />
+        <AnnotationMode
+          sid={sid}
+          root={root}
+          messageKey={messageKey}
+          t={translate}
+          onSend={onSend}
+          onClose={onClose}
+        />
       ) : null}
     </>
   );
@@ -221,5 +232,64 @@ describe("annotating a reply", () => {
       const raw = localStorage.getItem("emrg.annotations.s_test");
       expect(raw).toContain("宽度要再小一点");
     });
+  });
+});
+
+/**
+ * The panel's shape, asked of the stylesheet's own text (host 2026-12-03T16:11:38).
+ *
+ * This environment computes no layout, so nothing above can hold a `position`, a height bound or a
+ * scroller: those live in CSS, and a test that cannot see CSS cannot hold them. Three regressions
+ * would keep every DOM assertion in this file green and only show up in the host's window — the
+ * panel back in the text flow, its list unbounded, and a colour written into the sheet. So each is
+ * read out of the file as text.
+ */
+function rule(css: string, selector: string): string {
+  const at = css.indexOf(`${selector} {`);
+  if (at < 0) throw new Error(`no rule for ${selector}`);
+  return css.slice(at, css.indexOf("}", at) + 1);
+}
+
+describe("the panel floats, and only its list scrolls (host 2026-12-03T16:11:38)", () => {
+  it("panel is a fixed layer over the reply, never a box inside it", () => {
+    const panel = rule(annotationCss, ".react-shell .anno-panel");
+    expect(panel).toContain("position: fixed");
+    // 与用量排行同一层：都浮在正文上，都在对话框（1000）和提示条（1100）之下
+    expect(panel).toContain("z-index: 900");
+    // 旧版是 float: right —— 每加一条批注就把被批注的段落挤窄一次
+    expect(panel).not.toContain("float:");
+    expect(panel).toContain("max-height: calc(100vh - 168px)");
+  });
+
+  it("only the list scrolls, so twenty annotations cost one scrollbar", () => {
+    const list = rule(annotationCss, ".react-shell .anno-list");
+    expect(list).toContain("overflow-y: auto");
+    // 弹性高度必须能从内部收缩，否则滚动条落在面板身上而不是列表上
+    expect(list).toContain("min-height: 0");
+    // 头（标题、发送、关闭）在列表外面：滚到哪儿都点得到
+    render(<Harness html={REPLY} onSend={() => {}} onClose={() => {}} />);
+    const head = document.querySelector(".anno-panel-head") as HTMLElement;
+    const body = screen.getByTestId("anno-list");
+    expect(head.contains(body)).toBe(false);
+    expect(body.parentElement?.classList.contains("anno-panel")).toBe(true);
+  });
+
+  it("writes no colour value at all, so each theme gets its own panel", () => {
+    // 宿主报的原始缺陷：浅色主题下浮着一个深色块。原因就是这一层写死了回退色值
+    // （`var(--panel-bg, rgba(20, 20, 24, 0.96))`），而 `--panel-bg` 全仓没有定义。
+    const css = annotationCss.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(css).not.toMatch(/\b(?:rgba?|hsla?)\(/);
+  });
+
+  it("the ✕ and Escape both close it", () => {
+    const onClose = vi.fn();
+    render(<Harness html={REPLY} onSend={() => {}} onClose={onClose} />);
+
+    fireEvent.click(screen.getByTestId("anno-close"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 });

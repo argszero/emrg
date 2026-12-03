@@ -207,11 +207,13 @@ describe("词典完整性守卫（防漂移）", () => {
   // 四条 → 606 + 4 = 610。数量由这道守卫量，别处不再写这个数。
   // 2026-11-30 rant 2026-11-30T20:44:24：提权弹窗按三块显示，块标题三条加两档释义三条，
   // 中英各加六条 → 608 + 6 = 614。数由这道守卫量出来的那个值为准。
-  it("zh/en 各 623 个 key 且完全对齐", () => {
+  // 宿主 2026-12-03T16:11:38 报的缺陷：批注面板改成浮动层，✕ 要一个可读的名字，
+  // 中英各加一条 → 623 + 1 = 624。
+  it("zh/en 各 624 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(623);
-    expect(enKeys.length).toBe(623);
+    expect(zhKeys.length).toBe(624);
+    expect(enKeys.length).toBe(624);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);
