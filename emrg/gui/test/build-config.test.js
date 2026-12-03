@@ -102,6 +102,28 @@ test("every main.js/preload.js local require is covered by files whitelist", () 
 });
 
 
+test("every preload named by a path.join(__dirname, ...) in main.js is covered by files whitelist", () => {
+  // 一个 preload 不是被 `require` 载入的，所以上面那条扫描看不见它：main.js 写的是
+  // `preload: path.join(__dirname, "preview-preload.js")`，文件在仓里、构建时却没进包。
+  // 实测 2026-12-03：v0.3.88 装好的 app.asar 里 `asar list | grep -c preview-preload` = 0，
+  // 预览页因此没有批注界面，而当时所有测试都是绿的——它漏在清单外，不在代码里。
+  const files = (PKG.build && PKG.build.files) || [];
+  const src = fs.readFileSync(path.join(GUI_ROOT, "main.js"), "utf-8");
+  const found = [];
+  const re = /path\.join\(\s*__dirname\s*,\s*"([^"]+\.js)"\s*\)/g;
+  let m;
+  while ((m = re.exec(src)) !== null) found.push(m[1]);
+  assert.ok(found.length > 0, "no path.join(__dirname, \"*.js\") found — scan is broken");
+  const uncovered = found.filter((rel) => !whitelistCovers(files, rel));
+  assert.deepStrictEqual(
+    uncovered,
+    [],
+    `files named by main.js but MISSING from build.files whitelist: ${JSON.stringify(uncovered)} — ` +
+      `they exist in the repo and would be absent from app.asar, so the packaged app silently ` +
+      `loses whatever they do`
+  );
+});
+
 test("preload exposes workspace-panel APIs (listFiles/readFile)", () => {
   // 右栏工作区面板 P1（rant 2026-08-11T12:20:35 P1.2）：preload 桥必须暴露两个新 API，
   // 否则 renderer 无法触达 daemon 的 list_files/read_file 命令。
