@@ -35,6 +35,7 @@ import {
   storedColumnWidth,
   type SidebarViewId,
 } from "../lib/cockpit";
+import { composeMessage, sourceLine } from "../lib/annotation";
 import { EditorPanel, type EditorPanelHandle } from "./EditorPanel";
 import { LeftTrees } from "./LeftTrees";
 import { WorkspaceView, type WorkspaceViewId } from "./WorkspaceView";
@@ -258,6 +259,36 @@ export function Shell() {
     const onResize = () => setWindowWidth(window.innerWidth);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  // A batch of annotations made on a previewed page (host 2026-12-03T18:38:18). That panel is
+  // drawn inside the page — the app's own layer sits under a `contentView` child, so it cannot
+  // cover one — and it arrives as text over IPC. It leaves through the composer, the same door the
+  // transcript's own batch uses: queueing, the user record and the session all live on that path.
+  useEffect(() => {
+    const emrg = (
+      window as unknown as {
+        emrg?: { onPreviewAnnotation?: (cb: (payload: unknown) => void) => () => void };
+      }
+    ).emrg;
+    if (!emrg?.onPreviewAnnotation) return;
+    return emrg.onPreviewAnnotation((raw) => {
+      const data = raw as { file?: unknown; items?: unknown } | null;
+      const file = typeof data?.file === "string" ? data.file : "";
+      const rows: { paragraph: string; body: string; source?: string }[] = [];
+      for (const entry of Array.isArray(data?.items) ? data.items : []) {
+        const item = entry as { paragraph?: unknown; body?: unknown; selector?: unknown };
+        const paragraph = typeof item.paragraph === "string" ? item.paragraph : "";
+        const body = typeof item.body === "string" ? item.body : "";
+        const selector = typeof item.selector === "string" ? item.selector : "";
+        if (!paragraph || !body.trim()) continue;
+        rows.push({ paragraph, body, source: selector && file ? sourceLine(file, selector) : undefined });
+      }
+      const composed = composeMessage(rows);
+      if (!composed) return;
+      composerSendSeq.current += 1;
+      setComposerSend({ id: composerSendSeq.current, text: composed });
+    });
   }, []);
   const activeSessionEntry = appState.openSessions.find((o) => o.sid === activeSid);
   const activeKnown = appState.sessions.find((s) => s.session_id === activeSid);

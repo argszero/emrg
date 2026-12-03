@@ -639,6 +639,8 @@ export const ZH_DICT: Record<string, string> = {
   "annotate.delete": "删除",
   "annotate.close": "关闭批注面板",
   "annotate.send": "发送批注",
+  "annotate.move": "拖动标题栏移动，双击回到默认位置",
+  "annotate.resize": "拖动改变面板大小",
   "annotate.stale": "原文已变",
   "annotate.reattach": "重新挂上选中的文字",
   "annotate.keyUnavailable": "这条回复无法计算指纹，批注暂不可用"
@@ -1276,6 +1278,8 @@ export const EN_DICT: Record<string, string> = {
   "annotate.delete": "Delete",
   "annotate.close": "Close the annotation panel",
   "annotate.send": "Send annotations",
+  "annotate.move": "Drag the header to move it; double-click to reset",
+  "annotate.resize": "Drag to resize the panel",
   "annotate.stale": "The original text changed",
   "annotate.reattach": "Re-attach to the selection",
   "annotate.keyUnavailable": "This reply cannot be keyed, so annotations are unavailable"

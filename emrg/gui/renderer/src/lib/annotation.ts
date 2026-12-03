@@ -273,7 +273,9 @@ function flatten(text: string): string {
  * structure intact on the way out. Nothing here invents a delimiter or a position: the blockquote
  * is the anchor, and its own words are the address.
  */
-export function composeMessage(items: readonly { paragraph: string; body: string }[]): string {
+export function composeMessage(
+  items: readonly { paragraph: string; body: string; source?: string }[],
+): string {
   const usable = items.filter((i) => i.body.trim().length > 0);
   if (usable.length === 0) return "";
   const quoteOf = (paragraph: string): string[] => {
@@ -283,7 +285,8 @@ export function composeMessage(items: readonly { paragraph: string; body: string
   };
   if (usable.length === 1) {
     const [only] = usable;
-    return `${quoteOf(only.paragraph).join("\n")}\n\n${only.body.trim()}`;
+    const origin = only.source ? `\n\n${only.source}` : "";
+    return `${quoteOf(only.paragraph).join("\n")}\n\n${only.body.trim()}${origin}`;
   }
   return usable
     .map((item, i) => {
@@ -294,9 +297,25 @@ export function composeMessage(items: readonly { paragraph: string; body: string
         .trim()
         .split("\n")
         .map((l) => `   ${l}`.trimEnd());
-      return [head, ...rest, "", ...body].join("\n");
+      // The origin line stays inside the item it belongs to: an annotation on a rendered page is
+      // useless to the reader without the file it came from, and leaving it out of the list item
+      // would put the address of the second page under the first one's opinion.
+      const origin = item.source ? ["", `   ${item.source}`] : [];
+      return [head, ...rest, "", ...body, ...origin].join("\n");
     })
     .join("\n\n");
+}
+
+/**
+ * The one line that says where an annotation on a rendered page points — the file and the element,
+ * as a code span each.
+ *
+ * The words alone are not an address: the same sentence appears in a dozen files, and the rendered
+ * text is not the source text (markdown wrote it). The element path is what turns "this line" into
+ * a place in the file the model can open.
+ */
+export function sourceLine(file: string, selector: string): string {
+  return `\`${file}\` · \`${selector}\``;
 }
 
 /** First 12 hex characters of the SHA-256 of a reply's plain text — the message's key. */
@@ -312,6 +331,87 @@ export async function messageFingerprint(plain: string): Promise<string> {
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("")
     .slice(0, 12);
+}
+
+/* ── The panel's own geometry (host 2026-12-03T18:38:18) ────────────────
+ *
+ * The panel used to be placed by the stylesheet: `top: 76px; right: 20px; width: 340px`. That is
+ * one position for every person on every window, and the host asked to move it and resize it. So
+ * the box became state — and the one rule the CSS used to carry, "never larger than the window",
+ * had to move with it, into `clampBox`, because a style sheet cannot clamp a value a drag produces.
+ */
+
+/** Where the annotation panel sits and how big it is, in CSS pixels from the window's top-left. */
+export interface PanelBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Below these the panel is a header with no room for a card; a drag stops here. */
+export const PANEL_MIN_W = 240;
+export const PANEL_MIN_H = 160;
+
+/** Where the panel starts: the right edge, under the status band — where the CSS put it. */
+export function defaultPanelBox(viewport: { w: number; h: number }): PanelBox {
+  const w = Math.min(340, Math.max(PANEL_MIN_W, viewport.w - 24));
+  const h = Math.min(520, Math.max(PANEL_MIN_H, viewport.h - 168));
+  return { x: Math.max(0, viewport.w - w - 20), y: 76, w, h };
+}
+
+/**
+ * A box the window can hold: at least the minimum, at most the window, and never hanging off an
+ * edge. A window that shrank since the box was stored gives a smaller box, not an unreachable one.
+ */
+export function clampBox(box: PanelBox, viewport: { w: number; h: number }): PanelBox {
+  const w = Math.min(Math.max(box.w, PANEL_MIN_W), Math.max(PANEL_MIN_W, viewport.w));
+  const h = Math.min(Math.max(box.h, PANEL_MIN_H), Math.max(PANEL_MIN_H, viewport.h));
+  return {
+    w,
+    h,
+    x: Math.min(Math.max(box.x, 0), Math.max(0, viewport.w - w)),
+    y: Math.min(Math.max(box.y, 0), Math.max(0, viewport.h - h)),
+  };
+}
+
+export const PANEL_STORAGE_KEY = "emrg.anno.panel";
+
+/** The stored box, clamped to today's window; anything unreadable answers the default. */
+export function storedPanelBox(viewport: { w: number; h: number }): PanelBox {
+  const fallback = defaultPanelBox(viewport);
+  const store = storage();
+  if (!store) return fallback;
+  try {
+    const raw = store.getItem(PANEL_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<PanelBox> | null;
+    if (!parsed || typeof parsed !== "object") return fallback;
+    const { x, y, w, h } = parsed;
+    if (![x, y, w, h].every((n) => typeof n === "number" && Number.isFinite(n))) return fallback;
+    return clampBox({ x: x as number, y: y as number, w: w as number, h: h as number }, viewport);
+  } catch {
+    return fallback;
+  }
+}
+
+/** Remember where the panel was put. A denied write costs the position, never the panel. */
+export function persistPanelBox(box: PanelBox): void {
+  const store = storage();
+  if (!store) return;
+  try {
+    store.setItem(
+      PANEL_STORAGE_KEY,
+      JSON.stringify({
+        x: Math.round(box.x),
+        y: Math.round(box.y),
+        w: Math.round(box.w),
+        h: Math.round(box.h),
+      }),
+    );
+  } catch {
+    /* storage denied or full: the panel still moves, it just forgets next launch */
+  }
 }
 
 export const ANNOTATION_STORAGE_PREFIX = "emrg.annotations.";

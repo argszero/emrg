@@ -123,7 +123,12 @@ const EXPECTED_INVOKE_METHODS = [
   "log",
 ];
 
-const EXPECTED_EVENT_SUBSCRIPTIONS = ["onEvent"];
+const EXPECTED_EVENT_SUBSCRIPTIONS = {
+  onEvent: "emrg:event",
+  // 宿主 2026-12-03T18:38:18：预览页里画的批注浮框（应用图层压不住一个 contentView 子视图，
+  // 所以它画在那个文档内部），main 把这批纯文本转给应用渲染层。
+  onPreviewAnnotation: "emrg:previewAnnotate",
+};
 
 /** 提取 api 对象字面量块（const api = { ... };） */
 function extractApiBlock() {
@@ -151,9 +156,14 @@ function parseApiBlock(block) {
       subs.set(subMatch[1], "");
     }
   }
-  // onEvent 的订阅频道从函数体内提取
-  const onEventBody = block.match(/onEvent:[\s\S]*?ipcRenderer\.on\("([^"]+)"\s*,/);
-  if (onEventBody) subs.set("onEvent", onEventBody[1]);
+  // 每个订阅方法的频道从它自己的函数体里提取：从它的定义到下一个 `ipcRenderer.on(` 之间只有
+  // 它自己的那一次订阅，所以按方法名逐个取，而不是只认 onEvent 一个。
+  for (const name of subs.keys()) {
+    const at = block.indexOf(`  ${name}:`);
+    if (at < 0) continue;
+    const own = block.slice(at).match(/ipcRenderer\.on\("([^"]+)"/);
+    if (own) subs.set(name, own[1]);
+  }
   return { invoke, subs };
 }
 
@@ -165,13 +175,17 @@ test("window.emrg exposes the full contract (every invoke method in the frozen l
     assert.ok(api.invoke.has(name), `缺少 invoke 方法 ${name}`);
   }
   assert.strictEqual(api.invoke.size, EXPECTED_INVOKE_METHODS.length, "invoke 方法数不符（新方法需同步更新本测试的冻结清单）");
-  // onEvent 订阅存在
-  for (const name of EXPECTED_EVENT_SUBSCRIPTIONS) {
+  // 订阅方法存在，且订阅的是它该订阅的那条频道
+  for (const [name, channel] of Object.entries(EXPECTED_EVENT_SUBSCRIPTIONS)) {
     assert.ok(api.subs.has(name), `缺少订阅方法 ${name}`);
+    assert.strictEqual(api.subs.get(name), channel, `订阅方法 ${name} 应订阅 ${channel}`);
   }
   // 没有多余/未知的方法（防意外新增破坏契约——新增 API 必须显式更新冻结清单）
   const allNames = new Set([...api.invoke.keys(), ...api.subs.keys()]);
-  const expectedAll = new Set([...EXPECTED_INVOKE_METHODS, ...EXPECTED_EVENT_SUBSCRIPTIONS]);
+  const expectedAll = new Set([
+    ...EXPECTED_INVOKE_METHODS,
+    ...Object.keys(EXPECTED_EVENT_SUBSCRIPTIONS),
+  ]);
   for (const name of allNames) {
     assert.ok(expectedAll.has(name), `api 中出现未在冻结清单中的方法 ${name}`);
   }

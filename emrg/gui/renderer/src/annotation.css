@@ -68,22 +68,20 @@
 }
 
 /* The floating panel. `z-index` matches the usage ranking's flap: both hang over the transcript
-   and both must stay under a dialog (1000) and under a toast (1100). */
+   and both must stay under a dialog (1000) and under a toast (1100).
+
+   Position and size are not here any more (host 2026-12-03T18:38:18): the component writes them,
+   because the panel can be dragged by its header and resized from its corner, and the one rule
+   this block used to carry — never larger than the window — is `clampBox`'s now. `overflow: hidden`
+   is what keeps the cards inside the rounded corner at any size a drag produces. */
 .react-shell .anno-panel {
   position: fixed;
   z-index: 900;
-  top: 76px;
-  right: 20px;
-  /* Wide enough for a line of the quote plus a short body; a narrow window narrows it. */
-  width: 340px;
-  max-width: calc(100vw - 24px);
-  /* Bounded by the window below the status band, so the presence of many annotations changes the
-     panel's scrollbar and never its footprint. */
-  max-height: calc(100vh - 168px);
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
+  overflow: hidden;
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
@@ -98,6 +96,9 @@
   justify-content: space-between;
   gap: 8px;
   flex: none;
+  /* The header is the drag handle, so it looks and behaves like one. */
+  cursor: move;
+  user-select: none;
 }
 
 .react-shell .anno-panel-title {
@@ -223,6 +224,28 @@
 .react-shell .anno-del:hover {
   background: var(--bg-hover);
   color: var(--text-1);
+}
+
+/* The corner grip: the only resize surface, so a press anywhere else keeps meaning "move". */
+.react-shell .anno-grip {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 14px;
+  height: 14px;
+  border-right: 2px solid var(--text-3);
+  border-bottom: 2px solid var(--text-3);
+  border-radius: 0 0 var(--radius-sm) 0;
+  cursor: nwse-resize;
+}
+
+/* A drag belongs to the panel while it lasts. The pointer crosses the reply on its way to a new
+   position, and a selection there would make an annotation mid-drag — the same bargain
+   `col-resizing` makes for a column handle. */
+body.anno-dragging,
+body.anno-dragging * {
+  cursor: move !important;
+  user-select: none !important;
 }
 
 .react-shell .anno-stale {

@@ -8,14 +8,22 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   anchorFromRange,
+  clampBox,
   composeMessage,
+  defaultPanelBox,
   loadAnnotations,
   messageFingerprint,
+  PANEL_MIN_H,
+  PANEL_MIN_W,
+  PANEL_STORAGE_KEY,
   paragraphTextAt,
+  persistPanelBox,
   plainTextOf,
   relocate,
   saveAnnotations,
+  sourceLine,
   splitSpans,
+  storedPanelBox,
   offsetsToRange,
   type Annotation,
 } from "./annotation";
@@ -275,5 +283,63 @@ describe("a reply is keyed by its own text, per session", () => {
   it("reads a corrupt record as nothing yet rather than throwing", () => {
     localStorage.setItem("emrg.annotations.s_1", "{not json");
     expect(loadAnnotations("s_1", "m")).toEqual([]);
+  });
+});
+
+describe("the panel's own box (host 2026-12-03T18:38:18)", () => {
+  it("starts where the stylesheet used to pin it", () => {
+    // 原来写死在 annotation.css 里：right: 20px; top: 76px; width: 340px。
+    expect(defaultPanelBox({ w: 1200, h: 900 })).toEqual({ x: 840, y: 76, w: 340, h: 520 });
+  });
+
+  it("pulls a stored box back inside a window that shrank since", () => {
+    expect(clampBox({ x: 900, y: 800, w: 340, h: 520 }, { w: 800, h: 600 })).toEqual({
+      x: 460,
+      y: 80,
+      w: 340,
+      h: 520,
+    });
+  });
+
+  it("stops a drag at the floor rather than below it", () => {
+    expect(clampBox({ x: 0, y: 0, w: 10, h: 10 }, { w: 800, h: 600 })).toEqual({
+      x: 0,
+      y: 0,
+      w: PANEL_MIN_W,
+      h: PANEL_MIN_H,
+    });
+  });
+
+  it("answers the default for a stored value that is not four numbers", () => {
+    localStorage.setItem(PANEL_STORAGE_KEY, JSON.stringify({ x: 1, y: 2 }));
+    expect(storedPanelBox({ w: 1200, h: 900 })).toEqual(defaultPanelBox({ w: 1200, h: 900 }));
+    localStorage.setItem(PANEL_STORAGE_KEY, "{not json");
+    expect(storedPanelBox({ w: 1200, h: 900 })).toEqual(defaultPanelBox({ w: 1200, h: 900 }));
+  });
+
+  it("round-trips what was stored, clamped to today's window", () => {
+    persistPanelBox({ x: 100.4, y: 200.6, w: 300, h: 400 });
+    expect(storedPanelBox({ w: 1200, h: 900 })).toEqual({ x: 100, y: 201, w: 300, h: 400 });
+  });
+});
+
+describe("an annotation on a previewed page carries its address", () => {
+  it("keeps each source line inside the item it belongs to", () => {
+    expect(
+      composeMessage([
+        { paragraph: "第一段", body: "改这里", source: sourceLine("/a/b.html", "body > h1") },
+        { paragraph: "第二段", body: "还有这里", source: sourceLine("/a/b.html", "body > p") },
+      ]),
+    ).toBe(
+      "1. > 第一段\n\n   改这里\n\n   `/a/b.html` · `body > h1`\n\n" +
+        "2. > 第二段\n\n   还有这里\n\n   `/a/b.html` · `body > p`",
+    );
+  });
+
+  it("leaves a message with no source exactly as it was before", () => {
+    // 不带出处是聊天页那一批的老形状：这一半必须逐字不变，否则两个入口的消息会长得不一样。
+    expect(composeMessage([{ paragraph: "第一段", body: "先改这里" }])).toBe(
+      "> 第一段\n\n先改这里",
+    );
   });
 });
