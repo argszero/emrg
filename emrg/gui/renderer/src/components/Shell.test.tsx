@@ -1674,6 +1674,22 @@ describe("Shell — 会话信息行 + /指令接线（rant 2026-09-01T20:16:55 /
  * the seam instead: a real `Shell`, a fake preload, a click on a row, and the panel's own
  * DOM as the only witness.
  */
+describe("the right column's opening state (host, 2026-12-03)", () => {
+  it("新打开时右栏是关的，状态带上那个开关一按才出现", async () => {
+    const m = mockEmrg();
+    render(wrapper(<Shell />));
+    await waitFor(() => expect(m.onEvent).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId("status-band")).toBeInTheDocument();
+    // 关着的时候它连挂载都不该有：留在树里只是不显示，就等于还在占位置、还在读文件。
+    expect(screen.queryByTestId("inspector-aside")).toBeNull();
+    fireEvent.click(screen.getByTestId("band-toggle-right"));
+    expect(await screen.findByTestId("inspector-aside")).toBeInTheDocument();
+    // 再按一次收回去，和打开对称。
+    fireEvent.click(screen.getByTestId("band-toggle-right"));
+    await waitFor(() => expect(screen.queryByTestId("inspector-aside")).toBeNull());
+  });
+});
+
 describe("the cockpit's file-row wire (issue #3070)", () => {
   it("点左栏的文件行 → 右栏开一个标签，读的是这一行的绝对路径，正文真的到了面板上", async () => {
     const m = mockEmrg();
@@ -1691,6 +1707,10 @@ describe("the cockpit's file-row wire (issue #3070)", () => {
     render(wrapper(<Shell />));
     await waitFor(() => expect(m.onEvent).toHaveBeenCalledTimes(1));
     m.emit(openSessionsFrame([{ sid: "s1", title: "Alpha" }], "s1"));
+
+    // 右栏一开始是关的（宿主 2026-12-03），面板没挂载也就没有把手 —— 下面这一行
+    // 证明「点文件」自己是把右栏打开的，不是靠它本来就在。
+    expect(screen.queryByTestId("inspector-aside")).toBeNull();
 
     // agent 目录默认收起（rant 2026-11-20T17:56:07 清单 2）：先展开再点行
     fireEvent.click(await screen.findByTestId("left-group-agent-row"));
