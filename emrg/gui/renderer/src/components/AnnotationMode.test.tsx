@@ -11,6 +11,8 @@ import { AnnotationMode } from "./AnnotationMode";
 import {
   messageFingerprint,
   offsetsToRange,
+  PANEL_MIN_H,
+  PANEL_MIN_W,
   plainTextOf,
   saveAnnotations,
   type Annotation,
@@ -258,7 +260,12 @@ describe("the panel floats, and only its list scrolls (host 2026-12-03T16:11:38)
     expect(panel).toContain("z-index: 900");
     // 旧版是 float: right —— 每加一条批注就把被批注的段落挤窄一次
     expect(panel).not.toContain("float:");
-    expect(panel).toContain("max-height: calc(100vh - 168px)");
+    // 「永不大于窗口」这条边界跟着位置一起搬进了 `clampBox`（宿主 2026-12-03T18:38:18 要能
+    // 拖能缩放）：样式表钉不住一个拖动产生的值，所以这里量的是面板在窗口里的实际尺寸。
+    render(<Harness html={REPLY} onSend={() => {}} />);
+    const el = screen.getByTestId("anno-panel");
+    expect(parseFloat(el.style.width)).toBeLessThanOrEqual(window.innerWidth);
+    expect(parseFloat(el.style.height)).toBeLessThanOrEqual(window.innerHeight);
   });
 
   it("only the list scrolls, so twenty annotations cost one scrollbar", () => {
@@ -291,5 +298,90 @@ describe("the panel floats, and only its list scrolls (host 2026-12-03T16:11:38)
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("the panel can be moved and resized (host 2026-12-03T18:38:18)", () => {
+  const box = () => {
+    const el = screen.getByTestId("anno-panel");
+    return {
+      x: parseFloat(el.style.left),
+      y: parseFloat(el.style.top),
+      w: parseFloat(el.style.width),
+      h: parseFloat(el.style.height),
+    };
+  };
+
+  it("starts at the right edge under the status band, at the size the stylesheet used to fix", () => {
+    render(<Harness html={REPLY} onSend={() => {}} />);
+    expect(box()).toEqual({
+      x: window.innerWidth - 340 - 20,
+      y: 76,
+      w: 340,
+      h: 520,
+    });
+  });
+
+  it("drags by its header, and never leaves the window", () => {
+    render(<Harness html={REPLY} onSend={() => {}} />);
+    const before = box();
+    const head = screen.getByTestId("anno-head");
+
+    fireEvent.mouseDown(head, { clientX: 500, clientY: 100, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 440, clientY: 140 });
+    fireEvent.mouseUp(window);
+    expect(box()).toEqual({ ...before, x: before.x - 60, y: before.y + 40 });
+
+    // 拖出窗口右下角：位置被夹回来，尺寸不动
+    fireEvent.mouseDown(head, { clientX: 500, clientY: 100, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 9000, clientY: 9000 });
+    fireEvent.mouseUp(window);
+    const clamped = box();
+    expect(clamped.x + clamped.w).toBeLessThanOrEqual(window.innerWidth);
+    expect(clamped.y + clamped.h).toBeLessThanOrEqual(window.innerHeight);
+    expect(clamped.w).toBe(before.w);
+    expect(clamped.h).toBe(before.h);
+  });
+
+  it("resizes from the corner, and a drag cannot make it unusable", () => {
+    render(<Harness html={REPLY} onSend={() => {}} />);
+    const before = box();
+    const grip = screen.getByTestId("anno-grip");
+
+    fireEvent.mouseDown(grip, { clientX: 900, clientY: 700, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 940, clientY: 730 });
+    fireEvent.mouseUp(window);
+    expect(box().w).toBe(before.w + 40);
+    expect(box().h).toBe(before.h + 30);
+
+    // 往回拖到远小于下限：停在下限，而不是缩成一条线
+    fireEvent.mouseDown(grip, { clientX: 900, clientY: 700, button: 0 });
+    fireEvent.mouseMove(window, { clientX: -5000, clientY: -5000 });
+    fireEvent.mouseUp(window);
+    expect(box().w).toBe(PANEL_MIN_W);
+    expect(box().h).toBe(PANEL_MIN_H);
+  });
+
+  it("comes back where it was left, and a double-click puts it back", () => {
+    const first = render(<Harness html={REPLY} onSend={() => {}} />);
+    const head = screen.getByTestId("anno-head");
+    fireEvent.mouseDown(head, { clientX: 500, clientY: 100, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 440, clientY: 140 });
+    fireEvent.mouseUp(window);
+    const moved = box();
+    expect(moved).not.toEqual({ x: window.innerWidth - 360, y: 76, w: 340, h: 520 });
+    first.unmount();
+
+    // 位置是宿主的，不是某一条回复的：关掉再开，它还在原处
+    render(<Harness html={REPLY} onSend={() => {}} />);
+    expect(box()).toEqual(moved);
+
+    fireEvent.doubleClick(screen.getByTestId("anno-head"));
+    expect(box()).toEqual({
+      x: window.innerWidth - 340 - 20,
+      y: 76,
+      w: 340,
+      h: 520,
+    });
   });
 });

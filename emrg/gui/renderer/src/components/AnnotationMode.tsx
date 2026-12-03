@@ -26,21 +26,26 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
 import type { TranslateFn } from "../lib/i18n";
 import {
   anchorFromRange,
+  clampBox,
   composeMessage,
+  defaultPanelBox,
   loadAnnotations,
   messageFingerprint,
   offsetsToRange,
   paragraphTextAt,
+  persistPanelBox,
   plainTextOf,
   rangeToOffsets,
   relocate,
   saveAnnotations,
   splitSpans,
+  storedPanelBox,
   type Annotation,
+  type PanelBox,
 } from "../lib/annotation";
 
 /** One colour per annotation, in creation order. */
@@ -48,6 +53,11 @@ export const ANNO_COLORS = ["#4a9eff", "#f0a020", "#43c08a", "#d0559e", "#9d7bea
 
 export function annoColor(index: number): string {
   return ANNO_COLORS[Math.max(0, index) % ANNO_COLORS.length];
+}
+
+/** The window a dragged panel has to stay inside. */
+function viewport(): { w: number; h: number } {
+  return { w: window.innerWidth, h: window.innerHeight };
 }
 
 /** Take every mark this mode painted back out, merging the text nodes it split. */
@@ -138,6 +148,58 @@ export function AnnotationMode({ sid, root, messageKey, t, onSend, onClose }: An
   const keyRef = useRef<string | null>(null);
   const seqRef = useRef(0);
   const loadedRef = useRef(false);
+
+  // Where the panel sits and how big it is (host 2026-12-03T18:38:18). State rather than a rule in
+  // the stylesheet: a drag produces a position, and a style sheet cannot clamp one. The one rule the
+  // CSS used to carry — never larger than the window — moved into `clampBox` with it.
+  const [box, setBox] = useState<PanelBox>(() => storedPanelBox(viewport()));
+  const [drag, setDrag] = useState<"move" | "resize" | null>(null);
+  const dragStart = useRef<{
+    kind: "move" | "resize";
+    x: number;
+    y: number;
+    box: PanelBox;
+  } | null>(null);
+
+  // Put it back where it was left: a position is the reader's choice, so it outlives the panel
+  // closing and outlives the reply it was opened on.
+  useEffect(() => {
+    persistPanelBox(box);
+  }, [box]);
+
+  // One pair of window listeners for the whole drag. `anno-dragging` on the body does what
+  // `col-resizing` does for a column handle: the pointer crosses the reply on its way, and a
+  // selection there would create a new annotation mid-drag.
+  useEffect(() => {
+    if (!drag) return;
+    document.body.classList.add("anno-dragging");
+    const onMove = (event: MouseEvent): void => {
+      const start = dragStart.current;
+      if (!start) return;
+      const dx = event.clientX - start.x;
+      const dy = event.clientY - start.y;
+      const next =
+        start.kind === "move"
+          ? { ...start.box, x: start.box.x + dx, y: start.box.y + dy }
+          : { ...start.box, w: start.box.w + dx, h: start.box.h + dy };
+      setBox(clampBox(next, viewport()));
+    };
+    const onUp = (): void => setDrag(null);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      document.body.classList.remove("anno-dragging");
+    };
+  }, [drag]);
+
+  const beginDrag = (kind: "move" | "resize", event: ReactMouseEvent): void => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    dragStart.current = { kind, x: event.clientX, y: event.clientY, box };
+    setDrag(kind);
+  };
 
   // Load this reply's stored annotations. The key is the reply's own text, so the same words give
   // the same key across reloads and a rewritten reply keeps its own (different) key.
@@ -286,8 +348,28 @@ export function AnnotationMode({ sid, root, messageKey, t, onSend, onClose }: An
   };
 
   return (
-    <aside className="anno-panel" data-testid="anno-panel" role="dialog" aria-label={t("annotate.title")}>
-      <div className="anno-panel-head">
+    <aside
+      className="anno-panel"
+      data-testid="anno-panel"
+      role="dialog"
+      aria-label={t("annotate.title")}
+      style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
+    >
+      <div
+        className="anno-panel-head"
+        data-testid="anno-head"
+        title={t("annotate.move")}
+        onMouseDown={(event) => {
+          // A press on send or close belongs to that button, not to the drag: otherwise the ✕
+          // would move the panel instead of closing it.
+          if ((event.target as Element | null)?.closest?.("button")) return;
+          beginDrag("move", event);
+        }}
+        onDoubleClick={(event) => {
+          if ((event.target as Element | null)?.closest?.("button")) return;
+          setBox(defaultPanelBox(viewport()));
+        }}
+      >
         <span className="anno-panel-title">{t("annotate.title")}</span>
         <span className="anno-panel-actions">
           <button
@@ -369,6 +451,14 @@ export function AnnotationMode({ sid, root, messageKey, t, onSend, onClose }: An
           </div>
         ))}
       </div>
+      {/* The corner is the only resize surface: the header already means "move", so a second
+          meaning anywhere else would make the panel jump on a stray press. */}
+      <div
+        className="anno-grip"
+        data-testid="anno-grip"
+        title={t("annotate.resize")}
+        onMouseDown={(event) => beginDrag("resize", event)}
+      />
     </aside>
   );
 }

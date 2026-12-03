@@ -135,6 +135,14 @@ const api = {
     ipcRenderer.on("emrg:event", listener);
     return () => ipcRenderer.removeListener("emrg:event", listener);
   },
+  // 宿主 2026-12-03T18:38:18：预览页里的批注。浮框画在那个视图自己的文档内部（应用的图层
+  // 压不住一个 contentView 子视图），由 preview-preload.js 发上来、main 转发到这里。
+  // 只过纯文本：段落、意见、元素路径，没有节点也没有可求值的表达式。
+  onPreviewAnnotation: (cb) => {
+    const listener = (_e, payload) => cb(payload);
+    ipcRenderer.on("emrg:previewAnnotate", listener);
+    return () => ipcRenderer.removeListener("emrg:previewAnnotate", listener);
+  },
 };
 
 contextBridge.exposeInMainWorld("emrg", api);

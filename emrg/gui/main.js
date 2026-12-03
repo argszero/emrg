@@ -1140,6 +1140,19 @@ vision = false
 
     ipcMain.handle("emrg:previewHtml", async (_e, { path: p } = {}) => showPreview(p));
 
+    // 预览页的批注（宿主 2026-12-03T18:38:18）：浮框在预览视图里画，这里是它唯一的上行口。
+    // 发送者必须是预览视图本身——别的 webContents 自称「这是预览里的批注」不算；文件路径取
+    // 主进程记着的 previewPath，页面报什么地址都不信。
+    ipcMain.on("emrg:previewAnnotate", (event, payload) => {
+      if (!previewView || previewView.webContents !== event.sender) return;
+      if (!previewPath) return;
+      const items = Array.isArray(payload && payload.items) ? payload.items : [];
+      if (!items.length) return;
+      if (win && !win.isDestroyed()) {
+        win.webContents.send("emrg:previewAnnotate", { file: previewPath, items });
+      }
+    });
+
     ipcMain.handle("emrg:closePreview", async (_e, { path: p } = {}) => {
       // 关闭/切走 HTML tab → 隐藏预览（懒销毁：窗口关闭自动回收，R5-⑤）
       const target = typeof p === "string" && p.trim() ? path.resolve(p.trim()) : null;
@@ -2124,7 +2137,15 @@ vision = false
   function ensurePreviewView() {
     if (previewView) return previewView;
     previewView = new WebContentsView({
-      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+      // 宿主 2026-12-03T18:38:18：预览页上的批注浮框画在这个文档内部（应用自己的浮层压不住
+      // 一个 contentView 子视图）。preload 因此存在，但它**不挂 contextBridge**：页面拿不到
+      // 任何对象，浮框与 IPC 都在 preload 自己的世界里。
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        preload: path.join(__dirname, "preview-preload.js"),
+      },
     });
     previewView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     // 同一条：Electron 31 传的是 details 对象，位置参数读出来全是 undefined——这道
