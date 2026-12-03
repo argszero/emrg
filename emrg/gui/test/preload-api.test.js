@@ -61,10 +61,6 @@ const EXPECTED_INVOKE_METHODS = [
   // 两者都由 main 执行（renderer 没有直接写盘权限），所以各占一个 invoke 通道。
   "statFile",
   "writeFile",
-  "previewHtml",
-  "closePreview",
-  "panelResized",
-  "getPreviewState",
   // rant 2026-11-25T11:10:45：HTML tab 的浏览器模式——显示/隐藏、地址栏导航、视图那一格
   "showBrowser",
   "hideBrowser",
@@ -125,9 +121,9 @@ const EXPECTED_INVOKE_METHODS = [
 
 const EXPECTED_EVENT_SUBSCRIPTIONS = {
   onEvent: "emrg:event",
-  // 宿主 2026-12-03T18:38:18：预览页里画的批注浮框（应用图层压不住一个 contentView 子视图，
-  // 所以它画在那个文档内部），main 把这批纯文本转给应用渲染层。
-  onPreviewAnnotation: "emrg:previewAnnotate",
+  // 宿主 2026-12-03T20:55：浏览器模式里本地页面上的批注浮框（应用图层压不住一个
+  // contentView 子视图，所以它画在那个文档内部），main 把这批纯文本转给应用渲染层。
+  onPageAnnotation: "emrg:pageAnnotation",
 };
 
 /** 提取 api 对象字面量块（const api = { ... };） */

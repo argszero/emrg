@@ -64,10 +64,6 @@ const api = {
   // rant 2026-11-20T18:01:52：右栏编辑器的两条文件通道——探测磁盘有没有变、把改动写回
   statFile: (payload) => ipcRenderer.invoke("emrg:statFile", payload),
   writeFile: (payload) => ipcRenderer.invoke("emrg:writeFile", payload),
-  previewHtml: (payload) => ipcRenderer.invoke("emrg:previewHtml", payload), // P2.3：HTML 预览（WebContentsView）
-  closePreview: (payload) => ipcRenderer.invoke("emrg:closePreview", payload), // P2.3：关闭/切走 HTML 预览
-  panelResized: (payload) => ipcRenderer.invoke("emrg:panelResized", payload), // P2.3：面板布局上报 → bounds 同步
-  getPreviewState: () => ipcRenderer.invoke("emrg:getPreviewState"), // P2.3：renderer 崩溃恢复拉取
   // rant 2026-11-25T11:10:45：HTML tab 的浏览器模式。show/hide 是页面本身的生命（隐藏不销毁），
   // navigate 是地址栏，bounds 是 renderer 量出的那一格——原生 view 盖在 DOM 上的位置只有它知道。
   showBrowser: (payload) => ipcRenderer.invoke("emrg:showBrowser", payload),
@@ -135,13 +131,13 @@ const api = {
     ipcRenderer.on("emrg:event", listener);
     return () => ipcRenderer.removeListener("emrg:event", listener);
   },
-  // 宿主 2026-12-03T18:38:18：预览页里的批注。浮框画在那个视图自己的文档内部（应用的图层
-  // 压不住一个 contentView 子视图），由 preview-preload.js 发上来、main 转发到这里。
-  // 只过纯文本：段落、意见、元素路径，没有节点也没有可求值的表达式。
-  onPreviewAnnotation: (cb) => {
+  // 宿主 2026-12-03T20:55：浏览器模式里本地页面上的批注。浮框画在那个视图自己的文档内部
+  // （应用的图层压不住一个 contentView 子视图），由 annotation-preload.js 发上来、main 转发
+  // 到这里。只过纯文本：段落、意见、元素路径，没有节点也没有可求值的表达式。
+  onPageAnnotation: (cb) => {
     const listener = (_e, payload) => cb(payload);
-    ipcRenderer.on("emrg:previewAnnotate", listener);
-    return () => ipcRenderer.removeListener("emrg:previewAnnotate", listener);
+    ipcRenderer.on("emrg:pageAnnotation", listener);
+    return () => ipcRenderer.removeListener("emrg:pageAnnotation", listener);
   },
 };
 

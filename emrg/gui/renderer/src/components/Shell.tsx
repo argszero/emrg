@@ -265,18 +265,19 @@ export function Shell() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  // A batch of annotations made on a previewed page (host 2026-12-03T18:38:18). That panel is
-  // drawn inside the page — the app's own layer sits under a `contentView` child, so it cannot
-  // cover one — and it arrives as text over IPC. It leaves through the composer, the same door the
-  // transcript's own batch uses: queueing, the user record and the session all live on that path.
+  // A batch of annotations made on a local page in the editor's browser mode (host
+  // 2026-12-03T20:55). That panel is drawn inside the page — the app's own layer sits under a
+  // `contentView` child, so it cannot cover one — and it arrives as text over IPC. It leaves
+  // through the composer, the same door the transcript's own batch uses: queueing, the user
+  // record and the session all live on that path.
   useEffect(() => {
     const emrg = (
       window as unknown as {
-        emrg?: { onPreviewAnnotation?: (cb: (payload: unknown) => void) => () => void };
+        emrg?: { onPageAnnotation?: (cb: (payload: unknown) => void) => () => void };
       }
     ).emrg;
-    if (!emrg?.onPreviewAnnotation) return;
-    return emrg.onPreviewAnnotation((raw) => {
+    if (!emrg?.onPageAnnotation) return;
+    return emrg.onPageAnnotation((raw) => {
       const data = raw as { file?: unknown; items?: unknown } | null;
       const file = typeof data?.file === "string" ? data.file : "";
       const rows: { paragraph: string; body: string; source?: string }[] = [];

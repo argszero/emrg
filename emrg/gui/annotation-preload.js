@@ -1,13 +1,23 @@
 "use strict";
 /**
- * preview-preload.js — annotate the HTML preview (host 2026-12-03T18:38:18).
+ * annotation-preload.js — annotate a local page in the editor's browser mode (host 2026-12-03T20:55).
  *
- * The preview is its own WebContentsView, composited by the main process *above* the app's own
+ * Browser mode is a `WebContentsView`, composited by the main process *above* the app's own
  * window. That is why the app's floating panel cannot hang over it: a DOM layer in the renderer
- * sits under whatever the main process adds with `addChildView`. So the panel for a previewed page
- * has to be drawn inside the page, and this file is where that happens.
+ * sits under whatever the main process adds with `addChildView`. So the panel for a page has to
+ * be drawn inside the page, and this file is where that happens.
  *
- * Two properties make that safe, and both are why nothing else lives here.
+ * A network page gets none of it. Electron cannot swap a preload on navigation, so this one is
+ * mounted for every address the view loads and asks the address first: unless the document is a
+ * local `file:` page it returns before building a panel or installing a listener. What a remote
+ * page therefore never has is an annotation interface. What it cannot have at all is a way to
+ * make an annotation travel — that gate is in the **main process**, which takes a batch only
+ * from this view's own webContents, only while the address it recorded is a `file:` one, and
+ * which computes the file from that address instead of believing one a page reports. The two
+ * scheme tests are therefore not two carriers of one rule: this one decides whether to draw,
+ * the main process decides what leaves.
+ *
+ * Two properties make drawing safe, and both are why nothing else lives here.
  *
  * **No `contextBridge`.** The page gets no function, no object, no `window.emrg`. This file runs in
  * a preload's own world with DOM access, draws its interface behind a closed shadow root, and is
@@ -252,7 +262,7 @@ function main() {
       .filter((i) => i.body.trim().length > 0)
       .map((i) => ({ paragraph: i.paragraph, body: i.body.trim(), selector: i.selector }));
     if (payload.length === 0) return;
-    ipcRenderer.send("emrg:previewAnnotate", { items: payload });
+    ipcRenderer.send("emrg:pageAnnotate", { items: payload });
     items.length = 0;
     render();
     ui.host.remove();
@@ -340,7 +350,13 @@ function main() {
   });
 }
 
-if (document.readyState === "loading") {
+// The address is asked before anything is built, and a page that is not a local file gets
+// nothing: no panel, no listener, no message. `location.protocol` is read here rather than a
+// helper being required because a sandboxed preload has no `require` for local files — which is
+// also why this check decides only whether to *draw*, and the main process decides what leaves.
+if (location.protocol !== "file:") {
+  // A network page. Draw nothing.
+} else if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", main, { once: true });
 } else {
   main();

@@ -143,13 +143,6 @@ test("both views read frame navigation off the event object Electron 31 passes",
     "positional arguments are undefined in Electron 31 — the policy then never fires",
   );
 
-  const preview = functionRegion("ensurePreviewView");
-  assert.match(preview, /will-frame-navigate/, "the preview view installs the handler");
-  assert.match(preview, /details\.isMainFrame/, "isMainFrame is read off the event object");
-  assert.match(preview, /details\.url/, "the URL is read off the event object");
-  assert.doesNotMatch(
-    codeOnly(preview),
-    POSITIONAL,
-    "the preview's file-only rule was dead while it read positional arguments",
-  );
+  const preview = functionRegion("ensureBrowserView");
+  assert.match(preview, /will-frame-navigate|applyBrowserPolicy/, "the browser's handlers hang off its own view");
 });

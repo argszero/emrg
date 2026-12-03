@@ -104,9 +104,9 @@ test("every main.js/preload.js local require is covered by files whitelist", () 
 
 test("every preload named by a path.join(__dirname, ...) in main.js is covered by files whitelist", () => {
   // 一个 preload 不是被 `require` 载入的，所以上面那条扫描看不见它：main.js 写的是
-  // `preload: path.join(__dirname, "preview-preload.js")`，文件在仓里、构建时却没进包。
+  // `preload: path.join(__dirname, "annotation-preload.js")`，文件在仓里、构建时却没进包。
   // 实测 2026-12-03：v0.3.88 装好的 app.asar 里 `asar list | grep -c preview-preload` = 0，
-  // 预览页因此没有批注界面，而当时所有测试都是绿的——它漏在清单外，不在代码里。
+  // 页面上的批注界面因此不存在，而当时所有测试都是绿的——它漏在清单外，不在代码里。
   const files = (PKG.build && PKG.build.files) || [];
   const src = fs.readFileSync(path.join(GUI_ROOT, "main.js"), "utf-8");
   const found = [];
