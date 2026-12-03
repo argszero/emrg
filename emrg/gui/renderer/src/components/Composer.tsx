@@ -206,6 +206,12 @@ export interface ComposerProps {
    */
   insertRequest?: { id: number; text: string } | null;
   /**
+   * A text the input box sends itself, through the very submit the Enter key uses (issue #3296):
+   * an annotation batch written on a reply. A request with a fresh `id`, applied once — while the
+   * daemon is busy this queues like any typed message, because it is the same call.
+   */
+  sendRequest?: { id: number; text: string } | null;
+  /**
    * 模型与连接状态（issue #2969）：状态带只放在变的东西，不动的信息移到这里——
    * 输入框上方那一行 chip 是原型的「模型在输入框底部切换」。节点由 Shell 组装，
    * 输入框不解释它是什么。
@@ -288,6 +294,7 @@ export function Composer({
   onManageSandboxRoots,
   modelChip,
   insertRequest = null,
+  sendRequest = null,
 }: ComposerProps) {
   const { t } = useI18n();
   // 队列摘要（issue #3204 要求 4）读的是**消息行自己的** `queuedPosition` —— 也就是
@@ -953,6 +960,19 @@ export function Composer({
   }
   const submitRef = useRef<() => Promise<void>>(submit);
   submitRef.current = submit;
+
+  // A batch of annotations leaves through `submit`, never through a second send path: queueing
+  // while busy, the request id, the user record on the transcript and the session the message
+  // belongs to all live in that one function, and a copy would drift from it one at a time.
+  const appliedSendRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!sendRequest) return;
+    if (appliedSendRef.current === sendRequest.id) return;
+    appliedSendRef.current = sendRequest.id;
+    applyText(sendRequest.text);
+    void submitRef.current();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sendRequest]);
 
   /**
    * 停止回复（rant 2026-09-02T20:30:05）：busy 时 stop-btn / Esc 触发。

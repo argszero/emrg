@@ -118,6 +118,7 @@ function setup(
   sid?: string | null,
   renderer?: MarkdownRenderer,
   paging?: { hasMore?: boolean; loading?: boolean; onLoadOlder?: () => void },
+  onAnnotateSend?: (text: string) => void,
 ) {
   return render(
     <I18nProvider lang="zh">
@@ -128,10 +129,61 @@ function setup(
         hasMore={paging?.hasMore}
         loading={paging?.loading}
         onLoadOlder={paging?.onLoadOlder}
+        onAnnotateSend={onAnnotateSend}
       />
     </I18nProvider>,
   );
 }
+
+/**
+ * 批注入口（issue #3296）：按钮长在哪条回复上，是这件事的全部难点——长在所有回复上就分不清
+ * 指的是哪一条，长在流式那条上则指向一段还在变的字。所以这里断言的是**数量与位置**。
+ */
+describe("批注入口", () => {
+  it("流式回复上没有入口，完成之后才有", async () => {
+    const store = createTranscriptStore({ t: (k) => k });
+    store.handleDelta([{ request_id: "r1", content: "先把这个弹窗关掉" }], "s1");
+    setup(store, "s1");
+    expect(screen.queryAllByTestId("anno-open")).toHaveLength(0);
+    act(() => {
+      store.handleDone({ request_id: "r1" }, "s1");
+    });
+    await waitFor(() => expect(screen.queryAllByTestId("anno-open")).toHaveLength(1));
+  });
+
+  it("入口只长在最后一条回复上，且要等它写完", async () => {
+    const store = createTranscriptStore({ t: (k) => k });
+    store.handleDelta([{ request_id: "r1", content: "第一条回复" }], "s1");
+    act(() => {
+      store.handleDone({ request_id: "r1" }, "s1");
+    });
+    store.handleDelta([{ request_id: "r2", content: "第二条回复" }], "s1");
+    setup(store, "s1");
+    // 第二条正在写：最后一条还没完成，所以一个入口都没有——第一条也不该继续挂着，它已经不是
+    // 读到最后的那段话了
+    await waitFor(() => expect(screen.queryAllByTestId("anno-open")).toHaveLength(0));
+    act(() => {
+      store.handleDone({ request_id: "r2" }, "s1");
+    });
+    await waitFor(() => expect(screen.queryAllByTestId("anno-open")).toHaveLength(1));
+    // 包着正文的锚点也只有一个：入口与它指的是同一条回复
+    expect(document.querySelectorAll(".msg-anno-root")).toHaveLength(1);
+  });
+
+  it("点开之后面板挂在正文上，并收到这条回复的 id", async () => {
+    const store = createTranscriptStore({ t: (k) => k });
+    store.handleDelta([{ request_id: "r1", content: "先把这个弹窗关掉" }], "s1");
+    act(() => {
+      store.handleDone({ request_id: "r1" }, "s1");
+    });
+    setup(store, "s1");
+    fireEvent.click(await screen.findByTestId("anno-open"));
+    const panel = await screen.findByTestId("anno-panel");
+    expect(panel).toBeInTheDocument();
+    // 面板与正文是同一棵树里的两个节点：锚点包着回复，面板在它外面
+    expect(document.querySelector(".msg-anno-root")?.textContent).toContain("先把这个弹窗关掉");
+  });
+});
 
 describe("TranscriptView", () => {
   it("渲染用户/系统消息与历史加载条", () => {

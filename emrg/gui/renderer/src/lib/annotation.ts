@@ -1,0 +1,369 @@
+/**
+ * Annotation anchoring for the GUI chat (issue #3296).
+ *
+ * An annotation has to answer two questions after the fact: *which* occurrence of the words was
+ * meant, and *where* it still is once the transcript has re-rendered, the session was reloaded, or
+ * the reply was rewritten. A DOM offset answers neither — `MarkdownText` exists inside a `memo`
+ * precisely because a re-render replaces those nodes — so the identity is a quote and the offset is
+ * only a hint. Both selectors are the W3C Web Annotation ones, implemented by
+ * `dom-anchor-text-quote` (MIT): `TextQuoteSelector{exact, prefix, suffix}` for identity,
+ * `TextPositionSelector{start, end}` as the speed hint handed to its fuzzy search.
+ *
+ * **Acceptance is the quote verbatim.** The library searches fuzzily — prefix, then suffix, then
+ * 32-character slices through `diff-match-patch`'s bitap — so a quote is still found when the text
+ * around it moved or changed. What it must never do is resolve to a *different* stretch: an
+ * annotation that silently moved is worse than one that says the original changed, because nothing
+ * on screen tells the reader the anchor is now pointing somewhere new. So every resolution is
+ * checked against `exact` and anything else is reported as unresolved.
+ */
+
+import * as textQuote from "dom-anchor-text-quote";
+
+/** A resolved-or-not anchor, in the shape the stored record and the W3C selectors share. */
+export interface AnnotationAnchor {
+  /** The quoted text itself — the identity. */
+  exact: string;
+  /** Up to 32 characters before the quote, when they existed. */
+  prefix: string;
+  /** Up to 32 characters after the quote, when they existed. */
+  suffix: string;
+  /** Plain-text offset at anchor time. A hint for the search, never the identity. */
+  start: number;
+  /** Plain-text offset at anchor time. Same rule. */
+  end: number;
+}
+
+export interface Annotation extends AnnotationAnchor {
+  /** Stable within one message's list; the card's colour and its mark both key on it. */
+  id: string;
+  /** What the person wrote. Empty while the card is still a draft. */
+  body: string;
+}
+
+/** One非重叠 stretch of the annotated text, carrying every annotation that covers it. */
+export interface AnnotationSpan {
+  start: number;
+  end: number;
+  /** Annotation ids covering this stretch, in the order they were created. */
+  ids: string[];
+}
+
+/** Blocks that count as "the paragraph the selection sits in". */
+const BLOCK_TAGS = new Set([
+  "P",
+  "LI",
+  "PRE",
+  "BLOCKQUOTE",
+  "TD",
+  "TH",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "DIV",
+  "DD",
+  "DT",
+]);
+
+/**
+ * Elements whose text is not part of the annotatable reply, marked in the DOM.
+ *
+ * A finished reply's row also carries its clock, and the button that opens this mode. Both are
+ * chrome: they sit inside the message, so counting them would put the time of day into every
+ * offset and change a reply's fingerprint when its clock rendered — and a person could annotate
+ * "11:18". The attribute is the single place that decision is made.
+ */
+export const ANNO_SKIP_ATTR = "data-anno-skip";
+
+/** Every text node under `root`, in document order, skipping anything marked as chrome. */
+export function textNodesOf(root: Node): Text[] {
+  const doc = root.ownerDocument ?? (typeof document === "undefined" ? null : document);
+  if (!doc) return [];
+  const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */, {
+    acceptNode(node: Node): number {
+      for (let el = node.parentNode; el && el !== root; el = el.parentNode) {
+        if (el.nodeType === 1 && (el as Element).hasAttribute(ANNO_SKIP_ATTR)) {
+          return 2; /* NodeFilter.FILTER_REJECT */
+        }
+      }
+      return 1; /* NodeFilter.FILTER_ACCEPT */
+    },
+  });
+  const out: Text[] = [];
+  for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) out.push(n as Text);
+  return out;
+}
+
+/** The text the annotation offsets are counted in: the root's own text, node by node. */
+export function plainTextOf(root: Node): string {
+  return textNodesOf(root)
+    .map((n) => n.data)
+    .join("");
+}
+
+/**
+ * Where a DOM boundary sits in the root's plain text.
+ *
+ * A selection endpoint may be an element (a triple-click, or a drag that stopped between two
+ * blocks), so a non-text container is resolved to the boundary between its children rather than
+ * refused: refusing would make the commonest gesture in the feature fail.
+ */
+function offsetOfPoint(root: Node, container: Node, offset: number): number | null {
+  if (!root.contains(container)) return null;
+  if (container.nodeType === 3 /* TEXT_NODE */) {
+    let total = 0;
+    for (const n of textNodesOf(root)) {
+      if (n === container) return total + Math.min(offset, n.data.length);
+      total += n.data.length;
+    }
+    return null;
+  }
+  // Element boundary: the sum of the text before the child at `offset`.
+  const children = Array.from(container.childNodes);
+  const boundary = children[offset] ?? null;
+  let total = 0;
+  for (const n of textNodesOf(root)) {
+    if (boundary && (boundary === n || boundary.contains(n))) return total;
+    total += n.data.length;
+  }
+  return boundary === null ? total : null;
+}
+
+/** The plain-text offsets of a range, or `null` when it is not wholly inside `root`. */
+export function rangeToOffsets(
+  root: Node,
+  range: Range,
+): { start: number; end: number } | null {
+  const start = offsetOfPoint(root, range.startContainer, range.startOffset);
+  const end = offsetOfPoint(root, range.endContainer, range.endOffset);
+  if (start === null || end === null || end < start) return null;
+  return { start, end };
+}
+
+/** The DOM range for a pair of plain-text offsets, or `null` when they fall outside. */
+export function offsetsToRange(root: Node, start: number, end: number): Range | null {
+  const nodes = textNodesOf(root);
+  const doc = root.ownerDocument;
+  if (!doc) return null;
+  const at = (target: number, isEnd: boolean): { node: Text; offset: number } | null => {
+    let total = 0;
+    for (const n of nodes) {
+      const next = total + n.data.length;
+      if (target < next || (isEnd && target === next)) {
+        return { node: n, offset: target - total };
+      }
+      total = next;
+    }
+    return null;
+  };
+  const startPoint = at(start, false);
+  const endPoint = at(end, true);
+  if (!startPoint || !endPoint) return null;
+  const range = doc.createRange();
+  range.setStart(startPoint.node, startPoint.offset);
+  range.setEnd(endPoint.node, endPoint.offset);
+  return range;
+}
+
+/** Build both selectors for a selection, or `null` when it is empty or outside the root. */
+export function anchorFromRange(root: Node, range: Range): AnnotationAnchor | null {
+  const offsets = rangeToOffsets(root, range);
+  if (!offsets || offsets.end === offsets.start) return null;
+  const quote = textQuote.fromRange(root as HTMLElement, range) as {
+    exact: string;
+    prefix: string;
+    suffix: string;
+  };
+  if (!quote.exact) return null;
+  return {
+    exact: quote.exact,
+    prefix: quote.prefix ?? "",
+    suffix: quote.suffix ?? "",
+    start: offsets.start,
+    end: offsets.end,
+  };
+}
+
+/**
+ * Find an anchor again, or answer `null` — the caller shows "the original text changed".
+ *
+ * The `hint` is the anchor-time offset: it only tells the fuzzy search where to start looking, so
+ * text inserted before the quote costs a slower search rather than a wrong answer.
+ */
+export function relocate(root: Node, anchor: AnnotationAnchor): Range | null {
+  let range: Range | null = null;
+  try {
+    range = textQuote.toRange(
+      root as HTMLElement,
+      { exact: anchor.exact, prefix: anchor.prefix, suffix: anchor.suffix },
+      { hint: anchor.start },
+    ) as Range | null;
+  } catch {
+    return null;
+  }
+  if (!range) return null;
+  // Fuzzy search may land on a stretch that is *like* the quote. Only the quote itself is a
+  // resolution; anything else would move the annotation without saying so.
+  if (range.toString() !== anchor.exact) return null;
+  return range;
+}
+
+/**
+ * Split every annotation into non-overlapping stretches at each boundary, so each stretch can be
+ * painted once and carry all the annotations over it.
+ *
+ * Ordering inside `ids` is the input order, which the caller keeps as creation order — that is the
+ * order a click on a shared stretch cycles through.
+ */
+export function splitSpans(
+  spans: readonly { id: string; start: number; end: number }[],
+): AnnotationSpan[] {
+  const bounds = new Set<number>();
+  for (const s of spans) {
+    if (s.end <= s.start) continue;
+    bounds.add(s.start);
+    bounds.add(s.end);
+  }
+  const sorted = [...bounds].sort((a, b) => a - b);
+  const out: AnnotationSpan[] = [];
+  for (let i = 0; i + 1 < sorted.length; i++) {
+    const start = sorted[i];
+    const end = sorted[i + 1];
+    if (end <= start) continue;
+    const ids = spans.filter((s) => s.start <= start && s.end >= end).map((s) => s.id);
+    if (ids.length) out.push({ start, end, ids });
+  }
+  return out;
+}
+
+/**
+ * The whole block the selection sits in, flattened to one line — the containing paragraph that
+ * travels with the annotation.
+ *
+ * The block, not the quoted words, is what makes an annotation unambiguous: measured on a real
+ * reply, 弹窗 appeared twice in one message, so `> 弹窗` names two candidates and chooses between
+ * them with nothing.
+ */
+export function paragraphTextAt(root: Node, start: number): string {
+  const range = offsetsToRange(root, start, start);
+  const node = range?.startContainer ?? null;
+  if (!node) return "";
+  let el: Node | null = node;
+  while (el && el !== root) {
+    if (el.nodeType === 1 /* ELEMENT_NODE */ && BLOCK_TAGS.has((el as Element).tagName)) {
+      return flatten((el as Element).textContent ?? "");
+    }
+    el = el.parentNode;
+  }
+  return flatten(root.textContent ?? "");
+}
+
+function flatten(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * The message a batch of annotations sends: CommonMark, in the shape a review comment already
+ * uses — the containing paragraph as a blockquote, a blank line, then what the person wrote.
+ *
+ * Several annotations become one ordered list rather than one paragraph per opinion: the reader
+ * then has one message with numbered items in reading order, which is what keeps the reply's
+ * structure intact on the way out. Nothing here invents a delimiter or a position: the blockquote
+ * is the anchor, and its own words are the address.
+ */
+export function composeMessage(items: readonly { paragraph: string; body: string }[]): string {
+  const usable = items.filter((i) => i.body.trim().length > 0);
+  if (usable.length === 0) return "";
+  const quoteOf = (paragraph: string): string[] => {
+    const lines = paragraph.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
+    const source = lines.length ? lines : [""];
+    return source.map((l) => (l.length ? `> ${l}` : ">"));
+  };
+  if (usable.length === 1) {
+    const [only] = usable;
+    return `${quoteOf(only.paragraph).join("\n")}\n\n${only.body.trim()}`;
+  }
+  return usable
+    .map((item, i) => {
+      const quote = quoteOf(item.paragraph);
+      const head = `${i + 1}. ${quote[0]}`;
+      const rest = quote.slice(1).map((l) => `   ${l}`);
+      const body = item.body
+        .trim()
+        .split("\n")
+        .map((l) => `   ${l}`.trimEnd());
+      return [head, ...rest, "", ...body].join("\n");
+    })
+    .join("\n\n");
+}
+
+/** First 12 hex characters of the SHA-256 of a reply's plain text — the message's key. */
+export async function messageFingerprint(plain: string): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    // Refused rather than substituted: a weaker hash would key annotations under a name that a
+    // different reply could collide with, and nothing would ever report the collision.
+    throw new Error("SubtleCrypto is unavailable, so a reply cannot be keyed");
+  }
+  const digest = await subtle.digest("SHA-256", new TextEncoder().encode(plain));
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, 12);
+}
+
+export const ANNOTATION_STORAGE_PREFIX = "emrg.annotations.";
+
+type StoredState = Record<string, Annotation[]>;
+
+function storage(): Storage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** Everything stored for one session, or `{}` — a denied or corrupt store reads as nothing yet. */
+export function loadAnnotationState(sid: string): StoredState {
+  const store = storage();
+  if (!store) return {};
+  try {
+    const raw = store.getItem(`${ANNOTATION_STORAGE_PREFIX}${sid}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    return parsed as StoredState;
+  } catch {
+    return {};
+  }
+}
+
+export function loadAnnotations(sid: string, messageKey: string): Annotation[] {
+  const list = loadAnnotationState(sid)[messageKey];
+  return Array.isArray(list) ? list : [];
+}
+
+/**
+ * Persist one message's annotations, leaving the session's other messages alone.
+ *
+ * A denied write is not an error the person has to see: the batch stays on screen and only its
+ * persistence is lost, which is the same bargain `storedColumnWidth` makes.
+ */
+export function saveAnnotations(
+  sid: string,
+  messageKey: string,
+  list: readonly Annotation[],
+): void {
+  const store = storage();
+  if (!store) return;
+  try {
+    const state = loadAnnotationState(sid);
+    state[messageKey] = [...list];
+    store.setItem(`${ANNOTATION_STORAGE_PREFIX}${sid}`, JSON.stringify(state));
+  } catch {
+    /* storage denied or full: the annotations stay in memory only */
+  }
+}

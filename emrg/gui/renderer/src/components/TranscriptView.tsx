@@ -9,6 +9,7 @@ import {
   type TranscriptEntry,
   type TranscriptStore,
 } from "../lib/transcript";
+import { AnnotationMode } from "./AnnotationMode";
 import {
   createMarkdownRenderer,
   installCodeCopy,
@@ -103,6 +104,12 @@ export interface TranscriptViewProps {
    * Map 归 `Shell`，这里只读写。不传时本组件自持一份，仅供单测与独立渲染使用。
    */
   scrollMemory?: { readonly current: ScrollMemory };
+  /**
+   * Send one message composed from a batch of annotations (issue #3296). The transcript sends
+   * nothing itself: the message leaves through the composer's own submit, so a batch written while
+   * the daemon is busy is queued exactly like a typed one.
+   */
+  onAnnotateSend?: (text: string) => void;
 }
 
 /**
@@ -128,6 +135,7 @@ export function TranscriptView({
   loading = false,
   onLoadOlder,
   scrollMemory,
+  onAnnotateSend,
 }: TranscriptViewProps) {
   // 版本号快照：订阅的是**结构**版本 —— 条目集合变了才 +1。流式的文本增长不动它，所以
   // 每来一个 token 都不用把整条会话重新渲染一遍；条目自己的版本由 EntryView 单独订阅
@@ -431,7 +439,16 @@ export function TranscriptView({
         }}
       >
         {entries.map((entry, i) => (
-          <EntryView key={entry.id} entry={entry} index={i} t={t} md={md} store={store} sid={sid} />
+          <EntryView
+            key={entry.id}
+            entry={entry}
+            index={i}
+            t={t}
+            md={md}
+            store={store}
+            sid={sid}
+            onAnnotateSend={onAnnotateSend}
+          />
         ))}
       </div>
       {/* 跟随滚动：订阅每次变更（含每个 token），但它只重渲染自己 */}
@@ -507,9 +524,10 @@ interface EntryViewProps {
   md: MarkdownRenderer;
   store: TranscriptStore;
   sid: string | null;
+  onAnnotateSend?: (text: string) => void;
 }
 
-function EntryView({ entry, index, t, md, store, sid }: EntryViewProps): ReactNode {
+function EntryView({ entry, index, t, md, store, sid, onAnnotateSend }: EntryViewProps): ReactNode {
   // 这一条的语言：只有它自己被写过时才重渲染（流式隔离的落点）
   useEntryVersion(store, entry.id);
   switch (entry.kind) {
@@ -551,7 +569,16 @@ function EntryView({ entry, index, t, md, store, sid }: EntryViewProps): ReactNo
     case "system":
       return <div className="msg system">{entry.text}</div>;
     case "assistant":
-      return <AssistantView entry={entry} t={t} md={md} />;
+      return (
+        <AssistantView
+          entry={entry}
+          t={t}
+          md={md}
+          sid={sid}
+          store={store}
+          onAnnotateSend={onAnnotateSend}
+        />
+      );
     case "tool-row":
       return <ToolRowView row={entry.row} t={t} store={store} sid={sid} />;
     case "tool-group":
@@ -671,22 +698,99 @@ function MessageTime({ stamp }: { stamp?: string }) {
   );
 }
 
-/** 助手消息：每文本段一个 .msg.assistant 节点（chat.js createAssistantNode 语义） */
-function AssistantView({ entry, t, md }: { entry: AssistantEntry; t: TranslateFn; md: MarkdownRenderer }) {
+/**
+ * 助手消息：每文本段一个 .msg.assistant 节点（chat.js createAssistantNode 语义）
+ *
+ * 最后一条已完成的回复多两样东西（issue #3296）：一个「批注」按钮，和它打开的面板。面板要
+ * 一个元素当锚点，而这条回复的正文分散在若干段里，所以按钮打开时把各段包进 `.msg-anno-root`
+ * ——`display: contents`，只当 DOM 父节点，不生成盒子，布局与没有它时一模一样。按钮与面板
+ * 留在锚点之外：它们不是这条回复的字，选中它们得到的批注没有意义。
+ */
+/**
+ * 能挂批注入口的那条回复：**最后一条助手回复，且它已经写完**。
+ *
+ * 两个条件缺一不可。不是最后一条就不该有入口 —— 屏幕上有两处「批注」按钮时，点哪一个指的
+ * 是哪一段话又得读者自己猜。还没写完也不该有 —— 流式的正文每一帧都在变长，从里面选一段
+ * 等于锚在一句马上要变的话上。
+ *
+ * 判定由**回复自己**算，不是由容器算好传下来：一条回复写完只 bump 它自己的版本，容器不因
+ * 此重渲染（`transcript.test.ts` 钉着「集合变了才动结构版本」），算在容器里就是写完那一刻
+ * 按钮不出现（issue #3296 实测）。而「最后一条」只在条目集合变化时改变，那时结构版本前进、
+ * 容器重渲染，所以这个读法没有陈旧的那一刻。
+ */
+function annotatableReplyId(entries: readonly TranscriptEntry[]): string | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e.kind !== "assistant") continue;
+    return e.segments.some((s) => s.typing) ? null : e.id;
+  }
+  return null;
+}
+
+function AssistantView({
+  entry,
+  t,
+  md,
+  sid,
+  store,
+  onAnnotateSend,
+}: {
+  entry: AssistantEntry;
+  t: TranslateFn;
+  md: MarkdownRenderer;
+  sid: string | null;
+  store: TranscriptStore;
+  onAnnotateSend?: (text: string) => void;
+}) {
+  const annotatable = annotatableReplyId(store.getEntries(sid)) === entry.id;
   const last = entry.segments.length - 1;
+  const [root, setRoot] = useState<HTMLElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const rows = entry.segments.map((seg, i) => (
+    <AssistantSegmentView
+      key={i}
+      entry={entry}
+      segment={seg}
+      t={t}
+      md={md}
+      // 时刻属于这条消息，不属于每一段：一轮被工具切成多段时，只有最后一段显示它
+      stamp={i === last ? entry.timestamp : undefined}
+    />
+  ));
+  if (!annotatable) return <>{rows}</>;
   return (
     <>
-      {entry.segments.map((seg, i) => (
-        <AssistantSegmentView
-          key={i}
-          entry={entry}
-          segment={seg}
+      <div
+        className="msg-anno-root"
+        ref={(el) => {
+          if (el && el !== root) setRoot(el);
+        }}
+      >
+        {rows}
+      </div>
+      <div className="msg-anno-bar">
+        <button
+          type="button"
+          className="msg-anno-open"
+          data-testid="anno-open"
+          aria-pressed={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {t(open ? "annotate.title" : "annotate.open")}
+        </button>
+      </div>
+      {open && root && sid ? (
+        <AnnotationMode
+          sid={sid}
+          root={root}
+          messageKey={entry.id}
           t={t}
-          md={md}
-          // 时刻属于这条消息，不属于每一段：一轮被工具切成多段时，只有最后一段显示它
-          stamp={i === last ? entry.timestamp : undefined}
+          onSend={(text) => {
+            setOpen(false);
+            onAnnotateSend?.(text);
+          }}
         />
-      ))}
+      ) : null}
     </>
   );
 }
