@@ -6,7 +6,7 @@
  * in `lib/annotation.ts`; this file is the mode itself: cards beside the text, marks inside it, and
  * one message on the way out.
  *
- * Two decisions are worth naming here.
+ * Three decisions are worth naming here.
  *
  * **The marks are painted, not rendered.** The body arrives as sanitized HTML behind
  * `dangerouslySetInnerHTML`, so a highlight cannot come from React's own tree without giving up
@@ -18,6 +18,11 @@
  * **One colour per annotation, decided once.** A mark, its badge and its card read `--anno-color`
  * from the same index. A second place choosing a colour would let a mark and its card disagree
  * about which annotation is which, which is the one thing the colour is for.
+ *
+ * **The panel is a layer, not a column.** Where it sits is `annotation.css`'s business (`position:
+ * fixed`, its own scroller); what matters here is that it stays outside `root`, so a click in it is
+ * never a selection in the reply. Its two dismissals — the ✕ and Escape — are wired here, because a
+ * layer that floats over the text needs a way out that does not require selecting anything.
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -118,9 +123,14 @@ export interface AnnotationModeProps {
   t: TranslateFn;
   /** send one user message; the caller owns the channel */
   onSend: (text: string) => void;
+  /**
+   * Close the panel. Optional so a caller that mounts the mode permanently still works, but the
+   * floating panel always passes one: it covers the reply it describes, so it has to be dismissible.
+   */
+  onClose?: () => void;
 }
 
-export function AnnotationMode({ sid, root, messageKey, t, onSend }: AnnotationModeProps) {
+export function AnnotationMode({ sid, root, messageKey, t, onSend, onClose }: AnnotationModeProps) {
   const [items, setItems] = useState<Annotation[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [stale, setStale] = useState<string[]>([]);
@@ -175,6 +185,19 @@ export function AnnotationMode({ sid, root, messageKey, t, onSend }: AnnotationM
     if (!loadedRef.current || !keyRef.current) return;
     saveAnnotations(sid, keyRef.current, items);
   }, [items, sid]);
+
+  // Escape leaves. The panel floats over the reply and holds focus while a body is typed, so the
+  // keyboard needs the same way out the ✕ gives the pointer.
+  useEffect(() => {
+    if (!onClose) return;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   const addFromSelection = useCallback(
     (range: Range, replaceId?: string) => {
@@ -263,7 +286,7 @@ export function AnnotationMode({ sid, root, messageKey, t, onSend }: AnnotationM
   };
 
   return (
-    <aside className="anno-panel" data-testid="anno-panel">
+    <aside className="anno-panel" data-testid="anno-panel" role="dialog" aria-label={t("annotate.title")}>
       <div className="anno-panel-head">
         <span className="anno-panel-title">{t("annotate.title")}</span>
         <span className="anno-panel-actions">
@@ -276,61 +299,76 @@ export function AnnotationMode({ sid, root, messageKey, t, onSend }: AnnotationM
           >
             {t("annotate.send")}
           </button>
-        </span>
-      </div>
-      {keyError ? (
-        <p className="anno-stale" data-testid="anno-key-error">
-          {t("annotate.keyUnavailable")}
-        </p>
-      ) : null}
-      {!keyError && items.length === 0 ? (
-        <p className="anno-hint" data-testid="anno-hint">
-          {t("annotate.hint")}
-        </p>
-      ) : null}
-      {items.map((a, i) => (
-        <div
-          key={a.id}
-          className={`anno-card${a.id === active ? " active" : ""}`}
-          data-testid="anno-card"
-          data-anno-id={a.id}
-          style={{ "--anno-color": annoColor(i) } as CSSProperties}
-        >
-          <div className="anno-card-head">
-            <span className="anno-badge">{i + 1}</span>
+          {onClose ? (
             <button
               type="button"
-              className="anno-del"
-              title={t("annotate.delete")}
-              aria-label={t("annotate.delete")}
-              onClick={() => setItems((prev) => prev.filter((x) => x.id !== a.id))}
+              className="anno-close"
+              data-testid="anno-close"
+              title={t("annotate.close")}
+              aria-label={t("annotate.close")}
+              onClick={onClose}
             >
               ✕
             </button>
-          </div>
-          {stale.includes(a.id) ? (
-            <div className="anno-stale" data-testid="anno-stale">
-              {t("annotate.stale")}
-              <code className="anno-stale-quote">{a.exact}</code>
-              <button type="button" className="anno-reattach" onClick={() => reattach(a.id)}>
-                {t("annotate.reattach")}
+          ) : null}
+        </span>
+      </div>
+      {/* Everything below the head scrolls, and nothing else does. */}
+      <div className="anno-list" data-testid="anno-list">
+        {keyError ? (
+          <p className="anno-stale" data-testid="anno-key-error">
+            {t("annotate.keyUnavailable")}
+          </p>
+        ) : null}
+        {!keyError && items.length === 0 ? (
+          <p className="anno-hint" data-testid="anno-hint">
+            {t("annotate.hint")}
+          </p>
+        ) : null}
+        {items.map((a, i) => (
+          <div
+            key={a.id}
+            className={`anno-card${a.id === active ? " active" : ""}`}
+            data-testid="anno-card"
+            data-anno-id={a.id}
+            style={{ "--anno-color": annoColor(i) } as CSSProperties}
+          >
+            <div className="anno-card-head">
+              <span className="anno-badge">{i + 1}</span>
+              <button
+                type="button"
+                className="anno-del"
+                title={t("annotate.delete")}
+                aria-label={t("annotate.delete")}
+                onClick={() => setItems((prev) => prev.filter((x) => x.id !== a.id))}
+              >
+                ✕
               </button>
             </div>
-          ) : (
-            <div className="anno-quote">{a.exact}</div>
-          )}
-          <textarea
-            className="anno-body"
-            data-testid="anno-body"
-            value={a.body}
-            placeholder={t("annotate.placeholder")}
-            onChange={(e) => {
-              const body = e.target.value;
-              setItems((prev) => prev.map((x) => (x.id === a.id ? { ...x, body } : x)));
-            }}
-          />
-        </div>
-      ))}
+            {stale.includes(a.id) ? (
+              <div className="anno-stale" data-testid="anno-stale">
+                {t("annotate.stale")}
+                <code className="anno-stale-quote">{a.exact}</code>
+                <button type="button" className="anno-reattach" onClick={() => reattach(a.id)}>
+                  {t("annotate.reattach")}
+                </button>
+              </div>
+            ) : (
+              <div className="anno-quote">{a.exact}</div>
+            )}
+            <textarea
+              className="anno-body"
+              data-testid="anno-body"
+              value={a.body}
+              placeholder={t("annotate.placeholder")}
+              onChange={(e) => {
+                const body = e.target.value;
+                setItems((prev) => prev.map((x) => (x.id === a.id ? { ...x, body } : x)));
+              }}
+            />
+          </div>
+        ))}
+      </div>
     </aside>
   );
 }

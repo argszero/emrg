@@ -2,9 +2,20 @@
  * Annotation mode (issue #3296): the button on a finished reply, the marks inside it, and the
  * cards where the opinions are written.
  *
- * The colours are named here and nowhere else — one annotation's mark, badge and card all read
- * `--anno-color`, and the card sets that variable from its index. A second place deciding a colour
- * would let the mark and its card disagree about which annotation is which.
+ * Two rules hold this file together.
+ *
+ * **No colour value is written here.** Every surface, border and foreground comes from
+ * `tokens.css`, so the panel is white in the light theme and near-black in the dark one without a
+ * second rule to maintain. The one name that is not a theme colour is `--anno-color`: it carries one
+ * annotation's identity, its mark and its card and its badge all read it, and the card sets it from
+ * its index. A second place deciding that colour would let a mark and its card disagree about which
+ * annotation is which.
+ *
+ * **The panel floats, and only its list scrolls.** It used to sit `float: right` inside the reply's
+ * own text, so every card added pushed the paragraph being annotated narrower — twenty annotations
+ * wrecked the layout they were about. It is now a fixed layer at the window's right edge, bounded to
+ * the window's height, with the head and the send button outside the scroller: a long batch costs
+ * one scrollbar inside the panel and nothing at all in the reply.
  */
 
 .react-shell .msg-anno-root {
@@ -17,13 +28,13 @@
 .react-shell .msg-anno-open {
   margin-left: 8px;
   padding: 0 6px;
-  border: 1px solid var(--border, #333);
+  border: 1px solid var(--border);
   border-radius: 4px;
   background: transparent;
-  color: inherit;
-  font-size: 11px;
+  color: var(--text-2);
+  font-size: var(--fs-small);
   cursor: pointer;
-  opacity: 0.65;
+  opacity: 0.75;
 }
 
 .react-shell .msg-anno-open:hover,
@@ -31,16 +42,20 @@
   opacity: 1;
 }
 
+.react-shell .msg-anno-open:hover {
+  color: var(--text-1);
+}
+
 .react-shell .msg-anno-open[aria-pressed="true"] {
-  border-color: var(--anno-color, #4a9eff);
-  color: var(--anno-color, #4a9eff);
+  border-color: var(--anno-color);
+  color: var(--anno-color);
 }
 
 /* One mark per non-overlapping stretch. Several annotations can cover the same stretch, so the
    underline is shared and the badge names them in order. */
 .react-shell mark.anno-mark {
-  background: color-mix(in srgb, var(--anno-color, #4a9eff) 26%, transparent);
-  border-bottom: 2px solid var(--anno-color, #4a9eff);
+  background: color-mix(in srgb, var(--anno-color) 26%, transparent);
+  border-bottom: 2px solid var(--anno-color);
   color: inherit;
   padding: 0 1px;
   cursor: pointer;
@@ -52,19 +67,29 @@
   border-bottom-style: double;
 }
 
+/* The floating panel. `z-index` matches the usage ranking's flap: both hang over the transcript
+   and both must stay under a dialog (1000) and under a toast (1100). */
 .react-shell .anno-panel {
-  position: sticky;
-  top: 0;
-  float: right;
-  width: 280px;
-  max-height: 70vh;
-  overflow-y: auto;
-  margin: 0 0 8px 12px;
-  padding: 8px;
-  border: 1px solid var(--border, #333);
-  border-radius: 6px;
-  background: var(--panel-bg, rgba(20, 20, 24, 0.96));
-  font-size: 12px;
+  position: fixed;
+  z-index: 900;
+  top: 76px;
+  right: 20px;
+  /* Wide enough for a line of the quote plus a short body; a narrow window narrows it. */
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  /* Bounded by the window below the status band, so the presence of many annotations changes the
+     panel's scrollbar and never its footprint. */
+  max-height: calc(100vh - 168px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-lg);
+  font-size: var(--fs-secondary);
+  color: var(--text-1);
 }
 
 .react-shell .anno-panel-head {
@@ -72,28 +97,45 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 6px;
+  flex: none;
 }
 
 .react-shell .anno-panel-title {
   font-weight: 600;
+  color: var(--text-1);
 }
 
 .react-shell .anno-panel-actions {
   display: flex;
+  align-items: center;
   gap: 6px;
 }
 
+/* The scroller, and the only thing that scrolls: the head and the send button sit outside it, so
+   both stay reachable at any scroll position. */
+.react-shell .anno-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.react-shell .anno-hint {
+  color: var(--text-3);
+}
+
 .react-shell .anno-card {
-  border-left: 3px solid var(--anno-color, #4a9eff);
-  padding: 4px 6px;
-  margin-bottom: 8px;
-  background: rgba(255, 255, 255, 0.03);
-  border-radius: 3px;
+  border-left: 3px solid var(--anno-color);
+  padding: 6px 8px;
+  background: var(--bg-soft);
+  border-radius: var(--radius-sm);
 }
 
 .react-shell .anno-card.active {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--bg-hover);
 }
 
 .react-shell .anno-card-head {
@@ -111,15 +153,15 @@
   height: 16px;
   padding: 0 3px;
   border-radius: 8px;
-  background: var(--anno-color, #4a9eff);
-  color: #0b0b0d;
-  font-size: 10px;
+  background: var(--anno-color);
+  color: var(--anno-on-color);
+  font-size: var(--fs-small);
   font-weight: 700;
 }
 
 .react-shell .anno-quote {
   font-style: italic;
-  opacity: 0.8;
+  color: var(--text-2);
   white-space: pre-wrap;
   word-break: break-word;
   margin-bottom: 4px;
@@ -130,15 +172,61 @@
   min-height: 48px;
   resize: vertical;
   font: inherit;
-  color: inherit;
-  background: rgba(0, 0, 0, 0.25);
-  border: 1px solid var(--border, #333);
-  border-radius: 3px;
-  padding: 4px;
+  color: var(--text-1);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 4px 6px;
+}
+
+.react-shell .anno-body:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.react-shell .anno-send {
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: var(--radius-sm);
+  padding: 2px 10px;
+  font-size: var(--fs-small);
+}
+
+.react-shell .anno-send:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* The two dismissals of a card and of the panel itself: ghost buttons that take the hover surface
+   rather than a colour of their own. */
+.react-shell .anno-close,
+.react-shell .anno-del {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  border-radius: 5px;
+  font-size: var(--fs-small);
+  line-height: 1;
+}
+
+.react-shell .anno-close {
+  margin-left: 2px;
+}
+
+.react-shell .anno-close:hover,
+.react-shell .anno-del:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
 }
 
 .react-shell .anno-stale {
-  color: #e0b050;
+  color: var(--amber);
   margin-bottom: 4px;
 }
 
@@ -148,4 +236,14 @@
   white-space: pre-wrap;
   word-break: break-word;
   opacity: 0.8;
+}
+
+.react-shell .anno-reattach {
+  margin-top: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--fs-small);
+  text-decoration: underline;
 }
