@@ -7,8 +7,9 @@
  * `window.emrg` bridge — and this browser, which exists to do the opposite: draw a remote
  * page inside the app. Two things keep the second from being a hole in the first:
  *
- *  - it is a **different** `WebContentsView`, built with `sandbox: true`,
- *    `contextIsolation: true` and no preload, so nothing it loads can reach the bridge;
+ *  - it is a **different** `WebContentsView`, built with `sandbox: true` and
+ *    `contextIsolation: true`, and the one preload it carries mounts nothing in a network page
+ *    (`annotationAllowed`), so nothing it loads can reach the bridge;
  *  - every policy below is installed on the browser's **own partition**, never on the
  *    default session. `setPermissionRequestHandler`, `will-download`,
  *    `setCertificateVerifyProc` and `clearStorageData` hang off a `Session`, so a handler
@@ -50,6 +51,21 @@ function schemeOf(url) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether the annotation layer belongs in the page at this address: only a local `file:` page.
+ *
+ * The layer draws a floating panel inside the page — the app's own window is composited *under*
+ * a `WebContentsView`, so inside the document is the only place a panel can hang over a page.
+ * That is a favour to the host reading a page they are editing, and it stops at `file:`. A
+ * network page is somebody else's code: no interface of ours is drawn into it, and — because
+ * `annotation-preload.js` asks this first and returns before installing anything — no listener
+ * is left in it either. Electron cannot swap a preload on navigation, so this predicate, asked
+ * in the document, is the boundary rather than a property of the view.
+ */
+function annotationAllowed(url) {
+  return typeof url === "string" && /^file:/i.test(url);
 }
 
 /** Whether a page may go to this URL at all. */
@@ -302,6 +318,7 @@ module.exports = {
   BROWSER_PARTITION,
   NAV_SCHEMES,
   addressTarget,
+  annotationAllowed,
   blocksMainFrameNavigation,
   browserNavPolicy,
   browserRect,

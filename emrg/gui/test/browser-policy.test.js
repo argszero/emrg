@@ -14,6 +14,7 @@ const assert = require("node:assert");
 const {
   BROWSER_PARTITION,
   addressTarget,
+  annotationAllowed,
   blocksMainFrameNavigation,
   browserNavPolicy,
   browserRect,
@@ -280,4 +281,19 @@ test("the page on screen stays until the file behind it changes (issue #3229)", 
   );
   // Nothing loaded at all is not "still current".
   assert.strictEqual(pageStillCurrent({ target: null, loaded: null, loadedMtimeMs: null, mtimeMs: null }), false);
+});
+
+test("only a local page carries the annotation layer", () => {
+  // 宿主 2026-12-03T20:55：批注浮框画在浏览器视图自己的文档里，而那个视图也载远程页面。
+  // 这里钉住「本地文件才有」这一半；另一半在 annotation-wiring.test.js（非 file: 文档里
+  // preload 一件事都不做）。
+  assert.strictEqual(annotationAllowed("file:///Users/me/report.html"), true);
+  assert.strictEqual(annotationAllowed("FILE:///Users/me/report.html"), true);
+  assert.strictEqual(annotationAllowed("http://localhost:3000/a.html"), false);
+  assert.strictEqual(annotationAllowed("https://example.com/a.html"), false);
+  assert.strictEqual(annotationAllowed("about:blank"), false);
+  // 一个地址都没有的时候不是「也许本地」：没有地址就是不许。
+  assert.strictEqual(annotationAllowed(""), false);
+  assert.strictEqual(annotationAllowed(null), false);
+  assert.strictEqual(annotationAllowed(undefined), false);
 });

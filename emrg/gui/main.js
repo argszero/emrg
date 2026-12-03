@@ -37,6 +37,7 @@ const {
   pageStillCurrent,
   permissionGranted,
   saveDialogOptions,
+  annotationAllowed,
 } = require("./browser-policy");
 const { frameSessionId } = require("./frame-route");
 const { makeConfigPrivate } = require("./config_mode");
@@ -146,15 +147,8 @@ function main() {
     }
   }
 
-  // P2.3（rant 12:20:35）：HTML 预览 WebContentsView——懒创建、单实例复用、右对齐 bounds 同步。
-  // renderer 崩溃 reload 后由 renderer 侧拉取（emrg:getPreviewState）恢复（main 是真相源）。
-  let previewView = null;       // WebContentsView 实例（首次打开 HTML tab 才创建）
-  let previewAdded = false;     // 已 addChildView（防重复添加）
-  let previewPath = null;       // 当前加载的预览文件绝对路径（null = 无）
-  let previewVisible = false;   // 当前是否显示（激活 HTML tab）
-  let previewLayout = { width: 280, collapsed: false, contentTop: 0 }; // renderer 上报的面板布局
-  // 内嵌浏览器：与预览视图各自一个 view。它有自己的分区（cookie/登录态独立、跨重启保留），
-  // 切换 tab 只隐藏、不销毁，所以切回来页面还在原处（要求 2）。
+  // 内嵌浏览器：编辑器里 .html tab 的页面就是这个视图。它有自己的分区（cookie/登录态独立、
+  // 跨重启保留），切换 tab 只隐藏、不销毁，所以切回来页面还在原处（要求 2）。
   let browserView = null;
   let browserAdded = false;
   let browserVisible = false;
@@ -196,16 +190,13 @@ function main() {
     });
     win.loadFile(path.join(__dirname, "renderer", "dist", "index.html"));
     // P2.3：窗口尺寸变化 → 预览 bounds 跟随（右对齐矩形）
-    win.on("resize", () => { updatePreviewBounds(); updateBrowserBounds(); });
+    win.on("resize", () => updateBrowserBounds());
     // G87：窗口状态持久化
     restoreWindowBounds(win);
     win.on("close", () => saveWindowBounds(win));
     // G101：renderer 崩溃恢复
     win.webContents.on("render-process-gone", () => {
       logger.warn("[gui] renderer gone — reloading");
-      // P2.3：预览 view 是独立 WebContents，崩溃不影响它；reload 完成后 renderer
-      // 经 emrg:getPreviewState 拉取当前预览路径重新开 Tab（恢复 bounds/loadURL 一致，
-      // 防预览与 Tab 栏不匹配，R5-④）
       win.loadFile(path.join(__dirname, "renderer", "dist", "index.html"));
     });
     win.webContents.on("unresponsive", () => {
@@ -1099,9 +1090,6 @@ vision = false
       };
     });
 
-    // ── P2.3 + P3.4（rant 12:20:35）：HTML 预览 WebContentsView ──────────
-    // 混合模型：非 HTML 走 renderer DOM 查看器；.html/.htm 走内嵌浏览器预览。
-    // 懒创建（R7-⑤）+ 单实例复用（一次只显示一个预览，切换 = 重新加载 R7-⑥）。
     // Rant 2026-11-20T18:01:52: the editor's two file channels.
     //
     // A probe, not a read: the panel already holds the text, so the only thing it cannot
@@ -1138,47 +1126,25 @@ vision = false
       };
     });
 
-    ipcMain.handle("emrg:previewHtml", async (_e, { path: p } = {}) => showPreview(p));
-
-    // 预览页的批注（宿主 2026-12-03T18:38:18）：浮框在预览视图里画，这里是它唯一的上行口。
-    // 发送者必须是预览视图本身——别的 webContents 自称「这是预览里的批注」不算；文件路径取
-    // 主进程记着的 previewPath，页面报什么地址都不信。
-    ipcMain.on("emrg:previewAnnotate", (event, payload) => {
-      if (!previewView || previewView.webContents !== event.sender) return;
-      if (!previewPath) return;
+    // 页面上选中的文字（宿主 2026-12-03T20:55）：批注浮框画在浏览器视图自己的文档里——那是
+    // 一个原生子视图，应用的 DOM 图层盖不住它。上行口只有这一个，三个前提都在主进程这一侧：
+    // 发送者必须是浏览器视图本身、它此刻载着的必须是一个本地 file: 页面、文件路径由这里从那个
+    // 地址算出来。页面报什么地址、自称是哪个文件，都不采信。
+    ipcMain.on("emrg:pageAnnotate", (event, payload) => {
+      if (!browserView || browserView.webContents !== event.sender) return;
+      if (!annotationAllowed(browserUrl)) return;
       const items = Array.isArray(payload && payload.items) ? payload.items : [];
       if (!items.length) return;
+      let file = null;
+      try {
+        file = fileURLToPath(browserUrl);
+      } catch {
+        return;
+      }
       if (win && !win.isDestroyed()) {
-        win.webContents.send("emrg:previewAnnotate", { file: previewPath, items });
+        win.webContents.send("emrg:pageAnnotation", { file, items });
       }
     });
-
-    ipcMain.handle("emrg:closePreview", async (_e, { path: p } = {}) => {
-      // 关闭/切走 HTML tab → 隐藏预览（懒销毁：窗口关闭自动回收，R5-⑤）
-      const target = typeof p === "string" && p.trim() ? path.resolve(p.trim()) : null;
-      if (previewVisible && (!target || previewPath === target)) {
-        previewVisible = false;
-        previewPath = null;
-        updatePreviewBounds();
-      }
-      return { ok: true };
-    });
-
-    // renderer 上报面板布局（宽度/折叠/内容区顶部 = Tab 栏高）→ main 调 setBounds（R2-⑧）
-    ipcMain.handle("emrg:panelResized", async (_e, { width, collapsed, contentTop } = {}) => {
-      previewLayout = {
-        width: typeof width === "number" && width > 0 ? width : previewLayout.width,
-        collapsed: collapsed === true,
-        contentTop: typeof contentTop === "number" && contentTop >= 0 ? contentTop : previewLayout.contentTop,
-      };
-      updatePreviewBounds();
-      return { ok: true };
-    });
-
-    // renderer 崩溃 reload 后拉取当前预览状态（main 是真相源，R5-④ 恢复通道）
-    ipcMain.handle("emrg:getPreviewState", async () => ({
-      path: previewVisible && previewPath ? previewPath : null,
-    }));
 
     // ── 内嵌浏览器（rant 2026-11-25T11:10:45）─────────────────────────
     // 浏览器 tab 的四个通道：显示、隐藏、地址栏导航，以及 renderer 量出的那一格。
@@ -2128,90 +2094,12 @@ vision = false
     }
   }
 
-  // ── P2.3 + P3.4：HTML 预览 WebContentsView ────────────────────────
-
-  /** 懒创建预览 view（R7-⑤）：sandbox + contextIsolation 对齐主窗口；安全清单（缺口 8）：
-   *  setWindowOpenHandler 禁新窗 + will-frame-navigate 仅允许 file:// 主框架导航（防 HTML
-   *  内跳转远程 URL）。程序化 loadURL 不走 will-frame-navigate——入口只有 showPreview，
-   *  已校验扩展名 + 绝对路径 + 文件存在，无绕过路径。 */
-  function ensurePreviewView() {
-    if (previewView) return previewView;
-    previewView = new WebContentsView({
-      // 宿主 2026-12-03T18:38:18：预览页上的批注浮框画在这个文档内部（应用自己的浮层压不住
-      // 一个 contentView 子视图）。preload 因此存在，但它**不挂 contextBridge**：页面拿不到
-      // 任何对象，浮框与 IPC 都在 preload 自己的世界里。
-      webPreferences: {
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        preload: path.join(__dirname, "preview-preload.js"),
-      },
-    });
-    previewView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-    // 同一条：Electron 31 传的是 details 对象，位置参数读出来全是 undefined——这道
-    // 「只许 file:// 主框架导航」的防线在写成位置参数时一次都没生效。
-    previewView.webContents.on("will-frame-navigate", (details) => {
-      if (details.isMainFrame === true && !String(details.url).startsWith("file:")) {
-        details.preventDefault();
-      }
-    });
-    return previewView;
-  }
-
-  /** 右对齐矩形（R4-②）：x = winW - panelW、y = contentTop（Tab 栏高）、w = panelW、
-   *  h = winH - contentTop。折叠 → 置不可见区域（0 尺寸 + 不可见）。纯函数，便于单测。 */
-  function previewRect(winW, winH, layout) {
-    if (layout.collapsed) return { x: winW, y: 0, width: 0, height: 0 };
-    const width = Math.max(40, Math.min(layout.width || 280, winW));
-    const contentTop = layout.contentTop || 0;
-    return {
-      x: Math.max(0, winW - width),
-      y: contentTop,
-      width,
-      height: Math.max(0, winH - contentTop),
-    };
-  }
-
-  function updatePreviewBounds() {
-    if (!previewView || !win || win.isDestroyed()) return;
-    if (!previewVisible) { previewView.setVisible(false); return; }
-    const cb = win.getContentBounds();
-    const r = previewRect(cb.width, cb.height, previewLayout);
-    previewView.setBounds(r);
-    previewView.setVisible(true);
-  }
-
-  /** 显示 HTML 预览：校验 → 懒创建 → loadURL（切换 = 重新加载 R7-⑥）→ bounds 同步 */
-  async function showPreview(p) {
-    if (typeof p !== "string" || !p.trim()) return { ok: false, error: "invalid path" };
-    const abs = path.resolve(p.trim());
-    if (!/\.html?$/i.test(abs)) return { ok: false, error: "not_html" };
-    if (!fs.existsSync(abs)) return { ok: false, error: "file_not_found" };
-    try {
-      const view = ensurePreviewView();
-      if (!previewAdded && win && !win.isDestroyed()) {
-        win.contentView.addChildView(view);
-        previewAdded = true;
-      }
-      if (previewPath !== abs) {
-        await view.webContents.loadURL(pathToFileURL(abs).href);
-        previewPath = abs;
-      }
-      previewVisible = true;
-      updatePreviewBounds();
-      return { ok: true };
-    } catch (e) {
-      logger.warn(`[gui] preview load failed: ${e.message}`);
-      return { ok: false, error: String(e.message || "load_failed") };
-    }
-  }
-
   // ── 内嵌浏览器（rant 2026-11-25T11:10:45）──────────────────────────
   //
-  // 预览视图只画本地文件，并显式拒掉一切新窗口与外链导航；这个视图正相反，它存在的理由就是
-  // 在应用里显示远程页面。挡住它变成 nav-policy 那条规则的漏洞的是两件事：它是一个**独立**
-  // 的 view（sandbox + contextIsolation + 无 preload，页面碰不到 window.emrg），以及下面
-  // 这些策略全部装在它自己的分区上，绝不落到默认 session。
+  // 这个视图存在的理由就是在应用里显示远程页面。挡住它变成 nav-policy 那条规则的漏洞的是
+  // 两件事：它是一个**独立**的 view（sandbox + contextIsolation，页面碰不到 window.emrg；
+  // 它挂的那个 preload 在非 file: 文档里一件事都不做），以及下面这些策略全部装在它自己的
+  // 分区上，绝不落到默认 session。
 
   /** 把浏览器的策略装到它自己的分区上。
    *
@@ -2270,6 +2158,11 @@ vision = false
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
+        // 只为本地页面上的批注而挂，而它只能挂在视图上：Electron 没有「按导航换 preload」
+        // 这回事。所以边界由文档自己判——preload 在任何非 `file:` 文档里第一件事就是返回，
+        // 一个监听器也不装；主进程也不采信页面的话，只认自己记着的那个地址。远程页面因此
+        // 既拿不到界面，也发不出消息，browser-policy.js 那条边界没有松。
+        preload: path.join(__dirname, "annotation-preload.js"),
       },
     });
     applyBrowserPolicy(browserSession, view.webContents);
@@ -2452,11 +2345,7 @@ vision = false
     stopHeartbeat(); // rant 2026-08-21T12:44:34：退出清理心跳定时器
     persistGuiStateNow(); // P4：退出前冲刷未落盘的打开会话状态（防抖 timer 取消）
     connManager?.closeAll(); // P2：关闭全部会话连接 + daemon 级连接
-    // P2.3：窗口关闭自动销毁子 view（R5-⑤ 无需手动清理）；复位状态防二次使用
-    previewView = null;
-    previewAdded = false;
-    previewPath = null;
-    previewVisible = false;
+    // 窗口关闭自动销毁子 view（R5-⑤ 无需手动清理）；复位状态防二次使用
     browserView = null;
     browserAdded = false;
     browserVisible = false;
