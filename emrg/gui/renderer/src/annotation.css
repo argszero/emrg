@@ -1,0 +1,151 @@
+/**
+ * Annotation mode (issue #3296): the button on a finished reply, the marks inside it, and the
+ * cards where the opinions are written.
+ *
+ * The colours are named here and nowhere else — one annotation's mark, badge and card all read
+ * `--anno-color`, and the card sets that variable from its index. A second place deciding a colour
+ * would let the mark and its card disagree about which annotation is which.
+ */
+
+.react-shell .msg-anno-root {
+  /* The wrapper exists only to give the anchor selectors one root. `display: contents` keeps the
+     transcript's layout exactly as it was: no box is created, so no rule that matched the message
+     now matches a wrapper instead. */
+  display: contents;
+}
+
+.react-shell .msg-anno-open {
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1px solid var(--border, #333);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0.65;
+}
+
+.react-shell .msg-anno-open:hover,
+.react-shell .msg-anno-open[aria-pressed="true"] {
+  opacity: 1;
+}
+
+.react-shell .msg-anno-open[aria-pressed="true"] {
+  border-color: var(--anno-color, #4a9eff);
+  color: var(--anno-color, #4a9eff);
+}
+
+/* One mark per non-overlapping stretch. Several annotations can cover the same stretch, so the
+   underline is shared and the badge names them in order. */
+.react-shell mark.anno-mark {
+  background: color-mix(in srgb, var(--anno-color, #4a9eff) 26%, transparent);
+  border-bottom: 2px solid var(--anno-color, #4a9eff);
+  color: inherit;
+  padding: 0 1px;
+  cursor: pointer;
+}
+
+.react-shell mark.anno-mark.anno-mark-multi {
+  /* Two or more annotations over one stretch: the underline doubles, so the count is visible
+     without a tooltip. */
+  border-bottom-style: double;
+}
+
+.react-shell .anno-panel {
+  position: sticky;
+  top: 0;
+  float: right;
+  width: 280px;
+  max-height: 70vh;
+  overflow-y: auto;
+  margin: 0 0 8px 12px;
+  padding: 8px;
+  border: 1px solid var(--border, #333);
+  border-radius: 6px;
+  background: var(--panel-bg, rgba(20, 20, 24, 0.96));
+  font-size: 12px;
+}
+
+.react-shell .anno-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.react-shell .anno-panel-title {
+  font-weight: 600;
+}
+
+.react-shell .anno-panel-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.react-shell .anno-card {
+  border-left: 3px solid var(--anno-color, #4a9eff);
+  padding: 4px 6px;
+  margin-bottom: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 3px;
+}
+
+.react-shell .anno-card.active {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.react-shell .anno-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.react-shell .anno-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  border-radius: 8px;
+  background: var(--anno-color, #4a9eff);
+  color: #0b0b0d;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.react-shell .anno-quote {
+  font-style: italic;
+  opacity: 0.8;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin-bottom: 4px;
+}
+
+.react-shell .anno-body {
+  width: 100%;
+  min-height: 48px;
+  resize: vertical;
+  font: inherit;
+  color: inherit;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--border, #333);
+  border-radius: 3px;
+  padding: 4px;
+}
+
+.react-shell .anno-stale {
+  color: #e0b050;
+  margin-bottom: 4px;
+}
+
+.react-shell .anno-stale-quote {
+  display: block;
+  margin-top: 2px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  opacity: 0.8;
+}

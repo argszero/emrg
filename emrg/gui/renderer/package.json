@@ -14,6 +14,7 @@
   "dependencies": {
     "@codemirror/language-data": "^6.5.2",
     "codemirror": "^6.0.2",
+    "dom-anchor-text-quote": "^4.0.2",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"
   },

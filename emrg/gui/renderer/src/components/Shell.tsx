@@ -207,6 +207,10 @@ export function Shell() {
   // to the host, so each pick carries a fresh id and the composer applies it once.
   const [composerInsert, setComposerInsert] = useState<{ id: number; text: string } | null>(null);
   const composerInsertSeq = useRef(0);
+  // A batch of annotations is sent as if it had been typed (issue #3296): the transcript composes
+  // the message and this layer turns it into one request for the composer, which owns the rest.
+  const [composerSend, setComposerSend] = useState<{ id: number; text: string } | null>(null);
+  const composerSendSeq = useRef(0);
   // workspace 面板数据（Batch 5 接线：项目/任务/Rant 真实列表 + 项目会话）
   const [agents, setAgents] = useState<AgentRec[]>([]);
   const [tasks, setTasks] = useState<TaskRec[]>([]);
@@ -1333,6 +1337,13 @@ export function Shell() {
                 onLoadOlder={onScrollTop}
                 // 会话各自的滚动位置（issue #3024 清单第 6、7 条）：这一层活过聊天区的卸载
                 scrollMemory={scrollMemoryRef}
+                // A batch of annotations becomes one message (issue #3296). It travels to the
+                // composer rather than being sent from here: queueing, the user record and the
+                // session all belong to that one path.
+                onAnnotateSend={(text) => {
+                  composerSendSeq.current += 1;
+                  setComposerSend({ id: composerSendSeq.current, text });
+                }}
               />
               <Composer
                 store={transcript}
@@ -1365,6 +1376,7 @@ export function Shell() {
                 // /rewind 的选中结果（issue #2384）：文本由 DialogHost 交上来，这里只
                 // 负责给它一个新 id——同一个 id 只应用一次，宿主之后打的字不会被盖掉。
                 insertRequest={composerInsert}
+                sendRequest={composerSend}
                 // The band carries only what moves; the model and the connection do
                 // not, so they live where the model is switched — the composer's chip
                 // row (issue #2969). Same readings as before, one row lower.

@@ -80,6 +80,28 @@ function setup(store: TranscriptStore, opts: Partial<ComposerProps> = {}) {
   return { ...utils, input, value, setText, press, paste, drop, pick, rerenderWith };
 }
 
+/**
+ * 批注批次的发送口（issue #3296）：它必须走输入框自己那条 submit —— 排队、requestId、转录里
+ * 那条用户消息、会话归属全在那一个函数里。这里钉的是「走的就是那条路」，不是另开一条。
+ */
+describe("sendRequest", () => {
+  it("按 submit 发出去、落在转录里，并把输入框清空", async () => {
+    const sendMessage = vi.fn().mockResolvedValue({ requestId: "req-1" });
+    const store = createTranscriptStore({ t: (k) => k });
+    const { rerenderWith, value } = setup(store, { sendMessage });
+    rerenderWith({ sendRequest: { id: 1, text: "> 再回来处理那个弹窗的宽度\n\n这个宽度不对" } });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({
+      sessionId: "s1",
+      text: "> 再回来处理那个弹窗的宽度\n\n这个宽度不对",
+    });
+    expect(
+      store.getEntries("s1").some((e) => e.kind === "user" && e.text.includes("这个宽度不对")),
+    ).toBe(true);
+    expect(value()).toBe("");
+  });
+});
+
 // ── 事件替身（只实现被测代码读的那几个面） ────────────────────────────────────
 
 interface FakeCarrier {

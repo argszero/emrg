@@ -19,6 +19,10 @@ import "./cockpit.css";
 // 于是浅色皮肤与深色皮肤各自得到自己那一套，而红色/绿色 diff 行也跟着换底色。
 // 位置在最后：它描述的 .hljs 元素不应被任何一层通用代码样式改写。
 import "../css/highlight.css";
+// The annotation layer (issue #3296): the button on a finished reply, the marks inside it, and the
+// cards beside it. Imported here, with the other sheets — a component-level import would leave it
+// outside the entry's set, which `test_gui_page_rebuild.py` reads as a sheet nothing ships.
+import "./annotation.css";
 
 const rootEl = document.getElementById("root");
 if (!rootEl) {

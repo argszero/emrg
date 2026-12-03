@@ -631,7 +631,16 @@ export const ZH_DICT: Record<string, string> = {
   "app.versionInfo": "EMRG GUI v{ver} · 实例 {id} · 模型 {model} · 已进化 {n} 次",
   "errorBoundary.title": "渲染器出错",
   "errorBoundary.copy": "复制错误",
-  "errorBoundary.reload": "重新加载"
+  "errorBoundary.reload": "重新加载",
+  "annotate.open": "批注",
+  "annotate.title": "批注",
+  "annotate.hint": "在正文里选一段文字开始批注",
+  "annotate.placeholder": "这条批注要说什么",
+  "annotate.delete": "删除",
+  "annotate.send": "发送批注",
+  "annotate.stale": "原文已变",
+  "annotate.reattach": "重新挂上选中的文字",
+  "annotate.keyUnavailable": "这条回复无法计算指纹，批注暂不可用"
 };
 
 /** Full en dictionary (port of i18n.js DICTS.en) */
@@ -1258,7 +1267,16 @@ export const EN_DICT: Record<string, string> = {
   "app.versionInfo": "EMRG GUI v{ver} · Instance {id} · Model {model} · Evolved {n} times",
   "errorBoundary.title": "Renderer error",
   "errorBoundary.copy": "Copy error",
-  "errorBoundary.reload": "Reload"
+  "errorBoundary.reload": "Reload",
+  "annotate.open": "Annotate",
+  "annotate.title": "Annotations",
+  "annotate.hint": "Select text in the reply to annotate it",
+  "annotate.placeholder": "What this annotation says",
+  "annotate.delete": "Delete",
+  "annotate.send": "Send annotations",
+  "annotate.stale": "The original text changed",
+  "annotate.reattach": "Re-attach to the selection",
+  "annotate.keyUnavailable": "This reply cannot be keyed, so annotations are unavailable"
 };
 
 /** Merged dicts keyed by locale (mirrors vanilla DICTS shape) */
