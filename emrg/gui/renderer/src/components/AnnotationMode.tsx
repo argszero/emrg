@@ -327,11 +327,21 @@ export function AnnotationMode({ sid, root, messageKey, t, onSend, onClose }: An
 
   const doSend = (): void => {
     if (!root || sendable.length === 0) return;
+    const el = root;
+    // A stale anchor has no paragraph to quote any more, so the stored words travel instead —
+    // the reader then sees exactly what the annotation was attached to. A live one is resolved
+    // first, the way the paint pass resolves it: `start` is where the words were picked, and a
+    // reply that gained a block above them moves every offset after it, so quoting at that
+    // number names a different block than the one the words are in.
+    const paragraphOf = (a: Annotation): string => {
+      if (stale.includes(a.id)) return a.exact;
+      const range = relocate(el, a);
+      const offsets = range ? rangeToOffsets(el, range) : null;
+      return paragraphTextAt(el, offsets ? offsets.start : a.start) || a.exact;
+    };
     const composed = composeMessage(
       sendable.map((a) => ({
-        // A stale anchor has no paragraph to quote any more, so the stored words travel instead —
-        // the reader then sees exactly what the annotation was attached to.
-        paragraph: stale.includes(a.id) ? a.exact : paragraphTextAt(root, a.start) || a.exact,
+        paragraph: paragraphOf(a),
         // The words themselves, so the blockquote is not the only thing saying what was meant
         // (host 2026-12-03T22:08).
         exact: a.exact,

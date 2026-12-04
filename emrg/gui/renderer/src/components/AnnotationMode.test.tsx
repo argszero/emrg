@@ -140,6 +140,27 @@ describe("annotating a reply", () => {
     ]);
   });
 
+  it("quotes the paragraph the words moved to, not the one their offset used to name", async () => {
+    // An offset is where the words were, not where they are: a reply that gains a block above the
+    // selection moves every one of them, while the words and their neighbours stay put. The quote
+    // has to follow the words, or the opinion travels attached to a block nobody pointed at.
+    const sent: string[] = [];
+    const view = render(<Harness html={REPLY} onSend={(text) => sent.push(text)} />);
+
+    selectWord("弹窗", 2);
+    const body = await screen.findByTestId("anno-body");
+    fireEvent.change(body, { target: { value: "这个宽度不对" } });
+
+    view.rerender(
+      <Harness html={`<p>新增的一段说明</p>${REPLY}`} onSend={(text) => sent.push(text)} />,
+    );
+    fireEvent.click(screen.getByTestId("anno-send"));
+
+    expect(sent).toEqual([
+      "> 再回来处理那个弹窗的宽度，宽度不对会挡住校验\n\n选中：弹窗\n\n这个宽度不对",
+    ]);
+  });
+
   it("marks the occurrence that was selected, not the first repeat of the word", async () => {
     render(<Harness html={REPLY} onSend={() => {}} />);
     selectWord("弹窗", 2);
