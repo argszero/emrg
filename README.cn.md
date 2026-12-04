@@ -170,6 +170,30 @@ TUI 内：`Esc` 中断流式输出，`Ctrl+C` / `exit` 退出（配置与 GUI �
 
 ---
 
+## MCP 服务器
+
+把 EMRG 指向任意 [Model Context Protocol](https://modelcontextprotocol.io) 服务器，那个服务器发布的工具就加入 EMRG 自己的工具集。
+
+```toml
+# ~/.emrg/config.toml
+[[mcp.servers]]
+name = "desktop"                 # 这个名字成为它每个工具名里的命名空间
+command = "cua-driver"
+args = ["mcp"]
+
+[[mcp.servers]]
+name = "remote"
+transport = "http"
+url = "https://example.com/mcp"
+headers = { Authorization = "Bearer …" }
+```
+
+服务器发布的每个工具都以 `mcp__<server>__<tool>` 出现，参数表照搬服务器自己的定义，模型像调用其他工具一样调用它。另外四个工具用来描述这组工具：`list_mcp_servers` 报告配了哪些、连上了哪些，`list_mcp_resources` 与 `list_mcp_resource_templates` 列出服务器能读的东西，`read_mcp_resource` 按 URI 读其中一个。
+
+服务器在会话中途发布新工具，不用重启守护进程就能被接收。启动失败的服务器只记日志并跳过——坏掉一个服务器，代理还在。
+
+---
+
 ## 与竞品对比
 
 |  | Claude Code | Codex | DeepSeek Harness | **EMRG** | **Grok Bot** |

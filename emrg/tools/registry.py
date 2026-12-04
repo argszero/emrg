@@ -23,6 +23,17 @@ class ToolRegistry:
         name = executor.definition().name
         self._tools[name] = executor
 
+    def unregister(self, name: str) -> None:
+        """Remove a tool by name, if it is there.
+
+        The registry is read-only for the tools this build ships, but an MCP
+        server publishes a tool list that can change while the daemon runs, so a
+        name that no longer exists on the server has to leave the catalogue. An
+        absent name is not a fault: a teardown retires names it is not sure of,
+        and a refusal there would turn a double close into a crash.
+        """
+        self._tools.pop(name, None)
+
     def get(self, name: str) -> Optional[ToolExecutor]:
         """Look up a tool by name. Returns None if not found."""
         return self._tools.get(name)

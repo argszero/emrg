@@ -87,6 +87,7 @@ from emrg.sandbox.roots import (
     judge_root_removal,
     stored_grants,
 )
+from emrg.mcp import McpManager, McpConfig, load_mcp_config
 from emrg.server import content_risk_probe
 from emrg.server import remote_config as config_service
 from emrg.server.tool_types import ToolResult
@@ -262,7 +263,7 @@ def scheduled_task_tool_names(platform_name: str | None = None) -> list[str]:
 
 def effective_tool_names(
     registry: ToolRegistry, requested: list[str] | None,
-    platform_name: str | None = None,
+    platform_name: str | None = None, extra: list[str] | None = None,
 ) -> list[str]:
     """``(requested or the default set) ∩ registered``, in the caller's order.
 
@@ -276,11 +277,20 @@ def effective_tool_names(
     ``platform_name`` is the platform ``registry`` was built for; it reaches
     ``default_tool_names`` so that this intersection can be asked the question the
     Windows runner asks, on any host.
+
+    ``extra`` names tools discovered at runtime rather than shipped in the build —
+    an MCP server's tools, whose names no module can state in advance. They join
+    the **default** set only: a caller that named its own list is describing a
+    turn, and widening it with whatever a server happened to publish would make
+    that list mean less than it says. A name in ``extra`` that this run does not
+    hold is dropped by the same intersection as any other.
     """
     names = (
         default_tool_names(platform_name) if requested is None
         else list(requested)
     )
+    if requested is None and extra:
+        names = names + [name for name in extra if name not in names]
     seen: set[str] = set()
     out: list[str] = []
     for name in names:
@@ -1123,7 +1133,10 @@ def _queue_preview(prompt: str) -> str:
 class EmrgServer:
     """EMRG daemon — listens on Unix socket, processes tasks with tool calling."""
 
-    def __init__(self, llm_config: LlmConfig, runtime_dir: Path | None = None) -> None:
+    def __init__(
+        self, llm_config: LlmConfig, runtime_dir: Path | None = None,
+        mcp_config: McpConfig | None = None,
+    ) -> None:
         # ``runtime_dir`` is the caller's own data root, for a server that must not
         # touch the host's (a test's): the default is the one global root every other
         # path derives from, so a server built without an argument always owns the real
@@ -1311,6 +1324,14 @@ class EmrgServer:
         )
         logger.info("tools registered: %s", self.tools.names)
 
+        # MCP servers are configured rather than shipped, so the section is read
+        # here and the connections are opened in `serve()`: construction happens
+        # in dozens of tests that never serve, and a constructor that spawned a
+        # child process would make each of them start a server nobody asked for.
+        self.mcp = McpManager(
+            mcp_config if mcp_config is not None else load_mcp_config()
+        )
+
         # Skills are **not** held here. A snapshot taken at startup cannot see a skill
         # installed or edited later, and it was taken from the daemon's own working
         # directory rather than the session's — so `load_skills` runs live, with the
@@ -1472,6 +1493,18 @@ class EmrgServer:
         self._planted_fire_drill_task = asyncio.create_task(
             self._planted_fire_drill_loop())
 
+        # MCP servers, before the first turn is served: a server that fails to
+        # connect is logged and left out, unless its entry says the whole daemon
+        # depends on it — in which case this raises and the stop is recorded as a
+        # crash rather than as an agent with half its tools silently missing.
+        try:
+            registered = await self.mcp.start(self.tools)
+            if registered:
+                logger.info("mcp tools registered: %s", registered)
+        except Exception:
+            logger.error("mcp startup failed", exc_info=True)
+            raise
+
         await self._serve_until_stopped()
 
     async def _serve_until_stopped(self) -> None:
@@ -1571,13 +1604,22 @@ class EmrgServer:
         except Exception:
             logger.warning("scheduler stop failed", exc_info=True)
             steps.append(("stopped scheduler", False))
-        # 3. LLM client
+        # 3. MCP server connections — each one a spawned child (stdio) or an open
+        #    HTTP stream. A stop path that skipped them would leave the child
+        #    behind, holding whatever the server holds.
+        try:
+            await self.mcp.stop()
+            steps.append(("stopped mcp servers", True))
+        except Exception:
+            logger.warning("mcp stop failed", exc_info=True)
+            steps.append(("stopped mcp servers", False))
+        # 4. LLM client
         try:
             await self.llm.close()
             steps.append(("closed llm client", True))
         except Exception:
             steps.append(("closed llm client", False))
-        # 4. Port file
+        # 5. Port file
         try:
             cleanup_server()
             steps.append(("removed port file", True))
@@ -5327,7 +5369,9 @@ class EmrgServer:
         # the lookup that runs a named tool, and the memory-reflection loop —
         # because a filter at only one of them is a gate in name only.
         turn_tool_names = judge_tool_names(
-            effective_tool_names(self.tools, req.tools), session.cwd,
+            effective_tool_names(
+                self.tools, req.tools, extra=self.mcp.tool_names(),
+            ), session.cwd,
         )
         turn_tool_set = set(turn_tool_names)
         tools_base = (

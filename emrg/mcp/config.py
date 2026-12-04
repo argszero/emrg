@@ -1,0 +1,193 @@
+"""The ``[mcp]`` section: which MCP servers this instance connects to.
+
+One entry per server, in an array-of-tables so that a server's settings stay
+together in the file the host edits::
+
+    [mcp]
+    enabled = true
+
+    [[mcp.servers]]
+    name = "cua-driver"
+    command = "cua-driver"
+    args = ["mcp"]
+
+    [[mcp.servers]]
+    name = "remote"
+    transport = "http"
+    url = "https://example.com/mcp"
+
+An absent section means no servers, which is what every install that has never
+configured one gets — the feature is present and idle rather than absent.
+
+A server that fails to start does not fail the daemon unless it says so: a host
+whose MCP server is misconfigured should still have an agent, and the failure is
+visible in the log and in the tool catalogue rather than as a daemon that will
+not start. ``fail_on_startup_error`` is for the install whose whole point is the
+server.
+"""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, field
+from typing import Optional
+
+from emrg.config import _UNREADABLE_CONFIG, _read_config_text, config_path
+from emrg.mcp.naming import valid_server_name
+
+#: Default per-call ceiling. Long enough for a desktop action or a slow API,
+#: short enough that a wedged server does not hold a round open indefinitely.
+DEFAULT_CALL_TIMEOUT_MS = 60_000
+
+#: Default ceiling on the bytes of a server's own instructions carried into a
+#: prompt. A server that publishes a manual should not spend the turn's budget.
+DEFAULT_MAX_INSTRUCTION_BYTES = 32_768
+
+#: Reconnect defaults, matching the shape a client of this kind is usually given:
+#: start at half a second, double, cap at half a minute, and give up after ten
+#: consecutive failures so a permanently dead server stops costing attempts.
+DEFAULT_RECONNECT_INITIAL_MS = 500
+DEFAULT_RECONNECT_MAX_MS = 30_000
+DEFAULT_RECONNECT_MAX_ATTEMPTS = 10
+
+
+@dataclass
+class McpServerConfig:
+    """One MCP server: how to reach it and how patient to be with it."""
+
+    name: str = ""
+    #: ``stdio`` spawns ``command``; ``http`` opens a streamable-HTTP endpoint.
+    transport: str = "stdio"
+    command: str = ""
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    cwd: str = ""
+    url: str = ""
+    headers: dict[str, str] = field(default_factory=dict)
+    call_timeout_ms: int = DEFAULT_CALL_TIMEOUT_MS
+    fail_on_startup_error: bool = False
+    max_instruction_bytes: int = DEFAULT_MAX_INSTRUCTION_BYTES
+    reconnect_enabled: bool = True
+    reconnect_initial_ms: int = DEFAULT_RECONNECT_INITIAL_MS
+    reconnect_max_ms: int = DEFAULT_RECONNECT_MAX_MS
+    reconnect_max_attempts: int = DEFAULT_RECONNECT_MAX_ATTEMPTS
+
+    def problem(self) -> Optional[str]:
+        """Why this entry cannot be used, or ``None`` when it can.
+
+        A misconfigured entry is reported rather than raised: the daemon keeps
+        the other servers, and the host learns which entry is wrong and how.
+        """
+        if not valid_server_name(self.name):
+            return (
+                f"name {self.name!r} must match [A-Za-z0-9_-]{{1,32}} — it is "
+                f"interpolated into every tool name this server publishes"
+            )
+        if self.transport == "stdio":
+            if not self.command:
+                return "transport 'stdio' needs a command"
+        elif self.transport == "http":
+            if not self.url:
+                return "transport 'http' needs a url"
+        else:
+            return f"transport {self.transport!r} is not 'stdio' or 'http'"
+        return None
+
+
+@dataclass
+class McpConfig:
+    """The whole section: a flag and the server list."""
+
+    enabled: bool = True
+    servers: list[McpServerConfig] = field(default_factory=list)
+
+
+def _str_list(raw: object) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    return [str(item) for item in raw]
+
+
+def _str_map(raw: object) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): str(v) for k, v in raw.items()}
+
+
+def _int(raw: object, default: int, minimum: int = 0) -> int:
+    """A whole number at or above ``minimum``, or the default.
+
+    A config file is written by hand, so a string where a number belongs is a
+    real possibility; the section falls back rather than refusing the whole file.
+    """
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return default
+    return raw if raw >= minimum else default
+
+
+def _server_from(raw: dict) -> McpServerConfig:
+    name = raw.get("name", "")
+    transport = raw.get("transport", "stdio")
+    return McpServerConfig(
+        name=name if isinstance(name, str) else "",
+        transport=transport if isinstance(transport, str) else "stdio",
+        command=raw.get("command", "") if isinstance(raw.get("command", ""), str) else "",
+        args=_str_list(raw.get("args")),
+        env=_str_map(raw.get("env")),
+        cwd=raw.get("cwd", "") if isinstance(raw.get("cwd", ""), str) else "",
+        url=raw.get("url", "") if isinstance(raw.get("url", ""), str) else "",
+        headers=_str_map(raw.get("headers")),
+        call_timeout_ms=_int(raw.get("call_timeout_ms"), DEFAULT_CALL_TIMEOUT_MS, 1),
+        fail_on_startup_error=bool(raw.get("fail_on_startup_error", False)),
+        max_instruction_bytes=_int(
+            raw.get("max_instruction_bytes"), DEFAULT_MAX_INSTRUCTION_BYTES, 0,
+        ),
+        reconnect_enabled=bool(raw.get("reconnect_enabled", True)),
+        reconnect_initial_ms=_int(
+            raw.get("reconnect_initial_ms"), DEFAULT_RECONNECT_INITIAL_MS, 1,
+        ),
+        reconnect_max_ms=_int(
+            raw.get("reconnect_max_ms"), DEFAULT_RECONNECT_MAX_MS, 1,
+        ),
+        reconnect_max_attempts=_int(
+            raw.get("reconnect_max_attempts"), DEFAULT_RECONNECT_MAX_ATTEMPTS, 1,
+        ),
+    )
+
+
+def _mcp_from(data: dict) -> McpConfig:
+    """Read the ``[mcp]`` section out of a parsed TOML document.
+
+    :param data: the parsed document.
+    :returns: the section's value, or the idle default when it is absent.
+    """
+    section = data.get("mcp", {})
+    if not isinstance(section, dict):
+        return McpConfig()
+    raw_servers = section.get("servers", [])
+    servers: list[McpServerConfig] = []
+    if isinstance(raw_servers, list):
+        for entry in raw_servers:
+            if isinstance(entry, dict):
+                servers.append(_server_from(entry))
+    return McpConfig(
+        enabled=bool(section.get("enabled", True)),
+        servers=servers,
+    )
+
+
+def load_mcp_config() -> McpConfig:
+    """Load only the ``[mcp]`` section.
+
+    A missing file, a missing section and an unreadable file all answer the
+    idle default, for the reason the sibling loaders share: a config problem
+    costs the feature, never the daemon.
+    """
+    cfg_path = config_path()
+    if not cfg_path.exists():
+        return McpConfig()
+    try:
+        data = tomllib.loads(_read_config_text(cfg_path))
+    except _UNREADABLE_CONFIG:
+        return McpConfig()
+    return _mcp_from(data)
