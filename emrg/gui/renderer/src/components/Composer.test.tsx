@@ -5,6 +5,7 @@ import {
   Composer,
   type ComposerProps,
   type SaveFilePayload,
+  type SaveFilePathPayload,
   type SaveImagePayload,
   type SendOptions,
 } from "./Composer";
@@ -1157,6 +1158,62 @@ describe("Composer — 任意文件附件（issue #2920 要求 4）", () => {
     expect(saveFile.mock.calls[0][0]).toMatchObject({ name: "picked.csv", mime: "text/csv" });
     await waitFor(() => expect(s.value()).toBe("[📄 picked.csv]"));
     expect(saveImage).not.toHaveBeenCalled();
+  });
+
+  it("带真实路径的文件不走 base64：收到的是路径，不是字节", async () => {
+    const store = createTranscriptStore();
+    const saveFile = vi.fn();
+    const saveFilePath = vi.fn(async (_p: SaveFilePathPayload) => ({ path: "/sess/files/report_ab12cd34.pdf" }));
+    const filePath = vi.fn(() => "/Users/me/Desktop/report.pdf");
+    const logLine = vi.fn();
+    const s = setup(store, { saveFile, saveFilePath, filePath, logLine });
+
+    const pdf = new File([new Uint8Array([1, 2, 3])], "report.pdf", { type: "application/pdf" });
+    s.drop(makeCarrier({ files: [pdf], types: ["Files"] }));
+
+    await waitFor(() => expect(saveFilePath).toHaveBeenCalledTimes(1));
+    expect(saveFilePath.mock.calls[0][0]).toMatchObject({
+      sessionId: "s1",
+      path: "/Users/me/Desktop/report.pdf",
+      name: "report.pdf",
+      mime: "application/pdf",
+    });
+    // base64 那条路一次都不该被走到：字节不进 renderer 内存，也就没有大小上限可言。
+    expect(saveFile).not.toHaveBeenCalled();
+    expect(filePath).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(s.value()).toBe("[📄 report.pdf]"));
+    expect(logLine).toHaveBeenCalledWith("info", expect.stringContaining("[composer:attach] file /sess/files/"));
+  });
+
+  it("拿不到真实路径（renderer 自己合成的 File）才退回 base64", async () => {
+    const store = createTranscriptStore();
+    const saveFilePath = vi.fn();
+    const saveFile = vi.fn(async (_p: SaveFilePayload) => ({ path: "/tmp/made-up.txt" }));
+    const s = setup(store, { saveFile, saveFilePath, filePath: () => "" });
+
+    s.paste(makeCarrier({ files: [textFile()], types: ["Files"] }));
+
+    await waitFor(() => expect(saveFile).toHaveBeenCalledTimes(1));
+    expect(saveFile.mock.calls[0][0]).toMatchObject({ sessionId: "s1", name: "notes.txt", mime: "text/plain" });
+    expect(saveFilePath).not.toHaveBeenCalled();
+    await waitFor(() => expect(s.value()).toBe("[📄 notes.txt]"));
+  });
+
+  it("按路径落盘被拒也出声，且不偷偷退回 base64", async () => {
+    const store = createTranscriptStore();
+    const saveFile = vi.fn();
+    const saveFilePath = vi.fn(async () => {
+      throw new Error("the file is gone from disk: notes.txt");
+    });
+    const s = setup(store, { saveFile, saveFilePath, filePath: () => "/tmp/notes.txt" });
+
+    s.paste(makeCarrier({ files: [textFile()], types: ["Files"] }));
+
+    const notice = await screen.findByTestId("composer-notice");
+    expect(notice.textContent).toContain("the file is gone from disk");
+    // 拒绝就是拒绝：悄悄改走 base64 会把一次失败变成一次几十分钟的内存搬运，宿主还是不知道。
+    expect(saveFile).not.toHaveBeenCalled();
+    expect(s.value()).toBe("");
   });
 
   it("选完复位 input.value：同一个文件连选两次都触发 change（第二次不再静默）", async () => {

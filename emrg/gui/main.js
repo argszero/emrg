@@ -14,6 +14,9 @@ const { spawn } = require("child_process");
 const crypto = require("crypto");
 const { parse: parseToml } = require("smol-toml");
 const { generateSessionId, isSessionId, pickSessionCwd, installedPython, installedPythonPath } = require("./daemon_client");
+// 附件落盘的名字与写盘（宿主 2026-12-04T10:05:35）：这个文件不被单测执行，所以判断住在
+// 那个纯模块里，这里只接 IPC。
+const { saveFromPath: saveAttachmentFromPath, saveFromBase64: saveAttachment } = require("./attachment-save");
 const settingsStore = require("./settings_store.js");
 const { ConnManager } = require("./conn-manager");
 const {
@@ -557,7 +560,9 @@ vision = false
         throw new Error(why);
       };
       if (!validateSessionId(sessionId)) refuse("invalid session_id");
-      if (typeof data !== "string" || !data || data.length > 28_000_000) refuse("invalid image data"); // ~21MB base64
+      // 没有大小上限（宿主 2026-12-04T10:05:35「也不要有上限」）：这条路只在拿不到真实路径时
+      // 才走（剪贴板里的图），拒绝一个宿主真想贴的图没有意义。
+      if (typeof data !== "string" || !data) refuse("invalid image data");
       if (typeof label !== "string" || !label || label.length > 200) refuse("invalid label");
       const mm = /^image\/([\w.+-]+)$/.exec(mime || "image/png");
       if (!mm) refuse("invalid mime");
@@ -586,34 +591,55 @@ vision = false
     // 内容随消息发给模型（`images[]`），其它文件只是一段路径文字，模型自己用 read 工具去读。
     // 一个 handler 既返回 mime 又返回路径、由调用方猜哪一半有用，是把两种语义压进一个字段。
     //
-    // 大小上限与图片同档（~21MB base64）：这里不是安全边界，是「不要因为一次误拖一个
-    // 几个 G 的镜像把 renderer 和 IPC 一起卡住」的护栏。
+    // 这里留下的是拿不到真实路径时的兜底，并且**没有大小上限**：上限曾按 base64 字符数
+    // 写死 28,000,000（≈21MB 原文件），于是 21MB 以上的附件每次都只收到一句
+    // `invalid file data`——宿主一个 11.5MB 的 .mov 能落盘，稍大一点的就永远不行，界面
+    // 上一句人话都没有（宿主 2026-12-04 连试 5 次）。上限不是安全边界：真正该做的是
+    // 让文件走下面那条按路径复制的路，而不是替宿主决定他的文件太大。
     ipcMain.handle("emrg:saveFile", async (_e, { sessionId, data, name, mime } = {}) => {
       const refuse = (why) => {
         logger.warn(`[gui:saveFile] refused: ${why}`);
         throw new Error(why);
       };
       if (!validateSessionId(sessionId)) refuse("invalid session_id");
-      if (typeof data !== "string" || !data || data.length > 28_000_000) refuse("invalid file data");
+      if (typeof data !== "string" || !data) refuse("no file data reached the main process");
       if (typeof name !== "string" || !name || name.length > 200) refuse("invalid file name");
       if (mime !== undefined && (typeof mime !== "string" || mime.length > 200)) refuse("invalid mime");
-      const buf = Buffer.from(data, "base64");
-      if (buf.length === 0) refuse("invalid file data");
-      const filesDir = sessionSubdir(sessionId, "files");
-      fs.mkdirSync(filesDir, { recursive: true });
-      // 原文件名尽量保住（模型与宿主都靠它认文件），字符集与图片同名清洗，长度放宽到 80
-      const safeName =
-        name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80).replace(/[._]+$/, "") || "file";
-      const dot = safeName.lastIndexOf(".");
-      const stem = dot > 0 ? safeName.slice(0, dot) : safeName;
-      const ext = dot > 0 ? safeName.slice(dot + 1) : "";
-      // 同字节 → 同文件名（与图片同一条去重性质），hash 只能取打包运行时支持的摘要（#2363）
-      const h = crypto.createHash("sha256").update(buf).digest("hex").slice(0, 8);
-      const filename = ext ? `${stem}_${h}.${ext}` : `${stem}_${h}`;
-      const finalPath = path.join(filesDir, filename);
-      if (!fs.existsSync(finalPath)) fs.writeFileSync(finalPath, buf);
-      logger.info(`[gui:saveFile] sid=${sessionId} ${filename} (${buf.length} bytes)`);
-      return { path: finalPath };
+      let saved;
+      try {
+        saved = saveAttachment({ data, dir: sessionSubdir(sessionId, "files"), name });
+      } catch (e) {
+        refuse(e && e.message ? e.message : String(e));
+      }
+      logger.info(`[gui:saveFile] sid=${sessionId} ${path.basename(saved.path)} (${saved.bytes} bytes)`);
+      return { path: saved.path };
+    });
+
+    // 附件落盘的主线（宿主 2026-12-04T10:05:35「不走base64, 也不要有上限」）：渲染层
+    // 交上来的是磁盘上的**真实路径**（preload 的 `filePath` → Electron 的
+    // `webUtils.getPathForFile`），主进程按路径复制进会话目录。于是 11.5MB 的 .mov 与
+    // 3KB 的 txt 走同一条路，renderer 里既不出现 base64 也不出现整份文件——没有上限可言。
+    ipcMain.handle("emrg:saveFilePath", async (_e, { sessionId, path: src, name, mime } = {}) => {
+      const refuse = (why) => {
+        logger.warn(`[gui:saveFilePath] refused: ${why}`);
+        throw new Error(why);
+      };
+      if (!validateSessionId(sessionId)) refuse("invalid session_id");
+      if (typeof src !== "string" || !src || !path.isAbsolute(src)) refuse("no file path for this attachment");
+      if (name !== undefined && (typeof name !== "string" || name.length > 200)) refuse("invalid file name");
+      if (mime !== undefined && (typeof mime !== "string" || mime.length > 200)) refuse("invalid mime");
+      let saved;
+      try {
+        saved = saveAttachmentFromPath({ src, dir: sessionSubdir(sessionId, "files"), name });
+      } catch (e) {
+        const why = e && e.message ? e.message : String(e);
+        refuse(e && e.code === "ENOENT" ? `the file is gone from disk: ${path.basename(src)}` : why);
+      }
+      logger.info(
+        `[gui:saveFilePath] sid=${sessionId} ${path.basename(saved.path)} (${saved.bytes} bytes) from ${src}` +
+          (saved.deduped ? " [deduped]" : ""),
+      );
+      return { path: saved.path };
     });
 
     // 宿主 2026-11-25T18:17:18：聊天区里的图能点开之后，「另存一份」与「在文件夹中显示」
