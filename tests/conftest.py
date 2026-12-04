@@ -148,6 +148,27 @@ def _guard_real_config_files(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_mcp_servers_unless_a_test_asks(monkeypatch):
+    """No test connects to an MCP server this host happens to have configured.
+
+    The daemon reads ``[mcp]`` from ``~/.emrg/config.toml`` and connects every
+    server it finds when it serves. This host carries no such section today, so
+    nothing would redden here — and that is exactly the reading worth
+    distrusting: a green suite would then be a statement about this machine's
+    config file rather than about the code, and the first host that configures a
+    server would see a suite that spawns it.
+
+    A test that wants a server passes ``mcp_config=`` to ``EmrgServer`` or builds
+    an ``McpManager`` of its own, which is the same seam the other sections use.
+    """
+    import emrg.mcp.config as mcp_config_mod
+    import emrg.server.daemon as daemon_mod
+
+    monkeypatch.setattr(mcp_config_mod, "load_mcp_config", lambda: mcp_config_mod.McpConfig())
+    monkeypatch.setattr(daemon_mod, "load_mcp_config", lambda: mcp_config_mod.McpConfig())
+
+
+@pytest.fixture(autouse=True)
 def _redirect_the_usage_ledger(monkeypatch, tmp_path):
     """Every test's 24-hour token ledger is its own file.
 
