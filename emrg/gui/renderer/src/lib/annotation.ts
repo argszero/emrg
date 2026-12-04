@@ -298,9 +298,7 @@ function selectedLineOf(item: { paragraph: string; exact?: string }): string | n
  * structure intact on the way out. Nothing here invents a delimiter or a position: the blockquote
  * is the anchor, and its own words are the address.
  */
-export function composeMessage(
-  items: readonly { paragraph: string; body: string; exact?: string; source?: string }[],
-): string {
+export function composeMessage(items: readonly ComposeItem[]): string {
   const usable = items.filter((i) => i.body.trim().length > 0);
   if (usable.length === 0) return "";
   const quoteOf = (paragraph: string): string[] => {
@@ -308,8 +306,38 @@ export function composeMessage(
     const source = lines.length ? lines : [""];
     return source.map((l) => (l.length ? `> ${l}` : ">"));
   };
+  /**
+   * What a box leads with, and why it leads.
+   *
+   * A selection's heading is its paragraph — the quoted words are the identity, the file address a
+   * supplement, which is why that address still trails the opinion below where it has always been.
+   * A box has no words to identify it: `xywh` names a rectangle, and a rectangle with no address is
+   * a shape with no place. So the box leads with its address, then the text the box held as a
+   * blockquote, then the objects the page named inside it. "Where first, then what you wrote" holds
+   * for both, and only the heading differs.
+   */
+  const headingOf = (item: ComposeItem): string[] => {
+    if (item.kind !== "region") return quoteOf(item.paragraph);
+    const out: string[] = [];
+    if (item.source) out.push(item.source);
+    if (item.boxed && item.boxed.trim().length > 0) out.push(...quoteOf(item.boxed));
+    const inside = insideLine(item.inside ?? []);
+    if (inside.length > 0) out.push(inside);
+    return out;
+  };
+  const bodyOf = (item: ComposeItem, indent: string): string[] =>
+    item.body
+      .trim()
+      .split("\n")
+      .map((l) => `${indent}${l}`.trimEnd());
   if (usable.length === 1) {
     const [only] = usable;
+    if (only.kind === "region") {
+      const heading = headingOf(only);
+      return heading.length > 0
+        ? `${heading.join("\n")}\n\n${only.body.trim()}`
+        : only.body.trim();
+    }
     const selected = selectedLineOf(only);
     const origin = only.source ? `\n\n${only.source}` : "";
     const marked = selected ? `\n\n${selected}` : "";
@@ -317,15 +345,23 @@ export function composeMessage(
   }
   return usable
     .map((item, i) => {
+      if (item.kind === "region") {
+        const heading = headingOf(item);
+        const body = bodyOf(item, "   ");
+        if (heading.length === 0) return body.join("\n").trim();
+        return [
+          `${i + 1}. ${heading[0]}`,
+          ...heading.slice(1).map((l) => `   ${l}`),
+          "",
+          ...body,
+        ].join("\n");
+      }
       const quote = quoteOf(item.paragraph);
       const head = `${i + 1}. ${quote[0]}`;
       const rest = quote.slice(1).map((l) => `   ${l}`);
       const selected = selectedLineOf(item);
       const marks = selected ? ["", `   ${selected}`] : [];
-      const body = item.body
-        .trim()
-        .split("\n")
-        .map((l) => `   ${l}`.trimEnd());
+      const body = bodyOf(item, "   ");
       // The origin line stays inside the item it belongs to: an annotation on a rendered page is
       // useless to the reader without the file it came from, and leaving it out of the list item
       // would put the address of the second page under the first one's opinion.
@@ -345,6 +381,105 @@ export function composeMessage(
  */
 export function sourceLine(file: string, selector: string): string {
   return `\`${file}\` · \`${selector}\``;
+}
+
+/* ── A box drawn on a page (host 2026-12-04T12:03) ───────────────────────
+ *
+ * Browser mode's second gesture. A selection says *which words*; a box says *which area*, and on a
+ * rendered page an area is often all there is to point at — a chart, a table, a margin that is
+ * wrong. The record is the W3C Web Annotation rectangle, `xywh=percent:l,t,w,h`: percentages
+ * rather than pixels, so the box still means the same thing at another window size and after the
+ * page reflows, and a spelling other tools already read rather than one invented here.
+ *
+ * The percentages are taken against the **document**, not the viewport. A box low on a scrolled
+ * page, recorded against the viewport, would move to the top of the page when it is read from its
+ * start — silently, which is the one failure an anchor must not have.
+ */
+
+/** A box on a page, as percentages of the page's own width and height. */
+export interface RegionRect {
+  l: number;
+  t: number;
+  w: number;
+  h: number;
+}
+
+/** Pixels as the page measured them: the box, and the size of the page it was drawn on. */
+export interface RegionPx {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Four finite numbers, or `null`. A payload from a page is a claim, so each field is checked. */
+export function regionPxOf(raw: unknown): RegionPx | null {
+  if (!raw || typeof raw !== "object") return null;
+  const { x, y, w, h } = raw as Partial<RegionPx>;
+  if (![x, y, w, h].every((n) => typeof n === "number" && Number.isFinite(n))) return null;
+  return { x: x as number, y: y as number, w: w as number, h: h as number };
+}
+
+/** The page's own size, or `null` — the denominator, so it has to be real and positive. */
+export function pageSizeOf(raw: unknown): { w: number; h: number } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const { w, h } = raw as Partial<{ w: number; h: number }>;
+  if (![w, h].every((n) => typeof n === "number" && Number.isFinite(n))) return null;
+  if ((w as number) <= 0 || (h as number) <= 0) return null;
+  return { w: w as number, h: h as number };
+}
+
+/**
+ * The box as percentages of the page, clamped to it, or `null` when it cannot be one.
+ *
+ * A drag can end past the page's edge (a document shorter than the window, a page that grew under
+ * the pointer), and a percentage outside 0–100 points nowhere. Clamping keeps the part that exists
+ * instead of refusing the annotation the person just drew.
+ */
+export function normalizeRegion(px: RegionPx, page: { w: number; h: number }): RegionRect | null {
+  if (!(px.w > 0) || !(px.h > 0)) return null;
+  if (!(page.w > 0) || !(page.h > 0)) return null;
+  const left = Math.min(Math.max(px.x, 0), page.w);
+  const top = Math.min(Math.max(px.y, 0), page.h);
+  const right = Math.min(Math.max(px.x + px.w, left), page.w);
+  const bottom = Math.min(Math.max(px.y + px.h, top), page.h);
+  if (!(right > left) || !(bottom > top)) return null;
+  const pct = (part: number, whole: number): number => Math.round((part / whole) * 10000) / 100;
+  return {
+    l: pct(left, page.w),
+    t: pct(top, page.h),
+    w: pct(right - left, page.w),
+    h: pct(bottom - top, page.h),
+  };
+}
+
+/** The box in the standard's own spelling: `xywh=percent:12.5,30,20,8`. */
+export function regionSelector(rect: RegionRect): string {
+  return `xywh=percent:${rect.l},${rect.t},${rect.w},${rect.h}`;
+}
+
+/** The names of the objects inside the box, as one line — or `""` when the page named none. */
+export function insideLine(names: readonly string[]): string {
+  const clean = names.map((n) => n.trim()).filter((n) => n.length > 0).slice(0, 8);
+  if (clean.length === 0) return "";
+  return `框内：${clean.map((n) => `\`${n}\``).join("、")}`;
+}
+
+/** One annotation on its way out: a selection in a reply or a page, or a box on a page. */
+export interface ComposeItem {
+  /** The block the selection sat in. Empty for a box, which quotes nothing. */
+  paragraph: string;
+  body: string;
+  /** The words that were selected. */
+  exact?: string;
+  /** Where it points: `sourceLine(...)` for both kinds. */
+  source?: string;
+  /** `"region"` for a box; absent means a text selection. */
+  kind?: "text" | "region";
+  /** The text the box held, quoted the way a selection's paragraph is. */
+  boxed?: string;
+  /** The names of the objects inside the box, in the page's own terms. */
+  inside?: readonly string[];
 }
 
 /** First 12 hex characters of the SHA-256 of a reply's plain text — the message's key. */

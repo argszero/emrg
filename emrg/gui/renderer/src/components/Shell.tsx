@@ -35,7 +35,15 @@ import {
   storedColumnWidth,
   type SidebarViewId,
 } from "../lib/cockpit";
-import { composeMessage, sourceLine } from "../lib/annotation";
+import {
+  composeMessage,
+  normalizeRegion,
+  pageSizeOf,
+  regionPxOf,
+  regionSelector,
+  sourceLine,
+  type ComposeItem,
+} from "../lib/annotation";
 import { EditorPanel, type EditorPanelHandle } from "./EditorPanel";
 import { LeftTrees } from "./LeftTrees";
 import { WorkspaceView, type WorkspaceViewId } from "./WorkspaceView";
@@ -280,20 +288,48 @@ export function Shell() {
     return emrg.onPageAnnotation((raw) => {
       const data = raw as { file?: unknown; items?: unknown } | null;
       const file = typeof data?.file === "string" ? data.file : "";
-      const rows: { paragraph: string; body: string; exact?: string; source?: string }[] = [];
+      const rows: ComposeItem[] = [];
       for (const entry of Array.isArray(data?.items) ? data.items : []) {
         const item = entry as {
+          kind?: unknown;
           paragraph?: unknown;
           body?: unknown;
           selector?: unknown;
           exact?: unknown;
+          inside?: unknown;
+          box?: unknown;
+          page?: unknown;
         };
-        const paragraph = typeof item.paragraph === "string" ? item.paragraph : "";
         const body = typeof item.body === "string" ? item.body : "";
-        const selector = typeof item.selector === "string" ? item.selector : "";
         // The words the person picked, which the blockquote alone cannot say (host 2026-12-03T22:08).
         const exact = typeof item.exact === "string" ? item.exact : "";
-        if (!paragraph || !body.trim()) continue;
+        if (!body.trim()) continue;
+        // A box drawn on the page (host 2026-12-04T12:03). The page reports pixels and its own
+        // size; the rectangle the message carries is `xywh=percent:…`, computed here from those two
+        // numbers — so the arithmetic is a tested function and not a claim a page makes about
+        // itself. A box that cannot be one (no size, a page with no extent) is dropped rather than
+        // sent as a rectangle pointing nowhere.
+        if (item.kind === "region") {
+          const px = regionPxOf(item.box);
+          const size = pageSizeOf(item.page);
+          const rect = px && size ? normalizeRegion(px, size) : null;
+          if (!rect) continue;
+          const inside = Array.isArray(item.inside)
+            ? item.inside.filter((n): n is string => typeof n === "string")
+            : [];
+          rows.push({
+            kind: "region",
+            paragraph: "",
+            body,
+            boxed: exact,
+            inside,
+            source: file ? sourceLine(file, regionSelector(rect)) : undefined,
+          });
+          continue;
+        }
+        const paragraph = typeof item.paragraph === "string" ? item.paragraph : "";
+        const selector = typeof item.selector === "string" ? item.selector : "";
+        if (!paragraph) continue;
         rows.push({
           exact,
           paragraph,

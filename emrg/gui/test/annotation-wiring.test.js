@@ -116,6 +116,61 @@ test("the app subscribes once and the batch leaves through the composer", () => 
   assert.match(SHELL, /setComposerSend\(/);
 });
 
+test("a box is the second gesture, and it is the one that owns the drag", () => {
+  // 宿主 2026-12-04T12:03：页面上一块图、一张表、一处错的留白，选字指不清，只有框住才指得清。
+  const code = codeOnly(PAGE_PRELOAD);
+  // 两种手势并排，一次只开一种——它们是同一次拖拽，不能同时听着。
+  assert.match(code, /textMode\.textContent = "选字"/);
+  assert.match(code, /regionMode\.textContent = "画框"/);
+  assert.match(code, /setMode\("text"\)/, "打开页面时是选字");
+  assert.match(code, /aria-pressed/, "当前是哪种手势要看得出");
+  // 画框靠一层接管拖拽的覆盖层，而且只在画框模式里出现：常驻的话页面上的链接一个都点不动。
+  assert.match(code, /overlay\.addEventListener\("mousedown"/);
+  assert.match(code, /overlay\.addEventListener\("mouseup"/);
+  assert.match(code, /overlay\.style\.display = next === "region"/);
+  // 选字那条路在画框模式里必须停下：同一段拖拽只能是一种手势。
+  assert.match(code, /if \(mode !== "text"\) return;/);
+});
+
+test("a box travels as a box: the numbers the page measured, and what it covered", () => {
+  const code = codeOnly(PAGE_PRELOAD);
+  // 页面只报它量到的四个数加页面尺寸；百分比在渲染层算，那里有测试钉着。
+  const submitAt = code.indexOf("const submit = ()");
+  assert.ok(submitAt >= 0, "找不到 submit");
+  const submit = code.slice(submitAt, submitAt + 1600);
+  assert.match(submit, /kind: "region"/);
+  assert.match(submit, /box: i\.box/);
+  assert.match(submit, /page: i\.page/);
+  assert.match(submit, /inside: i\.inside/);
+  // 框里的东西两层：一块区域里的文字，和页面自己给出的对象名。
+  assert.match(code, /const textInBox = \(vp\) =>/);
+  assert.match(code, /const insideOfBox = \(vp\) =>/);
+  assert.match(code, /elementsFromPoint/);
+  // 一个点不是框。
+  assert.match(code, /BOX_MIN_SIDE/);
+  // 框留在页面上的位置按文档坐标画，滚动时跟着页面走，而不是跟着窗口。
+  assert.match(code, /window\.scrollX/);
+});
+
+test("the panel says what a box holds, and deleting it takes the box off the page", () => {
+  const code = codeOnly(PAGE_PRELOAD);
+  assert.match(code, /框内：\$\{item\.inside\.join/);
+  assert.match(code, /const dropPaint = \(item\) =>/);
+  // 删一条批注要把它的框一起摘掉，否则页面上留着一个解释不了自己的方框。
+  const delAt = code.indexOf('del.addEventListener("click"');
+  assert.ok(delAt >= 0, "找不到删除按钮");
+  assert.match(code.slice(delAt, delAt + 200), /dropPaint\(item\)/);
+});
+
+test("the renderer turns the page's pixels into the standard rectangle", () => {
+  // `xywh=percent:…` 是 W3C Web Annotation 已有的写法，不是这里自造的。
+  assert.match(SHELL, /normalizeRegion\(px, size\)/);
+  assert.match(SHELL, /regionSelector\(rect\)/);
+  assert.match(SHELL, /sourceLine\(file, regionSelector\(rect\)\)/);
+  // 算不出矩形的框不发：一个指向不存在的矩形，比没有这条批注更糟。
+  assert.match(SHELL, /if \(!rect\) continue;/);
+});
+
 test("the preview panel nobody could open is gone", () => {
   // 宿主 2026-12-03：那个面板没有任何入口——没有按钮、没有菜单、没有快捷键能打开它，批注被
   // 装在一个打不开的视图里。删掉之后，这些通道不该以任何形式留在代码里。

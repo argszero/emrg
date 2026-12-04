@@ -11,8 +11,13 @@ import {
   clampBox,
   composeMessage,
   defaultPanelBox,
+  insideLine,
   loadAnnotations,
   messageFingerprint,
+  normalizeRegion,
+  pageSizeOf,
+  regionPxOf,
+  regionSelector,
   PANEL_MIN_H,
   PANEL_MIN_W,
   PANEL_STORAGE_KEY,
@@ -390,5 +395,118 @@ describe("an annotation on a previewed page carries its address", () => {
     expect(composeMessage([{ paragraph: "第一段", body: "先改这里" }])).toBe(
       "> 第一段\n\n先改这里",
     );
+  });
+});
+
+describe("a box drawn on a page (host 2026-12-04T12:03)", () => {
+  it("turns the pixels a page reported into percentages of the page", () => {
+    expect(normalizeRegion({ x: 100, y: 200, w: 200, h: 100 }, { w: 1000, h: 1000 })).toEqual({
+      l: 10,
+      t: 20,
+      w: 20,
+      h: 10,
+    });
+    // 两位小数够用：百分比说的是位置，不是像素。
+    expect(normalizeRegion({ x: 1, y: 1, w: 1, h: 1 }, { w: 300, h: 300 })).toEqual({
+      l: 0.33,
+      t: 0.33,
+      w: 0.33,
+      h: 0.33,
+    });
+  });
+
+  it("clamps a drag that ended past the page instead of refusing it", () => {
+    // 页面比窗口短，或者指针拖出了页面：留下的那部分仍然指得着，这条批注才有用。
+    expect(normalizeRegion({ x: 900, y: 900, w: 400, h: 400 }, { w: 1000, h: 1000 })).toEqual({
+      l: 90,
+      t: 90,
+      w: 10,
+      h: 10,
+    });
+  });
+
+  it("refuses a box that cannot be one, and a page that claims nonsense", () => {
+    expect(normalizeRegion({ x: 0, y: 0, w: 0, h: 10 }, { w: 100, h: 100 })).toBeNull();
+    expect(normalizeRegion({ x: 0, y: 0, w: 10, h: 10 }, { w: 0, h: 100 })).toBeNull();
+    expect(normalizeRegion({ x: 120, y: 0, w: 10, h: 10 }, { w: 100, h: 100 })).toBeNull();
+    // 页面报上来的东西是一句声称，不是一个数字。
+    expect(regionPxOf({ x: 1, y: 2, w: 3 })).toBeNull();
+    expect(regionPxOf({ x: "1", y: 2, w: 3, h: 4 })).toBeNull();
+    expect(regionPxOf(null)).toBeNull();
+    expect(pageSizeOf({ w: 0, h: 10 })).toBeNull();
+    expect(pageSizeOf({ w: 100 })).toBeNull();
+    expect(pageSizeOf(null)).toBeNull();
+  });
+
+  it("writes the rectangle in the standard's own spelling", () => {
+    expect(regionSelector({ l: 12.5, t: 30, w: 20, h: 8 })).toBe("xywh=percent:12.5,30,20,8");
+  });
+
+  it("names what the box covered, and says nothing when the page named nothing", () => {
+    expect(insideLine(["h2#title", "p:nth-of-type(2)"])).toBe(
+      "框内：`h2#title`、`p:nth-of-type(2)`",
+    );
+    expect(insideLine([])).toBe("");
+    expect(insideLine(["  ", ""])).toBe("");
+  });
+
+  it("leads with the address, because a rectangle with no place points nowhere", () => {
+    expect(
+      composeMessage([
+        {
+          kind: "region",
+          paragraph: "",
+          body: "这块留白太多了",
+          source: sourceLine("/a/b.html", "xywh=percent:10,20,20,10"),
+          boxed: "季度复盘",
+          inside: ["h2#title"],
+        },
+      ]),
+    ).toBe("`/a/b.html` · `xywh=percent:10,20,20,10`\n> 季度复盘\n框内：`h2#title`\n\n这块留白太多了");
+  });
+
+  it("puts a box beside a selection in one ordered list", () => {
+    expect(
+      composeMessage([
+        { paragraph: "弹窗出现了两次", body: "为什么" },
+        {
+          kind: "region",
+          paragraph: "",
+          body: "这里的间距不对",
+          source: sourceLine("/a/b.html", "xywh=percent:50,10,20,20"),
+          inside: ["div#chart"],
+        },
+      ]),
+    ).toBe(
+      "1. > 弹窗出现了两次\n\n   为什么\n\n" +
+        "2. `/a/b.html` · `xywh=percent:50,10,20,20`\n   框内：`div#chart`\n\n   这里的间距不对",
+    );
+  });
+
+  it("sends a box with only its address when the page could name nothing inside it", () => {
+    // 一张图、一块画布：框里没有字也没有对象名，地址仍然把这块指得清。
+    expect(
+      composeMessage([
+        {
+          kind: "region",
+          paragraph: "",
+          body: "这张图旧了",
+          source: "`/a/b.png` · `xywh=percent:0,0,100,100`",
+        },
+      ]),
+    ).toBe("`/a/b.png` · `xywh=percent:0,0,100,100`\n\n这张图旧了");
+  });
+
+  it("omits a box whose annotation is still empty", () => {
+    expect(
+      composeMessage([
+        {
+          kind: "region",
+          paragraph: "",
+          body: "   ",
+          source: "`/a/b.html` · `xywh=percent:1,1,1,1`",
+        },
+      ]),
+    ).toBe("");
   });
 });
