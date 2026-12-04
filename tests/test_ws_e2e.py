@@ -2191,10 +2191,18 @@ class TestWSQueueInjection:
                 cwd = Path(tmp)
                 server, _, cleanup = await _boot_server(cwd)
                 try:
+                    # A's turn stays mid-stream until `hold` is set: the clear below produces
+                    # `queued_cancelled` only while the queue still holds B's message
+                    # (daemon.py:4148 — a turn that ended first pops that queue at
+                    # daemon.py:4910 and sends `queued_requeue` instead). A one-second sleep
+                    # here made the premise a race the test's own setup could outrun, which is
+                    # how it reddened the Windows leg of run 47123824979.
+                    hold = asyncio.Event()
+
                     async def long_stream(messages, tools=None, exchange=None):
                         yield {"content": "工作中", "tool_calls": None,
                                "finish_reason": None, "usage": None}
-                        await asyncio.sleep(1.0)
+                        await hold.wait()
                         yield {"content": "完成", "tool_calls": None,
                                "finish_reason": "stop", "usage": None}
                     server.llm.chat_stream = long_stream
@@ -2222,6 +2230,8 @@ class TestWSQueueInjection:
                                 got_qc = True
                         assert got_clear and got_qc
                         assert server._session_pending.get("s_drop") in (None, [])
+                        # The clear has already taken the queue, so A's turn may end now.
+                        hold.set()
                         # A's turn ends normally → no requeue (queue was dropped)
                         got_done = False
                         while not got_done:
@@ -2230,6 +2240,8 @@ class TestWSQueueInjection:
                                 got_done = True
                         assert server._session_pending.get("s_drop") in (None, [])
                     finally:
+                        # A failed assertion above must not leave the fake stream waiting.
+                        hold.set()
                         await ws_a.close()
                         await ws_b.close()
                 finally:
