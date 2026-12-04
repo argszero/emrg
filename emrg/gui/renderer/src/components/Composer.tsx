@@ -78,6 +78,16 @@ export interface SaveFileResult {
   path: string;
 }
 /**
+ * emrg:saveFilePath 入参（宿主 2026-12-04T10:05:35）：磁盘上的文件按**路径**复制，
+ * 不经过 base64，也就不存在大小上限。
+ */
+export interface SaveFilePathPayload {
+  sessionId?: string | null;
+  path: string;
+  name: string;
+  mime?: string;
+}
+/**
  * emrg:readClipboardImage 返回值——剪贴板里的图，已由 main 归一为 PNG（rant
  * 2026-09-30T09:35:04 要求 4）。`null` = 剪贴板里没有图（不是失败）。
  */
@@ -105,6 +115,17 @@ export interface ComposerProps {
   saveImage?: (payload: SaveImagePayload) => Promise<SaveImageResult>;
   /** 注入文件落盘函数（默认 window.emrg.saveFile；测试传假实现） */
   saveFile?: (payload: SaveFilePayload) => Promise<SaveFileResult>;
+  /**
+   * 注入「按路径落盘」函数（默认 window.emrg.saveFilePath；测试传假实现）。
+   * 这是文件附件的主线（宿主 2026-12-04T10:05:35）：磁盘上的文件由主进程按路径复制，
+   * 字节不进 renderer，所以没有大小上限。`saveFile` 只在拿不到真实路径时兜底。
+   */
+  saveFilePath?: (payload: SaveFilePathPayload) => Promise<SaveFileResult>;
+  /**
+   * 注入「问 File 的真实路径」函数（默认 window.emrg.filePath → webUtils.getPathForFile）。
+   * 返回空串表示拿不到（renderer 自己合成的 File、或桥不可用），调用方退回 base64。
+   */
+  filePath?: (file: File) => string;
   /**
    * 注入剪贴板读图函数（默认 window.emrg.readClipboardImage；测试传假实现）。
    * 只在粘贴路径上、且事件里没有任何**本端能直接收**的图片时使用：macOS 给的
@@ -282,6 +303,8 @@ export function Composer({
   sendMessage: send,
   saveImage: saveImageProp,
   saveFile: saveFileProp,
+  saveFilePath: saveFilePathProp,
+  filePath: filePathProp,
   readClipboardImage: readClipboardProp,
   logLine: logLineProp,
   cancel: cancelProp,
@@ -424,6 +447,32 @@ export function Composer({
         ?.saveFile?.(payload) ?? Promise.reject(new Error("window.emrg.saveFile unavailable")));
   const saveFileRef = useRef(saveFileFn);
   saveFileRef.current = saveFileFn;
+
+  // 按路径落盘（宿主 2026-12-04T10:05:35）：文件附件的主线，base64 只在拿不到真实路径时兜底
+  const saveFilePathFn =
+    saveFilePathProp ??
+    ((payload: SaveFilePathPayload) =>
+      (
+        window as unknown as {
+          emrg?: { saveFilePath?: (p: SaveFilePathPayload) => Promise<SaveFileResult> };
+        }
+      ).emrg?.saveFilePath?.(payload) ?? Promise.reject(new Error("window.emrg.saveFilePath unavailable")));
+  const saveFilePathRef = useRef(saveFilePathFn);
+  saveFilePathRef.current = saveFilePathFn;
+
+  // File → 磁盘上的真实路径。桥是同步的（webUtils.getPathForFile），所以这里也同步；
+  // 拿不到就给空串。这个判断不能抛：一次拖拽里有一个奇怪的文件，不该打断整批附件。
+  const filePathFn =
+    filePathProp ??
+    ((file: File) => {
+      try {
+        return (window as unknown as { emrg?: { filePath?: (f: File) => string } }).emrg?.filePath?.(file) || "";
+      } catch {
+        return "";
+      }
+    });
+  const filePathRef = useRef(filePathFn);
+  filePathRef.current = filePathFn;
 
   // 剪贴板读图解析（rant 2026-09-30T09:35:04 要求 4：默认走 preload 桥
   // emrg:readClipboardImage）。缺桥（jsdom / 旧 preload）→ reject，由调用方变成可见提示。
@@ -717,24 +766,34 @@ export function Composer({
   async function attachFiles(files: File[], pos: number, currentSid: string): Promise<number> {
     let at = pos;
     for (const file of files) {
-      let b64: string;
-      try {
-        b64 = await fileToBase64(file);
-      } catch (err) {
-        refuse("composer.fileReasonRead", { msg: String((err as Error)?.message ?? err) });
-        continue;
-      }
+      const name = file.name || "file";
+      const mime = file.type || undefined;
+      // 磁盘上的文件先问真实路径（宿主 2026-12-04T10:05:35）：主进程按路径复制，字节不进
+      // renderer，因此没有大小上限。问不到路径（renderer 自己合成的 File）才退回 base64——
+      // 那条路曾经有一个 ~21MB 的暗上限，21MB 以上的附件每次都被拒成 `invalid file data`。
+      const src = filePathRef.current(file);
       let res: SaveFileResult;
-      try {
-        res = await saveFileRef.current({
-          sessionId: currentSid,
-          data: b64,
-          name: file.name || "file",
-          mime: file.type || undefined,
-        });
-      } catch (err) {
-        refuse("composer.fileReasonSave", { msg: String((err as Error)?.message ?? err) });
-        continue;
+      if (src) {
+        try {
+          res = await saveFilePathRef.current({ sessionId: currentSid, path: src, name, mime });
+        } catch (err) {
+          refuse("composer.fileReasonSave", { msg: String((err as Error)?.message ?? err) });
+          continue;
+        }
+      } else {
+        let b64: string;
+        try {
+          b64 = await fileToBase64(file);
+        } catch (err) {
+          refuse("composer.fileReasonRead", { msg: String((err as Error)?.message ?? err) });
+          continue;
+        }
+        try {
+          res = await saveFileRef.current({ sessionId: currentSid, data: b64, name, mime });
+        } catch (err) {
+          refuse("composer.fileReasonSave", { msg: String((err as Error)?.message ?? err) });
+          continue;
+        }
       }
       logRef.current("info", `[composer:attach] file ${res.path}`);
       // 正文里留标记，不是裸路径（issue #3111）：`[📄 名字]` 与图片标记同一个形状，于是

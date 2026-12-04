@@ -111,6 +111,9 @@ const EXPECTED_INVOKE_METHODS = [
   "pickSandboxRoot",
   "saveImage",
   "saveFile",
+  // 宿主 2026-12-04T10:05:35「不走base64, 也不要有上限」：磁盘上的文件按路径复制进会话
+  // 目录，字节不进 renderer。它在冻结清单里，因为这是 renderer 唯一能拿到真实路径的通道。
+  "saveFilePath",
   // 宿主 2026-11-25T18:17:18：聊天区里的图能点开看之后，「另存一份」与「在文件夹中显示」
   // 两件事只能由 main 做（renderer 没有 file system，也没有 shell）。
   "saveImageCopy",
@@ -126,6 +129,13 @@ const EXPECTED_EVENT_SUBSCRIPTIONS = {
   onPageAnnotation: "emrg:pageAnnotation",
 };
 
+/**
+ * 同步桥：这些方法不返回 Promise，因为它们要在同一次事件里给出答案。
+ * `filePath` 是宿主 2026-12-04T10:05:35「不走base64」那条的实现基础——`File` 的真实路径
+ * 只有 renderer 侧问得到（`webUtils.getPathForFile`，它替换掉的正是 `File.path`）。
+ */
+const EXPECTED_SYNC_METHODS = { filePath: "webUtils.getPathForFile" };
+
 /** 提取 api 对象字面量块（const api = { ... };） */
 function extractApiBlock() {
   const m = PRELOAD.match(/const api = \{([\s\S]*?)\n\};/);
@@ -133,10 +143,11 @@ function extractApiBlock() {
   return m[1];
 }
 
-/** 解析 api 块 → { invoke: Map<方法名, 频道>, subs: Map<方法名, 事件频道> } */
+/** 解析 api 块 → { invoke: Map<方法名, 频道>, subs: Map<方法名, 事件频道>, sync: Map<方法名, 实现> } */
 function parseApiBlock(block) {
   const invoke = new Map();
   const subs = new Map();
+  const sync = new Map();
   for (const line of block.split("\n")) {
     // 普通 invoke 方法：  name: (...) => ipcRenderer.invoke("emrg:xxx", ...)
     const invokeMatch = line.match(
@@ -146,21 +157,42 @@ function parseApiBlock(block) {
       invoke.set(invokeMatch[1], invokeMatch[2]);
       continue;
     }
-    // onEvent 订阅：  onEvent: (cb) => { ... ipcRenderer.on("emrg:event", ...) }
+    // 块体方法：  onEvent: (cb) => { ... }   /   filePath: (file) => { ... }
     const subMatch = line.match(/^\s{2}(\w+):\s*\([^)]*\)\s*=>\s*\{/);
     if (subMatch) {
       subs.set(subMatch[1], "");
     }
   }
-  // 每个订阅方法的频道从它自己的函数体里提取：从它的定义到下一个 `ipcRenderer.on(` 之间只有
-  // 它自己的那一次订阅，所以按方法名逐个取，而不是只认 onEvent 一个。
-  for (const name of subs.keys()) {
-    const at = block.indexOf(`  ${name}:`);
-    if (at < 0) continue;
-    const own = block.slice(at).match(/ipcRenderer\.on\("([^"]+)"/);
-    if (own) subs.set(name, own[1]);
+  // 块体方法按**它自己的函数体**分类：订阅 `ipcRenderer.on(` 的是事件订阅；调
+  // `webUtils.getPathForFile` 的是同步桥（宿主 2026-12-04：File 的真实路径要在同一次
+  // 事件里拿到，等一次 IPC 就晚了）。此前只认前两种形状，于是第三种形状写进来时
+  // 这里什么都不说——一份手写清单的盲区正是它没列出的那一类。
+  //
+  // 切片必须在**下一个方法的定义**处停下：取到块尾会让 `filePath` 撞上后面 `onEvent`
+  // 的 `ipcRenderer.on`，于是它被读成一个订阅——一个方法的名字对不上它自己的体，
+  // 那条断言就在替别人回答。
+  for (const name of [...subs.keys()]) {
+    const own = methodRegion(block, name);
+    const subscribed = own.match(/ipcRenderer\.on\("([^"]+)"/);
+    if (subscribed) {
+      subs.set(name, subscribed[1]);
+      continue;
+    }
+    if (own.includes("webUtils.getPathForFile")) {
+      sync.set(name, "webUtils.getPathForFile");
+      subs.delete(name);
+    }
   }
-  return { invoke, subs };
+  return { invoke, subs, sync };
+}
+
+/** api 块里一个方法自己的那一段：从它的定义到下一个 `  name: ` 之前。 */
+function methodRegion(block, name) {
+  const at = block.indexOf(`  ${name}:`);
+  if (at < 0) return "";
+  const rest = block.slice(at + name.length + 3);
+  const next = rest.match(/\n {2}\w+:/);
+  return next ? rest.slice(0, next.index) : rest;
 }
 
 const api = parseApiBlock(extractApiBlock());
@@ -176,11 +208,17 @@ test("window.emrg exposes the full contract (every invoke method in the frozen l
     assert.ok(api.subs.has(name), `缺少订阅方法 ${name}`);
     assert.strictEqual(api.subs.get(name), channel, `订阅方法 ${name} 应订阅 ${channel}`);
   }
+  // 同步桥存在，且实现是它该调的那个 Electron API（换成猜路径或返回 Promise 都算漂移）
+  for (const [name, impl] of Object.entries(EXPECTED_SYNC_METHODS)) {
+    assert.ok(api.sync.has(name), `缺少同步桥方法 ${name}`);
+    assert.strictEqual(api.sync.get(name), impl, `同步桥方法 ${name} 应调用 ${impl}`);
+  }
   // 没有多余/未知的方法（防意外新增破坏契约——新增 API 必须显式更新冻结清单）
-  const allNames = new Set([...api.invoke.keys(), ...api.subs.keys()]);
+  const allNames = new Set([...api.invoke.keys(), ...api.subs.keys(), ...api.sync.keys()]);
   const expectedAll = new Set([
     ...EXPECTED_INVOKE_METHODS,
     ...Object.keys(EXPECTED_EVENT_SUBSCRIPTIONS),
+    ...Object.keys(EXPECTED_SYNC_METHODS),
   ]);
   for (const name of allNames) {
     assert.ok(expectedAll.has(name), `api 中出现未在冻结清单中的方法 ${name}`);

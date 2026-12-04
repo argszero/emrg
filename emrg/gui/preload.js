@@ -4,7 +4,7 @@
  * renderer 零网络权限（sandbox + contextIsolation），所有操作经白名单 API。
  */
 
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 const api = {
   init: () => ipcRenderer.invoke("emrg:init"),
@@ -14,6 +14,19 @@ const api = {
   // issue #2920：任意文件附件落盘（同一条路径、另一个目录），返回绝对路径——
   // 图片走 vision，其它文件只把这行路径放进正文，由模型自己读。
   saveFile: (payload) => ipcRenderer.invoke("emrg:saveFile", payload),
+  // 宿主 2026-12-04T10:05:35「不走base64, 也不要有上限」：磁盘上的文件先问它的真实路径，
+  // 由 main 按路径复制进会话目录，字节不进 renderer。`webUtils.getPathForFile` 只在
+  // renderer 侧存在（它替换掉的正是 `File.path`），拿不到就给空串——调用方退回上面那条
+  // base64 兜底。同步调用，因为下一次 IPC 就要用这个字符串。
+  filePath: (file) => {
+    try {
+      return typeof webUtils?.getPathForFile === "function" ? webUtils.getPathForFile(file) || "" : "";
+    } catch {
+      return "";
+    }
+  },
+  // 按路径落盘——附件的主线（上面那条 `filePath` 的结果原样交给它）。
+  saveFilePath: (payload) => ipcRenderer.invoke("emrg:saveFilePath", payload),
   // 宿主 2026-11-25T18:17:18：聊天区的缩略图点开之后，「另存一份」与「在文件夹中显示」。
   // renderer 没有 file system 也没有 shell，这两步只能在有 dialog/shell 的一侧做。
   saveImageCopy: (payload) => ipcRenderer.invoke("emrg:saveImageCopy", payload),
