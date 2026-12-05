@@ -54,7 +54,7 @@ EMRG is an experiment in *autonomous self-improvement*: an AI agent that helps y
 |---|---|
 | **Electron GUI (main entry)** | Install & go: first-run wizard, all slash commands, results panel, Ask/Auto modes, visible self-evolution. GUI configured = TUI ready |
 | **Full-featured TUI + daemon** | Streaming markdown, `/` autocomplete, sessions, shortcuts — on a persistent `emrgd` daemon you can reconnect to anytime |
-| **Scheduled tasks** | Built-in task types (`evolution`, `paper`, `open-source`, `free-open-source`, `promote`, `journal`, `competition`, `ios-app`, `feishu`, `self-media`, `life-review`) plus custom ones with prompt templates in `~/.emrg/task-templates/`, CRUD + hot reload from the GUI settings, `/trigger` any task on demand |
+| **Scheduled tasks** | Built-in task types (`evolution`, `paper`, `open-source`, `free-open-source`, `promote`, `journal`, `competition`, `ios-app`, `feishu`, `self-media`, `life-review`) plus custom ones with prompt templates in `~/.emrg/global/task-templates/`, CRUD + hot reload from the GUI settings, `/trigger` any task on demand |
 | **100% open source** | MIT — no walled garden, no vendor lock-in. English default, Chinese version available |
 
 ---
@@ -177,7 +177,7 @@ In the TUI: `Esc` interrupts streaming, `Ctrl+C` / `exit` quits (config is share
 Point EMRG at a [Model Context Protocol](https://modelcontextprotocol.io) server and that server's tools join the agent's own.
 
 ```toml
-# ~/.emrg/config.toml
+# ~/.emrg/global/config.toml
 [[mcp.servers]]
 name = "desktop"                 # becomes the namespace in every tool name
 command = "cua-driver"
@@ -235,7 +235,7 @@ Yes, in the sense the term is meant: the system rewrites its own code, prompts a
 Every change is validated by `pytest` and an import check before commit. Failed changes are discarded; the worst case is a rollback.
 
 **Will it touch my project's code?**<br>
-No. Self-evolution only modifies its own repository (`~/.emrg/evolution/emrg`), never your project files. The tools it runs on your project are only the ones you ask it to run — and every change it makes is a reviewed PR, tested before merge.
+No. Self-evolution only modifies its own repository (`~/.emrg/global/evolution/emrg`), never your project files. The tools it runs on your project are only the ones you ask it to run — and every change it makes is a reviewed PR, tested before merge.
 
 **How is this different from Claude Code or Codex?**<br>
 They're products. EMRG is an experiment in *closing the loop* — the AI improves the AI. Fully open source, no vendor lock-in.

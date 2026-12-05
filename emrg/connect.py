@@ -8,7 +8,7 @@ with a unified TCP loopback + WebSocket transport:
 
 The daemon listens on the fixed port ``127.0.0.1:EMRGD_PORT`` (56031, rant
 2026-08-19T08:05:21 — fixed-port bind exclusivity is the single-instance
-admission) and writes its auth token to ``~/.emrg/emrgd.token``
+admission) and writes its auth token to ``~/.emrg/global/emrgd.token``
 (single-line token, mode 0o600). Clients read that file for the token, and
 connect to the fixed port.
 Clients then send
@@ -38,7 +38,7 @@ from emrg.tools.base import non_regular_kind
 logger = logging.getLogger(__name__)
 
 # ── Connection identifier ───────────────────────────────────────
-# Auth token file lives at ~/.emrg/emrgd.token (single-line token, 0o600)
+# Auth token file lives at ~/.emrg/global/emrgd.token (single-line token, 0o600)
 CONNECT_ID = "emrgd"
 
 # Fixed daemon port (host rant 2026-08-19T08:05:21): the daemon binds a FIXED
@@ -65,7 +65,7 @@ def get_server_path() -> str:
 async def connect_to_server():
     """Connect to the emrgd server over WebSocket.
 
-    Reads the auth token from ``~/.emrg/emrgd.token`` (single line, rant
+    Reads the auth token from ``~/.emrg/global/emrgd.token`` (single line, rant
     2026-08-20T14:32:52 — the file carries ONLY the token), connects to the
     FIXED daemon port ``ws://127.0.0.1:<EMRGD_PORT>`` (rant
     2026-08-19T08:05:21 — the port is a constant; the file only carries the

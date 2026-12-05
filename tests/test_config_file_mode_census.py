@@ -1,4 +1,4 @@
-"""`~/.emrg/config.toml` is private — one rule, four carriers, and nothing measured them together.
+"""`~/.emrg/global/config.toml` is private — one rule, four carriers, and nothing measured them together.
 
 The file holds `api_key` in plaintext, so every path that writes it must leave it owner-only.
 That rule is stated as code in four places:
@@ -36,7 +36,7 @@ direction. A drift that *widens* the file is already caught — ``0o640`` in ``e
 fails ``test_no_chmod_when_the_mode_is_already_the_rule`` incidentally (its fixture is the
 constant, and the rule's own predicate rejects ``0o640``), and ``0o640`` in ``install.sh`` fails
 the installer's property arm. What no arm can see is a carrier moving to a different
-**owner-only** mode: `~/.emrg/config.toml` then ends up at whichever carrier ran last — the
+**owner-only** mode: `~/.emrg/global/config.toml` then ends up at whichever carrier ran last — the
 installer's ``0600``, then the daemon's ``0700`` on the next start, then the GUI's ``0600`` on the
 next save — with every test green and the next person to touch one carrier given no signal that
 three others state the same rule.

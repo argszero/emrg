@@ -178,7 +178,7 @@ class McpServerTool(ToolExecutor):
                 content=(
                     f"No MCP server matches {wanted!r}. Configured: {configured}. "
                     f"An MCP server is configured under [mcp] in "
-                    f"~/.emrg/config.toml as a [[mcp.servers]] entry."
+                    f"~/.emrg/global/config.toml as a [[mcp.servers]] entry."
                 ),
                 error=True,
             )
@@ -270,7 +270,7 @@ class _ResourceTool(ToolExecutor):
                 name=self.NAME,
                 content=(
                     "No MCP server is connected. An MCP server is configured "
-                    "under [mcp] in ~/.emrg/config.toml as a [[mcp.servers]] "
+                    "under [mcp] in ~/.emrg/global/config.toml as a [[mcp.servers]] "
                     "entry; `list_mcp_servers` reports whether it connected."
                 ),
                 error=True,

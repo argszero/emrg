@@ -1,13 +1,13 @@
 """`config.toml` hot reload (rant 2026-09-17T16:52:57) — measured, not asserted.
 
-The host's complaint: editing `~/.emrg/config.toml` had no effect on the running
+The host's complaint: editing `~/.emrg/global/config.toml` had no effect on the running
 daemon; the only path was a client SIGKILLing it, which drops every connection
 and rebuilds every scheduled handler. These tests pin the replacement — a
 daemon-side fingerprint + in-place apply, with `model` riding the `/model` path.
 
 Two rules these tests obey, both from the agent's own safety lines:
 
-* **They never read or write the host's real `~/.emrg/config.toml`.** Every
+* **They never read or write the host's real `~/.emrg/global/config.toml`.** Every
   case builds its own file under `tmp_path` and hands it to
   `ConfigReloader(..., path=tmp)`. `load_config`'s new optional `path` is what
   makes that possible; a test that resolved `config_path()` would be editing
@@ -86,7 +86,7 @@ def _the_implicit_config_path_is_never_the_hosts(tmp_path, monkeypatch):
     The module docstring has claimed this from the start, and one caller broke
     it invisibly: `EmrgServer.__init__` calls `load_update_config()`, which
     resolves `config_path()` — so merely *constructing* a server read the host's
-    real `~/.emrg/config.toml`, and the result was discarded a line later by
+    real `~/.emrg/global/config.toml`, and the result was discarded a line later by
     `_server`. Nothing was mis-asserted, which is why it survived: a read of host
     state that no expectation depends on stays invisible until a later edit makes
     an expectation depend on it (the same shape as the `tests/test_ws_e2e.py`

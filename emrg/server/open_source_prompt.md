@@ -520,7 +520,7 @@ When the platform's CLI is unavailable — not installed, unauthenticated, netwo
 ### Forbidden
 
 - 🛑 No destructive refactoring of the target repository.
-- 🛑 Do not modify `~/.emrg/config.toml`.
+- 🛑 Do not modify `~/.emrg/global/config.toml`.
 - 🛑 Do not run two phases in one cycle, and never two unrelated things in one.
 - 🛑 Never merge your own PRs — the single opt-in is R1's, and it is a Committer's alone.
 - 🛑 Contributors: the gatekeeping verbs in R1's right-hand column are the whole prohibition.

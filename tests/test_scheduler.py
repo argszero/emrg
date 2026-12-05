@@ -860,7 +860,7 @@ def test_load_and_start_promote_task(tmp_path):
 
 
 def test_resolve_task_template_custom_user_file(tmp_path):
-    """Custom type with a user template resolves to ~/.emrg/task-templates/<type>.md."""
+    """Custom type with a user template resolves to ~/.emrg/global/task-templates/<type>.md."""
     from emrg.server import scheduler as mod
     (tmp_path / "task-templates").mkdir()
     user_tpl = tmp_path / "task-templates" / "report.md"
@@ -943,7 +943,7 @@ def test_task_create_journal_without_custom_template(tmp_path):
     """type=journal creates fine even when no user template exists.
 
     rant 2026-08-24T09:50:13 acceptance: after deleting
-    ~/.emrg/task-templates/journal.md, a type=journal task must still be
+    ~/.emrg/global/task-templates/journal.md, a type=journal task must still be
     creatable (builtin registration covers validation + resolution).
     """
     mod, orig = _p2_env(tmp_path)  # tmp_path has NO task-templates/ dir
@@ -5391,7 +5391,7 @@ def test_self_media_is_a_builtin_task_type():
 
     assert "self-media" in mod.TASK_TEMPLATES, (
         "self-media must be a built-in type: a tasks.yml record naming it has to work on an "
-        "installation that has no ~/.emrg/task-templates/ at all"
+        "installation that has no ~/.emrg/global/task-templates/ at all"
     )
     assert mod.TASK_TEMPLATES["self-media"] == "self_media_prompt.md", (
         "the key spells the type with a hyphen and the file with underscores, like every "

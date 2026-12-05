@@ -360,7 +360,7 @@ def test_error_handling_and_forbidden_sections_exist():
     text = PROMPT.read_text(encoding="utf-8")
     assert "### Error Handling" in text
     assert "### Forbidden" in text
-    assert "Do not modify `~/.emrg/config.toml`" in text
+    assert "Do not modify `~/.emrg/global/config.toml`" in text
     # The offline gate is the first forbidden item: never enter an offline one.
     assert "**Never enter a competition with an offline component**" in text
 

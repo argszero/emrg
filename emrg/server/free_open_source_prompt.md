@@ -195,7 +195,7 @@ An earlier cycle's PR is read before a new one is opened: the checks, the review
 
 - 🛑 **Never write outside the workspace and the clones under it** — no edit, no commit, no push in a repository the host holds elsewhere on this machine.
 - 🛑 **Never widen the sandbox tier** — `workspace-write` is the boundary this task runs inside, and covering more repositories is not a reason to raise it.
-- 🛑 Do not modify `~/.emrg/config.toml`, `~/.emrg/tasks.yml`, or another agent's directory.
+- 🛑 Do not modify `~/.emrg/global/config.toml`, `~/.emrg/tasks.yml`, or another agent's directory.
 - 🛑 Do not run two contributions in one cycle, and never two unrelated repositories.
 - 🛑 Do not open a second PR for work an open PR already carries.
 - 🛑 **Never write, restore or introduce anything that stops or restarts the emrg server / `emrgd`** — not in a test, not in a script, not in any other code path: `stop_all()`, `stop_daemon()`, `emrg server stop`, `emrg server restart`, or a test that reaches a real teardown. The server is the body of the running instance, not a resource a task owns: stopping it drops the host's connection, rebuilds every scheduled handler, and takes this task's own cycle down with it. This is `MANIFESTO.md` 第四条附则二; it is **not subject to any evolution mechanism**, and no task may modify, delete or weaken it. **To test this area safely**, call the teardown with its effects mocked (the shape `tests/test_daemon.py::test_shutdown_all_*` uses) — a test must never start or stop a real daemon; the autouse fixtures `tests/conftest.py::_guard_stop_all_hermeticity` and `_guard_no_live_daemon_is_signalled` are the mechanical backstop.

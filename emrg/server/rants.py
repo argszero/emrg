@@ -256,7 +256,7 @@ def append_rant(rants_log: Path, message: str, agent: str = "") -> int:
     """Append a rant entry to ``rants_log``, sorted by timestamp.
 
     Args:
-        rants_log: Path to rants.jsonl (e.g. ``~/.emrg/rants.jsonl``).
+        rants_log: Path to rants.jsonl (e.g. ``~/.emrg/global/rants.jsonl``).
         message: The rant body (already user-confirmed / polished).
         agent: Optional target agent name (empty = EMRG itself).
 

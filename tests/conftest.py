@@ -1,7 +1,7 @@
 """Shared pytest fixtures — hermeticity guards.
 
 2026-08-13 incident: the full test suite intermittently wrote pytest
-temp paths into the real ~/.emrg/agents.yml. The mechanism is a
+temp paths into the real ~/.emrg/global/agents.yml. The mechanism is a
 feedback loop — once a stale entry lands in the file (seeded by the
 workspace self-heal family), subsequent tests re-read it and re-write
 it, advancing the pytest-N counter on every full run. The daemon's
@@ -16,8 +16,8 @@ writes config_dir()/agents.yml, and whose reader/writer (`read_table`,
 (unpatched) config_dir → on a fresh runner this hits the real ~/.emrg/
 files.
 
-This autouse fixture makes any write to the REAL ~/.emrg/config.toml,
-~/.emrg/agents.yml or ~/.emrg/tasks.yml a hard test failure: the offending
+This autouse fixture makes any write to the REAL ~/.emrg/global/config.toml,
+~/.emrg/global/agents.yml or ~/.emrg/global/tasks.yml a hard test failure: the offending
 test is named immediately instead of the pollution being discovered later
 (precedent: #583 assertPortFileInTmp sandbox guard for the emrgd.token file).
 """
@@ -151,7 +151,7 @@ def _guard_real_config_files(monkeypatch):
 def _no_mcp_servers_unless_a_test_asks(monkeypatch):
     """No test connects to an MCP server this host happens to have configured.
 
-    The daemon reads ``[mcp]`` from ``~/.emrg/config.toml`` and connects every
+    The daemon reads ``[mcp]`` from ``~/.emrg/global/config.toml`` and connects every
     server it finds when it serves. This host carries no such section today, so
     nothing would redden here — and that is exactly the reading worth
     distrusting: a green suite would then be a statement about this machine's
@@ -193,7 +193,7 @@ def _redirect_the_agent_register(monkeypatch, tmp_path):
 
     Opening a session registers the directory it runs in (#2527), so the write now sits
     on a path nearly every daemon test reaches: a test that builds an `EmrgServer` and
-    sends one message would otherwise append to the HOST's ``~/.emrg/agents.yml``.
+    sends one message would otherwise append to the HOST's ``~/.emrg/global/agents.yml``.
     Autouse for the same reason as the guard above — the test that would leak is the one
     written three commits from now.
 
@@ -265,7 +265,7 @@ def _redirect_the_config_path(monkeypatch, tmp_path):
     """Point `config_path()` at this test's scratch tree, in every module that binds it.
 
     The read half of what `_guard_real_config_files` enforces for writes. The
-    suite never intends to touch the host's `~/.emrg/config.toml`, and it was
+    suite never intends to touch the host's `~/.emrg/global/config.toml`, and it was
     reading it constantly: constructing a real `EmrgServer` resolves the default
     path in `ConfigReloader.__init__` (it fingerprints the file as its baseline,
     `fingerprint` reads bytes rather than statting). Measured with a spy on

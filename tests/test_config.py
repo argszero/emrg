@@ -51,7 +51,7 @@ def test_the_default_config_path_is_redirected_into_the_scratch_tree(tmp_path):
     the redirection keeps the shape (`config.toml` under a `.emrg` directory), so
     it cannot tell a redirected run from an unredirected one. Without this pin the
     fixture could be deleted and the only symptom would be the suite quietly
-    reading the host's real `~/.emrg/config.toml` again — 202 reads per run,
+    reading the host's real `~/.emrg/global/config.toml` again — 202 reads per run,
     measured with a spy on `open`/`io.open` (2026-09-18) and 0 after the
     redirection. Attribution of the 202: `daemon.py:259` (the `ConfigReloader`
     the server builds) 201, `daemon.py:650` (a poll that ticks) 1.
@@ -61,7 +61,7 @@ def test_the_default_config_path_is_redirected_into_the_scratch_tree(tmp_path):
     assert p.parent.parent.name == ".emrg"
     assert p.parent.parent.parent == tmp_path, (
         "the suite resolved the default config path outside the test's scratch "
-        "tree — the host's real ~/.emrg/config.toml is being read again"
+        "tree — the host's real ~/.emrg/global/config.toml is being read again"
     )
 
 
@@ -548,7 +548,7 @@ def test_the_foreground_daemon_command_reports_a_refused_config(
 
 
 class TestTheInstallerWritesTheConfigPrivate:
-    """`install.sh` is the third writer of `~/.emrg/config.toml`, and the one that creates it.
+    """`install.sh` is the third writer of `~/.emrg/global/config.toml`, and the one that creates it.
 
     `ensure_config()` and the GUI's writers were brought onto one rule
     (`emrg.config.CONFIG_FILE_MODE`), but the installer — which runs first, on a machine where
@@ -647,7 +647,7 @@ class TestTheConfigFileIsPrivate:
     writer already states (`G69`: mode 0o600) and this module did not.
 
     Measured 2026-10-12 before the fix, with `HOME` pinned to a scratch tree: `ensure_config()`
-    created `~/.emrg/config.toml` at **0644** under umask 022, while
+    created `~/.emrg/global/config.toml` at **0644** under umask 022, while
     `emrg/gui/main.js`'s `ensureConfigTemplate()` and `writeConfigText()` both pass `0o600`. One
     file, two writers, two answers — and the host's own install, made before the rule existed,
     carries the wider one.

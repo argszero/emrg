@@ -1,7 +1,7 @@
 """Configuration loading for EMRG daemon.
 
 Mirrors the Rust emrg-server/src/config.rs.
-Config is stored at ~/.emrg/config.toml.
+Config is stored at ~/.emrg/global/config.toml.
 """
 
 from __future__ import annotations
@@ -238,7 +238,7 @@ _LEGACY_AGENTS_NAME = "projects.yml"
 
 
 def agents_file(base: Path | None = None) -> Path:
-    """Returns the path of the agent registry (`~/.emrg/agents.yml`).
+    """Returns the path of the agent registry (`~/.emrg/global/agents.yml`).
 
     **The one derivation of that path** (#2521): every reader and writer of
     the register asks this rather than spelling `config_dir() / <name>` again —
@@ -437,7 +437,7 @@ def read_config_text(path: Optional[Path] = None) -> str:
 
 
 def load_config(path: Optional[Path] = None) -> EmrgConfig:
-    """Load EMRG configuration from ~/.emrg/config.toml.
+    """Load EMRG configuration from ~/.emrg/global/config.toml.
 
     `path` is the file to read; it defaults to `config_path()` so every
     existing caller is unchanged. It exists so the daemon's hot-reload path
@@ -629,7 +629,7 @@ PLACEHOLDER_API_KEY = "sk-..."
 
 
 #: The first-run config file as one text: what :func:`ensure_config` writes when no entry point
-#: has created ``~/.emrg/config.toml`` before it. A module constant rather than a literal inline in
+#: has created ``~/.emrg/global/config.toml`` before it. A module constant rather than a literal inline in
 #: the call because its ``api_key`` line is **rendered from** :data:`PLACEHOLDER_API_KEY` — a
 #: sentinel this module states once — and because the carrier guard reads this text as the real
 #: thing a host is given rather than re-deriving it from the source.

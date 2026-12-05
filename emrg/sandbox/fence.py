@@ -82,7 +82,7 @@ def file_refusal(file_path: str, policy: SandboxPolicy) -> str | None:
     target = canonical_path(file_path)
     protected = protected_hit(target)
     if protected is not None:
-        # The host's own daemon state (``~/.emrg/config.toml`` and its four
+        # The host's own daemon state (``~/.emrg/global/config.toml`` and its four
         # neighbours).  Containment already refuses all five in every deployment
         # this repo runs, because none of them sits inside a session's workspace
         # or a temp area — but "already" is a fact about today's geometry, and a
@@ -98,7 +98,7 @@ def file_refusal(file_path: str, policy: SandboxPolicy) -> str | None:
         # Asked by file identity, not by comparing canonical strings: on a volume
         # that folds case two spellings are one file, and `realpath` hands back
         # whichever spelling it was given — so the string test admitted
-        # `~/.emrg/CONFIG.TOML` while refusing `~/.emrg/config.toml` (#2551).
+        # `~/.emrg/global/CONFIG.TOML` while refusing `~/.emrg/global/config.toml` (#2551).
         resolved = f" (resolves to {protected!r})" if protected != target else ""
         return (
             f"{policy.mode} sandbox: blocked write to protected daemon "

@@ -51,7 +51,7 @@ def test_build_prompt_emrg_self():
     assert "- Session ID: `emrg`" in prompt, "the prompt must carry the task's own session id"
     assert "https://github.com/argszero/emrg.git" in prompt
     # …and the per-daemon identity must NOT be, even though the builder still passes it
-    # (it is there for the host's own custom templates in `~/.emrg/task-templates/`).
+    # (it is there for the host's own custom templates in `~/.emrg/global/task-templates/`).
     # `instance_id` is regenerated at every daemon start and `host_name` is the machine,
     # so neither can stand for a participant in a durable, cross-machine record; the
     # templates read `task.author_id` instead (`tests/test_prompt_templates.py` holds the
@@ -4405,7 +4405,7 @@ def test_a_refusal_that_states_its_reason_is_not_sent_to_the_config_file(
 
     The advice is one remedy for every failure, and it is the right one only
     while nobody has said what went wrong. A 402 whose body says the account is
-    empty is answered; printing "Check config at ~/.emrg/config.toml" beside it
+    empty is answered; printing "Check config at ~/.emrg/global/config.toml" beside it
     sends the host to edit a file that was never wrong.
     """
     from emrg.server.llm import _with_provider_reason
@@ -4444,7 +4444,7 @@ def test_a_refusal_without_a_reason_keeps_the_config_pointer(tmp_path, monkeypat
 
     errors = [f for f in frames if "error" in f]
     assert len(errors) == 1, frames
-    assert "Check config at ~/.emrg/config.toml" in errors[0]["error"], (
+    assert "Check config at ~/.emrg/global/config.toml" in errors[0]["error"], (
         f"a refusal that named no cause lost its one pointer: {errors[0]['error']!r}"
     )
 

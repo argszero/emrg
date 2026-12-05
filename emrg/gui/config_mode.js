@@ -1,4 +1,4 @@
-// config_mode.js — the permission rule every writer of ~/.emrg/config.toml applies.
+// config_mode.js — the permission rule every writer of ~/.emrg/global/config.toml applies.
 //
 // The file holds `api_key` in plaintext, so it is private: mode 0o600. Two writers already
 // state that as code — `emrg/config.py::CONFIG_FILE_MODE` (applied by `_make_config_private`,
