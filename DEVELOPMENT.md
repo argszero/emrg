@@ -62,9 +62,9 @@ curl -sSL https://raw.githubusercontent.com/argszero/emrg/master/install.sh | ba
 
 ## 🔧 Advanced Configuration
 
-> The GUI rewrites config on save and drops comments — advanced users can edit `~/.emrg/config.toml` directly (no manual editing needed for first-time setup; the GUI wizard handles it).
+> The GUI rewrites config on save and drops comments — advanced users can edit `~/.emrg/global/config.toml` directly (no manual editing needed for first-time setup; the GUI wizard handles it).
 
-`~/.emrg/config.toml` template example (the GUI generates equivalent content on save):
+`~/.emrg/global/config.toml` template example (the GUI generates equivalent content on save):
 
 ```toml
 [llm]
@@ -101,7 +101,7 @@ vision = true
 theme = "auto"
 ```
 
-**Live reload — no restart needed.** The daemon watches `~/.emrg/config.toml`: every couple of seconds it **reads the file and hashes it**, parses it only when the hash moved, and applies the edit **in place** to the running process. Every key in `[llm]` moves for subsequent requests:
+**Live reload — no restart needed.** The daemon watches `~/.emrg/global/config.toml`: every couple of seconds it **reads the file and hashes it**, parses it only when the hash moved, and applies the edit **in place** to the running process. Every key in `[llm]` moves for subsequent requests:
 
 - The tick reads the bytes rather than comparing `(mtime, size)`. That pair was the first design and the `windows-2025` leg falsified it: two writes milliseconds apart share a timestamp there, so an edit that also keeps the file's size leaves the comparison identical and the edit is **silently never applied** — the very complaint this feature removes. The cost is one small read plus a sha256 per tick, paid on every platform (coarse timestamps are a property of the mount, not of the OS) — worth knowing if `~/.emrg` lives on a network filesystem.
 
@@ -145,7 +145,7 @@ The new path's boundary exists on **macOS (Seatbelt)**, **Linux (bubblewrap)** a
 
 A confined run cannot write your home directory, which is where `uv`, `pip` and `npm` keep their caches by default: measured at `workspace-write`, `uv run` **fails** (`Failed to initialize cache at ~/.cache/uv`), `npm`'s `~/.npm` cannot be created, and `pip` quietly disables its cache. So the tool points those four variables (`XDG_CACHE_HOME`, `UV_CACHE_DIR`, `PIP_CACHE_DIR`, `npm_config_cache`) at `<temp>/emrg-confined-cache` for the confined child — a directory inside a root the policy already grants, so nothing is widened. **A variable you set yourself is never overridden**, which is how you keep a warm cache: point it at a directory inside the session's workspace.
 
-**A task's frequency by time of day** (`schedule` in `~/.emrg/tasks.yml`): a record's single `interval` answers at every instant unless it states `schedule`, an optional list of windows:
+**A task's frequency by time of day** (`schedule` in `~/.emrg/global/tasks.yml`): a record's single `interval` answers at every instant unless it states `schedule`, an optional list of windows:
 
 ```yaml
 - name: feishu-inbox
@@ -159,7 +159,7 @@ A confined run cannot write your home directory, which is where `uv`, `pip` and 
 
 Inside a window that window's `interval` answers; outside every window and between windows the top-level one does, so one instant never has two answers. Times are **local time only** — read with `datetime.now()`, with no timezone field and no DST rule — so the windows follow the host's clock; there are no public holidays and no make-up workdays, only the weekdays a window names (`fri-mon` wraps around the week). A wait that would run past the next edge is **cut to it**: a 3-hour weekend cadence that begins at 06:59 wakes at 09:00 rather than sleeping through the window it was about to enter, and a restart inside a window does not drop the task to the out-of-window frequency. Two windows of one day may not overlap, a window crossing midnight is written as two windows, and every field is validated when the file is read — a bad window is refused with the value it refused and the shape it expects. The daemon's create/update path and the task listing carry the same shape (`effective_interval` and `next_window_boundary_in_seconds` in `list_tasks`); until a client can edit windows, hand-editing this file is how to set one, and the scheduler picks the change up at the task's next wake.
 
-**A task that runs when there is something to do** (`when` in `~/.emrg/tasks.yml`): `interval` says how often a task runs on its own initiative, and a fixed cadence is the wrong instrument for a pulse — a task polling an inbox every four hours is hours late for a message that arrived a minute after its last run, and a task on a short interval burns a whole agent round to discover that nothing arrived. `when` is an optional mapping from a built-in condition name to a number of seconds — "while this holds, run the task again at most this long after its last run":
+**A task that runs when there is something to do** (`when` in `~/.emrg/global/tasks.yml`): `interval` says how often a task runs on its own initiative, and a fixed cadence is the wrong instrument for a pulse — a task polling an inbox every four hours is hours late for a message that arrived a minute after its last run, and a task on a short interval burns a whole agent round to discover that nothing arrived. `when` is an optional mapping from a built-in condition name to a number of seconds — "while this holds, run the task again at most this long after its last run":
 
 ```yaml
 - name: feishu-inbox
@@ -239,7 +239,7 @@ uv run --no-sync python3 scripts/check-rant-citations.py    # every citation nam
 `scripts/check-rant-citations.py` answers one question about the instruction prose
 (the built-in task templates, `prompts/*.j2`, `docs/gui-redesign.md`): does every
 citation of a host rant name the public record that landed it? A rant timestamp
-indexes `~/.emrg/rants.jsonl` **on the machine that wrote it**, so it is unresolvable
+indexes `~/.emrg/global/rants.jsonl` **on the machine that wrote it**, so it is unresolvable
 for every other reader; a PR number stays resolvable. It exits `0` when the rule
 holds, `1` on a violation, and `2` when a file in the class cannot be read — `2` is
 not a pass. The class includes `evolution_prompt.md`; the red line around that file
@@ -377,7 +377,7 @@ The step's two failure modes are told apart by **duration**, not by the exit cod
 **The host-side counterpart of the pacing rule.** A competition task's `extra_prompt` states its submission allowance as `n` and its pace in seconds as `interval`, and the competition template fixes that pace as `86400 / (n + 1)` rounded **up**, because a gap shorter than the division allows spends the attempt the ledger is keeping. Nothing measured it, and the reading done by eye came out wrong twice inside one cycle: the **first** `interval = N` a block states is its no-allowance fallback rather than the value it computed, and the blocks that really do lose a second never write the word `floor(` — on this host 19 blocks write it, 17 of those divide evenly so the word decides nothing, while all four that land short state the truncated number by hand. The word and the slip are disjoint sets.
 
 ```bash
-uv run --no-sync python3 scripts/check-task-interval.py            # default: ~/.emrg/tasks.yml
+uv run --no-sync python3 scripts/check-task-interval.py            # default: ~/.emrg/global/tasks.yml
 uv run --no-sync python3 scripts/check-task-interval.py --tasks <path> --quiet
 ```
 
@@ -503,7 +503,7 @@ sibling and is not in that list fails the module instead of sitting silently out
 
 CI runs tests and checks for conflict markers automatically via GitHub Actions (`.github/workflows/test.yml`).
 
-> **Self-evolution from source**: the evolution workspace expects the repo at `~/.emrg/evolution/emrg`. Packaged installs self-heal (clone on demand + auto-bootstrap projects/tasks); source installs should clone there explicitly if you want the evolution daemon to work on this repo.
+> **Self-evolution from source**: the evolution workspace expects the repo at `~/.emrg/global/evolution/emrg`. Packaged installs self-heal (clone on demand + auto-bootstrap projects/tasks); source installs should clone there explicitly if you want the evolution daemon to work on this repo.
 
 ### A test that derives its expectation from what it *wrote* is a POSIX assumption
 
@@ -621,7 +621,7 @@ a downgraded cycle; only the repair needs a writable tier.
 disagreements are safe to discard. Compare the content ids:
 
 ```bash
-cd ~/.emrg/evolution/emrg
+cd ~/.emrg/global/evolution/emrg
 git hash-object <path>            # working tree
 git ls-files -s <path>            # index
 git rev-parse HEAD:<path>         # HEAD
@@ -749,7 +749,7 @@ target resolves inside one of three roots:
   the workspace it is given (issue #1093).
 
 Every other absolute path is refused, and the daemon's own state files are
-refused inside any root (`~/.emrg/config.toml` is *protected*; a write to
+refused inside any root (`~/.emrg/global/config.toml` is *protected*; a write to
 `~/.emrg` itself is refused outright, because it can erase the daemon's data).
 
 Measured 2026-09-16 against `master`: inside the workspace **ALLOW**,

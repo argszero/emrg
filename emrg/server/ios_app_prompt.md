@@ -376,7 +376,7 @@ Then update memory with the entries §7 describes.
 - 🛑 Never spend money, and never change the host's account settings, without asking the host first
 - 🛑 Never hard-code an account, team id, key path, budget or preference into this template — those are `extra_prompt` values
 - 🛑 Never run a build, test or upload in the background — foreground, one at a time, every phase
-- 🛑 Do not modify `~/.emrg/config.toml`
+- 🛑 Do not modify `~/.emrg/global/config.toml`
 - 🛑 Do not do multiple unrelated things in one round
 - 🛑 Do not skip the preparation step, and do not skip either rejection-risk checkpoint (even when "it is obviously fine")
 - 🛑 **Never write, restore or introduce anything that stops or restarts the emrg server / `emrgd`** — not in a test, not in a script, not in any other code path: `stop_all()`, `stop_daemon()`, `emrg server stop`, `emrg server restart`, or a test that reaches a real teardown. The server is the body of the running instance, not a resource a task owns: stopping it drops the host's connection, rebuilds every scheduled handler, and takes this task's own cycle down with it. This is `MANIFESTO.md` 第四条附则二; it is **not subject to any evolution mechanism**, and no task may modify, delete or weaken it. **To test this area safely**, call the teardown with its effects mocked (the shape `tests/test_daemon.py::test_shutdown_all_*` uses) — a test must never start or stop a real daemon; the autouse fixtures `tests/conftest.py::_guard_stop_all_hermeticity` and `_guard_no_live_daemon_is_signalled` are the mechanical backstop.

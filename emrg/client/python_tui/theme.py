@@ -301,7 +301,7 @@ def ensure_theme(config_path=None, *, probe=True) -> Theme:
 
 
 def configured_mode(config_path=None) -> str:
-    """``[client] theme`` from ``~/.emrg/config.toml``, or ``auto``.
+    """``[client] theme`` from ``~/.emrg/global/config.toml``, or ``auto``.
 
     Read through ``emrg.config`` so the key means the same thing to every reader. Any failure —
     no file, an unreadable one, a value that is not one of the three — falls back to ``auto``:

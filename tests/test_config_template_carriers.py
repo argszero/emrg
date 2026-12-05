@@ -1,6 +1,6 @@
 """The first-run ``config.toml`` template has three carriers and one setting set.
 
-``~/.emrg/config.toml`` is created on first run by whichever entry point the host
+``~/.emrg/global/config.toml`` is created on first run by whichever entry point the host
 took, so the same template text is carried by three separate code paths:
 
 * ``emrg/config.py::ensure_config()`` — the CLI / TUI path;

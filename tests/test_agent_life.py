@@ -45,7 +45,7 @@ def _make_server(**llm) -> EmrgServer:
     """A minimal server whose agents log points away from the host's real register.
 
     The shape `tests/test_memory_block_leaves_the_prefix.py::_make_server` uses, and
-    for the same reason: building a prompt must never write `~/.emrg/agents.yml`.
+    for the same reason: building a prompt must never write `~/.emrg/global/agents.yml`.
     """
     server = EmrgServer(LlmConfig(base_url="http://localhost", api_key="test", **llm))
     server._agents_log = Path(tempfile.mkdtemp()) / "agents.yml"
@@ -319,7 +319,7 @@ def test_the_installer_creates_the_judge_row_and_its_directory() -> None:
 
     The assertion that matters is the path one: a writer addressing the *name* the
     register belongs at instead of the file the daemon reads resolves past that
-    redirect into ``~/.emrg/agents.yml``, where the suite's config guard refuses the
+    redirect into ``~/.emrg/global/agents.yml``, where the suite's config guard refuses the
     write and every serving test fails on the aftermath.
     """
     server = _make_server()

@@ -584,7 +584,7 @@ def judge_extra_root(
     if (protected := protected_hit(canonical, as_directory=True)) is not None:
         # By file identity, for the file *and* for any directory above it: on a
         # volume that folds case the string test admitted `~/.EMRG` beside a
-        # protected `~/.emrg/config.toml`, which grants the very files this rule
+        # protected `~/.emrg/global/config.toml`, which grants the very files this rule
         # exists to keep unreachable (#2551, requirement 4).
         return ExtraRootVerdict(canonical, refusal=(
             f"{path!r} would grant {protected!r}, a protected daemon state "

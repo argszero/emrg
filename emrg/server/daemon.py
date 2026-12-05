@@ -448,7 +448,7 @@ def _static_memory_context(data: dict[str, Any]) -> dict[str, Any]:
 
 # The reloadable fields a connected client *displays*, so a revision that moves one
 # of them must be broadcast rather than only logged (issue #1374).
-# Measured before this existed: `vision = true` edited into `~/.emrg/config.toml`
+# Measured before this existed: `vision = true` edited into `~/.emrg/global/config.toml`
 # moved the running daemon's value within the poll interval while every connected
 # client kept the answer from its last frame, because the only two things that
 # report the effective vision are a `pong` and a `model_set` — and a reload is
@@ -3865,7 +3865,7 @@ class EmrgServer:
             await self._send(ws, {"type": "rant_recorded", "ok": True, "count": count})
 
         elif msg_type == "list_rants":
-            # Rant panel (rant 2026-08-13T14:10:14 P4): read ~/.emrg/rants.jsonl,
+            # Rant panel (rant 2026-08-13T14:10:14 P4): read ~/.emrg/global/rants.jsonl,
             # optional status filter (pending/in_progress/completed/"" = all).
             #
             # The store's own reader, not a second copy of it. This branch used to open
@@ -5716,7 +5716,7 @@ class EmrgServer:
                         })
                         continue
                 # A content-filter refusal is not a configuration problem, so the
-                # generic frame's "Check config at ~/.emrg/config.toml" sends the
+                # generic frame's "Check config at ~/.emrg/global/config.toml" sends the
                 # host after the wrong thing. The refusal travels as its own
                 # sentence, which names what happened and which retries were
                 # already spent (rant 2026-09-28T16:58:08, requirement D).
@@ -5750,7 +5750,7 @@ class EmrgServer:
                     # The provider said why: that sentence is the whole remedy.
                     error_text = f"LLM error: {e}"
                 else:
-                    error_text = f"LLM error: {e}. Check config at ~/.emrg/config.toml"
+                    error_text = f"LLM error: {e}. Check config at ~/.emrg/global/config.toml"
                 await self._broadcast(session.session_id, {
                     "error": error_text,
                 })
@@ -6370,7 +6370,7 @@ class EmrgServer:
         a host whose register still carries its pre-rename name would get a second
         file that no reader ever opens, and the suite redirects *that* seam, so a test
         reaching ``serve()`` writes a throwaway register of its own. The name-based
-        call resolved past the redirect into the host's ``~/.emrg/agents.yml``, where
+        call resolved past the redirect into the host's ``~/.emrg/global/agents.yml``, where
         the config guard refused the write — killing the serve task before it
         published its token, so fifteen serving tests across three files failed on
         the aftermath instead of on a message naming this line.
@@ -7782,7 +7782,7 @@ class EmrgServer:
 
         No evolution-workspace filter (rant 2026-08-07T10:48:00): the register holds the
         directories this installation has opened sessions in, and on packaged installs
-        the emrg agent's only path IS ~/.emrg/evolution/emrg — filtering it hid emrg
+        the emrg agent's only path IS ~/.emrg/global/evolution/emrg — filtering it hid emrg
         from /rant entirely.
         """
         entries = self._agents.entries()

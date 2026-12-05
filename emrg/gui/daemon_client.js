@@ -3,7 +3,7 @@
  * daemon_client.js — main 进程内唯一与 emrgd 通信的模块。
  *
  * 协议语义完全对照 emrg/client/daemon_manager.py（Phase 2 参考实现）：
- * - 读 ~/.emrg/emrgd.token（单行 token，0o600）→ ws://127.0.0.1:56031（EMRGD_PORT 常量）→ auth 首帧 → auth_ok
+ * - 读 ~/.emrg/global/emrgd.token（单行 token，0o600）→ ws://127.0.0.1:56031（EMRGD_PORT 常量）→ auth 首帧 → auth_ok
  * - 坏 JSON 帧忽略（对照 daemon_manager.recv R53）
  * - ConnectionClosed 传播 → 触发重连（对照 R11）
  * - auth 失败（auth_ok 前 close）= AuthError 语义（G88：停止自动重试，防无限重连）
@@ -28,7 +28,7 @@ const WebSocket = require("ws");
 
 // Rant 2026-08-20T16:03:31：GUI"工作目录"概念已删除——daemon 运行时文件固定读取
 // 规范位置 ~/.emrg（daemon.py config_dir() = Path.home()/".emrg"；connect.py 无条件
-// 读 ~/.emrg/emrgd.token）。projectDir 参数与 G129 回退逻辑随概念一起清理（#884 后
+// 读 ~/.emrg/global/emrgd.token）。projectDir 参数与 G129 回退逻辑随概念一起清理（#884 后
 // emrgd.token 已是唯一规范位置，回退冗余）。
 const EMRG_GLOBAL = () => path.join(os.homedir(), ".emrg", "global");
 const TOKEN_FILE = () => path.join(EMRG_GLOBAL(), "emrgd.token");
@@ -338,7 +338,7 @@ class DaemonClient {
   // ── 生命周期 ────────────────────────────────────────────
 
   // Rant 2026-08-20T16:03:31：读 token 的权威入口——固定读 daemon 规范位置
-  // ~/.emrg/emrgd.token（#884 后唯一位置）。文件仅含单行 token；端口一律用
+  // ~/.emrg/global/emrgd.token（#884 后唯一位置）。文件仅含单行 token；端口一律用
   // EMRGD_PORT 常量。返回 {token, source, port} 或 null。
   _readPortToken() {
     const tryRead = (file) => {
@@ -785,7 +785,7 @@ class DaemonClient {
       this.logger.warn(`[gui] spawn failed (${spawnErr.message}) — no existing daemon reachable, giving up`);
       throw spawnErr;
     }
-    // spawn 成功：daemon 永远写规范 ~/.emrg/emrgd.token（daemon.py config_dir()），
+    // spawn 成功：daemon 永远写规范 ~/.emrg/global/emrgd.token（daemon.py config_dir()），
     // 权威读取固定该位置（16:03:31）。
     const pt = this._readPortToken();
     if (!pt) throw new Error("token file not written after spawn");

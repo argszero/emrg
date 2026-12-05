@@ -45,8 +45,15 @@ from pathlib import Path
 import pytest
 
 from emrg.client.widgets import _COMMAND_HELP
+from emrg.config import auth_file, config_dir, config_path, logs_dir
+from emrg.home_layout import GLOBAL_DIRNAME
 from emrg.server.daemon import build_tool_registry
-from emrg.server.scheduler import DEFAULT_TASK_RECORD, TASK_TEMPLATES
+from emrg.server.scheduler import (
+    DEFAULT_TASK_RECORD,
+    TASK_TEMPLATES,
+    _task_templates_dir,
+)
+from emrg.tools.file_policy import protected_paths
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 READMES = (REPO_ROOT / "README.md", REPO_ROOT / "README.cn.md")
@@ -73,6 +80,12 @@ _TASK_TYPE_ANCHORS = ("Built-in task types", "内置任务类型")
 
 #: A template's numbered section heading, e.g. `### 1. Look`.
 _PHASE_HEADING = re.compile(r"^### (\d+)\. (\w+)$", re.MULTILINE)
+
+#: A home-level path a document states, e.g. `~/.emrg/global/config.toml`. The migration
+#: into `global/` moved every path EMRG owns, and the prose that named them stayed on the
+#: pre-migration spelling — so a host following the README edited a file the daemon never
+#: reads, and the daemon's own error sentence sent them to the same place (#3323).
+_HOME_PATH = re.compile(r"~/\.emrg/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
 
 
 # ── reading a document ──────────────────────────────────────────────────────
@@ -276,6 +289,73 @@ def subagent_drift(text: str, registered: bool) -> list[str]:
     return []
 
 
+def _under_the_global_root(path: Path) -> str | None:
+    """``path`` spelled the way a document spells it, e.g. ``~/.emrg/global/config.toml``.
+
+    Relative to the root the producer built the path from, never to ``Path.home()``: the
+    suite redirects ``config_dir`` at a scratch tree, so a spelling taken from home would
+    describe a path no producer in that run answers — and the reading would then pass by
+    comparing two different worlds.
+    """
+    try:
+        relative = path.relative_to(config_dir())
+    except ValueError:
+        return None
+    return f"~/.emrg/{GLOBAL_DIRNAME}/{relative.as_posix()}"
+
+
+def home_paths_the_code_derives() -> dict[str, str]:
+    """Every home-level path a document may name, each spelled as its producer spells it.
+
+    The protected five come from the fence's own derivation rather than from a list here,
+    so a document that says where the daemon's state lives is compared with the files the
+    fence refuses. Each of them sits directly in the daemon's state directory, which is
+    why the fence's list plus that directory's own name is the whole spelling.
+    """
+    derived: dict[str, str] = {}
+    for label, path in (
+        ("config file", config_path()),
+        ("task-type templates", _task_templates_dir()),
+        ("evolution workspace", config_dir() / "evolution" / "emrg"),
+        ("log directory", logs_dir()),
+        ("auth file", auth_file()),
+    ):
+        spelled = _under_the_global_root(path)
+        if spelled:
+            derived[label] = spelled
+    for protected in protected_paths():
+        name = Path(protected).name
+        derived[f"{name}, protected"] = f"~/.emrg/{GLOBAL_DIRNAME}/{name}"
+    return derived
+
+
+def home_path_drift(text: str, derived: dict[str, str]) -> list[str]:
+    """Every ``~/.emrg/…`` path the document states must be one the code derives.
+
+    A token passes when it *is* a derived path, sits under one, or is a directory above
+    one — so `~/.emrg/global` and a file inside the template directory both pass, while
+    the pre-migration spelling of a path that moved does not: it is neither.
+    """
+    stated = sorted({match.rstrip("/") for match in _HOME_PATH.findall(text)})
+    if not stated:
+        return ["no ~/.emrg path was found — the reading measured nothing"]
+    known = sorted(set(derived.values()))
+    problems: list[str] = []
+    for token in stated:
+        if any(
+            token == path
+            or token.startswith(path + "/")
+            or path.startswith(token + "/")
+            for path in known
+        ):
+            continue
+        problems.append(
+            f"{token} is named and no producer derives it — the code's own paths are "
+            + ", ".join(known)
+        )
+    return problems
+
+
 # ── the real corpus ─────────────────────────────────────────────────────────
 
 
@@ -331,6 +411,7 @@ def test_no_derived_list_was_left_out_of_the_documents() -> None:
     assert len(TASK_TEMPLATES) > 5
     assert len(template_phases()) > 3
     assert DEFAULT_TASK_RECORD["interval"] > 0
+    assert len(home_paths_the_code_derives()) >= 5
 
 
 # ── the control arms ────────────────────────────────────────────────────────
@@ -454,4 +535,43 @@ def test_an_anchor_that_went_missing_is_reported_not_passed(readme: Path) -> Non
     text = _read(readme)
     stripped = re.sub(r"Tool-calling[^\n]*|工具调用[^\n]*", "", text, count=1)
     problems = tool_drift(stripped, tool_roster())
+    assert problems and "measured nothing" in problems[0]
+
+
+# ── where the documents say EMRG keeps its own files ────────────────────────
+#
+# The migration into `global/` moved every path EMRG owns. The code followed, the fence
+# followed, and the prose did not: both READMEs told a host to put custom task templates
+# in the pre-migration directory, to edit the config at the pre-migration path, and to
+# look for the evolution checkout where it no longer is (#3323). The readings below keep
+# the shape of the ones above — a producer per fact, a control arm apiece — because what
+# drifted was not a number but the location a reader was sent to.
+
+
+@pytest.mark.parametrize("readme", READMES, ids=lambda path: path.name)
+def test_the_home_paths_a_readme_names_are_the_ones_the_code_derives(readme: Path) -> None:
+    problems = home_path_drift(_read(readme), home_paths_the_code_derives())
+    assert not problems, f"{readme.name}: " + "; ".join(problems)
+
+
+@pytest.mark.parametrize("readme", READMES, ids=lambda path: path.name)
+def test_a_pre_migration_home_path_is_reported(readme: Path) -> None:
+    """The direction the defect took: the old spelling must be caught, not the new one."""
+    derived = home_paths_the_code_derives()
+    current = derived["config file"]
+    text = _read(readme)
+    assert current in text, (
+        f"{readme.name} no longer names the config file at {current} — the mutation "
+        "below would rewrite nothing and the arm would pass without measuring"
+    )
+    mutated = text.replace(current, "~/.emrg/config.toml", 1)
+    problems = home_path_drift(mutated, derived)
+    assert any("~/.emrg/config.toml is named" in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize("readme", READMES, ids=lambda path: path.name)
+def test_a_readme_that_names_no_home_path_is_reported_not_passed(readme: Path) -> None:
+    """A document that names none of these paths is unmeasurable, and that is not a pass."""
+    stripped = _HOME_PATH.sub("the agent's own directory", _read(readme))
+    problems = home_path_drift(stripped, home_paths_the_code_derives())
     assert problems and "measured nothing" in problems[0]

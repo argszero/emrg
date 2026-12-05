@@ -143,7 +143,7 @@ def trusted_write_zones() -> list[str]:
     - ``~/.emrg/evolution/.emrg/`` — the evolution module's own data root
       (cycle records under ``memory/``, ``sessions/`` scratch). The evolution
       task runs at ``workspace-write`` with ``workspace`` = the repo checkout
-      (``~/.emrg/evolution/emrg``), so its own record writes to
+      (``~/.emrg/global/evolution/emrg``), so its own record writes to
       ``~/.emrg/evolution/.emrg/memory/*.md`` fall OUTSIDE ``workspace`` and
       would be blocked — a self-regression from PR #1092 (issue #1093). Trust
       this root like the daemon's own ``~/.emrg`` state, so the evolution
