@@ -290,6 +290,7 @@ database is a worse one, because nothing about the verdict tells you it happened
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import os
 import re
@@ -1012,6 +1013,37 @@ def _scratch_root(tmp: str) -> Path:
     return Path(tmp).resolve()
 
 
+@contextlib.contextmanager
+def _scratch_dir(prefix: str):
+    """A scratch directory whose refused removal does not cost the run its answer.
+
+    `tempfile.TemporaryDirectory` deletes its tree on the way out, and an error out of
+    that deletion escapes the `with` - so a host whose sandbox refuses the `chmod` that
+    `tempfile` performs before removing an entry fails the run *after* the suite has
+    already answered. Measured 2026-12-05 on a Windows host at `workspace-write`: two
+    consecutive runs printed `plan: #3322` and then exited 2 with `PermissionError:
+    [WinError 5]` out of `tempfile._resetperms`, each leaving a checkout-sized directory
+    that the same sandbox then refused to delete.
+
+    What the caller needs from that is both halves: the verdict, and the name of the tree
+    that is still there to delete by hand. So the removal is attempted once, and a
+    failure is reported on stderr as a note rather than raised - the measurement does not
+    depend on whether this host can delete a directory, and a note that names the tree is
+    the difference between a leftover someone can clear and one nobody knows about.
+    """
+    path = tempfile.mkdtemp(prefix=prefix)
+    try:
+        yield path
+    finally:
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            print(
+                f"note: scratch tree left in place, delete it by hand: {path} ({exc})",
+                file=sys.stderr,
+            )
+
+
 def _suite_env(worktree: Path) -> dict[str, str]:
     """The environment the suite runs with: the tree under test, and no caches.
 
@@ -1572,7 +1604,7 @@ def _judge_every_step(base: str, heads: list[tuple[int, str]]) -> int:
     red: list[tuple[int, int, str]] = []
     for step, number, commit in steps:
         try:
-            with tempfile.TemporaryDirectory(prefix="emrg-plan-step-") as tmp:
+            with _scratch_dir("emrg-plan-step-") as tmp:
                 passed, summary, tree_sha, _rows = _suite_verdict(
                     commit, _scratch_root(tmp)
                 )
@@ -1717,7 +1749,7 @@ def main(argv: list[str] | None = None) -> int:
         inherited: set[str] = set()
         unstable: set[str] = set()
         try:
-            with tempfile.TemporaryDirectory(prefix="emrg-plan-suite-") as tmp:
+            with _scratch_dir("emrg-plan-suite-") as tmp:
                 passed, summary, tree_sha, failing = _suite_verdict(
                     tip, _scratch_root(tmp), keep
                 )
