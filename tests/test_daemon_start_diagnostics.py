@@ -769,7 +769,7 @@ def test_start_daemon_captures_the_child_stderr_instead_of_discarding_it():
 def test_a_config_failure_at_startup_reaches_emrgd_log(monkeypatch, caplog):
     """The defect the host hit on 2026-09-27, from the outside.
 
-    A stray line appended to `~/.emrg/config.toml` made `load_config()` raise out of
+    A stray line appended to `~/.emrg/global/config.toml` made `load_config()` raise out of
     `main()`. At that moment `_configure_logging()` had run but nothing had *logged*,
     and `_redirect_std_streams()` had already re-pointed this child's own stderr at
     `emrgd-crash.log` — so both channels `_startup_failure_detail` reads came back

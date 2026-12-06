@@ -213,7 +213,7 @@ def test_no_prompt_names_a_placeholder_the_builder_does_not_provide(
 # machine's editor retired for "an instance change", while the author row used a chosen handle
 # (`how2how2how2-arch`) that never rotated. Identity now comes from `task.author_id`, a value
 # in tasks.yml the host edits. The machine and process names stay in the builder's context for
-# *custom* user templates (`~/.emrg/task-templates/`, whose author is the host); the built-in
+# *custom* user templates (`~/.emrg/global/task-templates/`, whose author is the host); the built-in
 # templates must not use them.
 _DAEMON_IDENTITY = re.compile(r"\{\{\s*(?P<name>instance_id|host_name)\s*\}\}")
 

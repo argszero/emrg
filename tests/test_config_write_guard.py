@@ -1,7 +1,7 @@
 """The config-file write guard — measured firing, not merely declared.
 
 `tests/conftest.py::_guard_real_config_files` is the mechanism behind a host red
-line: `~/.emrg/config.toml` is the file whose corruption is on record, where a
+line: `~/.emrg/global/config.toml` is the file whose corruption is on record, where a
 stray appended line made `tomllib` raise at line 48 and the daemon exited during
 startup with the traceback landing in `emrgd-crash.log` rather than in any channel
 a startup-failure report reads. A guard that nothing demonstrates failing is a

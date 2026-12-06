@@ -1,6 +1,6 @@
 """Task-based scheduler — replaces BackgroundThread with independent coroutines.
 
-The file ~/.emrg/tasks.yml is the whole truth: `read_table` is its only reader and
+The file ~/.emrg/global/tasks.yml is the whole truth: `read_table` is its only reader and
 `write_table` its only writer, and a handler reads its own record at every wake
 instead of holding a copy. `reconcile()` starts a handler for an enabled record
 that has none and can do nothing else, so a write cannot disturb a running cycle
@@ -591,7 +591,7 @@ def _silence_deadline(now: float, last_frame_at: float, tool_deadline: float | N
 
 
 #: The table seeded when the file does not exist. `interval` is 600, not the 60 the
-#: old self-heal hardcoded — 600 is what this host actually ran (`~/.emrg/tasks.yml`),
+#: old self-heal hardcoded — 600 is what this host actually ran (`~/.emrg/global/tasks.yml`),
 #: so the seed reproduces the working state rather than a third number.
 DEFAULT_TASK_RECORD: dict = {
     "name": "emrg-task",
@@ -1111,7 +1111,7 @@ def _resolve_task_template(task_type: str) -> Path:
 
     Built-in TASK_TEMPLATES take priority; custom task types (rant
     2026-08-12T18:14:46 P2) fall back to a user template in
-    ``~/.emrg/task-templates/<type>.md``, then to the generic
+    ``~/.emrg/global/task-templates/<type>.md``, then to the generic
     evolution prompt. Pure helper so P2 can unit-test lookup without
     a scheduler instance.
     """
@@ -3346,9 +3346,9 @@ class TaskHandler:
             self._connect_failures = 0
         except (ConnectionRefusedError, FileNotFoundError, OSError) as e:
             # G129 (rant 2026-08-09T08:03:46): 连接失败不得静默吞掉——GUI 测试曾把
-            # 假 token 值写进真实 ~/.emrg/emrgd.token，导致演化周期 10 小时连不上
+            # 假 token 值写进真实 ~/.emrg/global/emrgd.token，导致演化周期 10 小时连不上
             # daemon（WinError 1225）只留下 WARNING。累计失败达到阈值后升级为
-            # ERROR 告警，提示 token 文件可能被外部覆盖（检查 ~/.emrg/emrgd.token）。
+            # ERROR 告警，提示 token 文件可能被外部覆盖（检查 ~/.emrg/global/emrgd.token）。
             self._connect_failures += 1
             port_path = config_dir() / "emrgd.token"
             if self._connect_failures >= self._CONNECT_FAIL_ALERT:
@@ -3780,7 +3780,7 @@ class TaskHandler:
 
 
 class TaskScheduler:
-    """Manages tasks from ~/.emrg/tasks.yml.
+    """Manages tasks from ~/.emrg/global/tasks.yml.
 
     tasks.yml is the only source of truth (rant 2026-09-28T09:54:10). This class keeps
     no copy of it: `read_table` is called whenever the file is needed, `write_table` is

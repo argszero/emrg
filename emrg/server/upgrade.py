@@ -3,7 +3,7 @@
 Design (host-specified boundaries, verbatim intent):
 - The upgrade does NOT download an installer package, but the effect must be
   fully equivalent to "installing the corresponding release installer".
-- The local evolution repo (~/.emrg/evolution/emrg, a git repo with all
+- The local evolution repo (~/.emrg/global/evolution/emrg, a git repo with all
   tags/full history) already has the latest code — upgrade takes it from
   there.
 - The PROGRAM only triggers: query GitHub releases API → delay-filter →

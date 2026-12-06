@@ -15,7 +15,7 @@ class TestGetServerPath:
     """Tests for get_server_path — daemon port/token file path."""
 
     def test_returns_token_file_path(self, monkeypatch, tmp_path):
-        """Returns ~/.emrg/emrgd.token in the config dir."""
+        """Returns ~/.emrg/global/emrgd.token in the config dir."""
         monkeypatch.setattr("emrg.connect.config_dir", lambda: tmp_path)
 
         result = get_server_path()

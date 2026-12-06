@@ -83,4 +83,4 @@ Only `icon.svg` is committed; generated icons are gitignored, built by CI (`bash
 
 ## Configuration
 
-`~/.emrg/config.toml` — `[llm]` sets the default model; each `[[llm.models]]` entry adds a model for `/model`. A logged-in machine uses the configuration service; only the daemon reads or writes it. Template: `DEVELOPMENT.md`.
+`~/.emrg/global/config.toml` — `[llm]` sets the default model; each `[[llm.models]]` entry adds a model for `/model`. A logged-in machine uses the configuration service; only the daemon reads or writes it. Template: `DEVELOPMENT.md`.

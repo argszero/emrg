@@ -31,7 +31,7 @@ Exit codes: 0 a reading was taken; 2 nothing measurable -- no history file under
 (or every one of them unreadable), which is never a pass.
 
     check-batching-share.py                            # the host's whole corpus under ~/.emrg
-    check-batching-share.py ~/.emrg/evolution/emrg/.emrg --since 2026-10-21
+    check-batching-share.py ~/.emrg/global/evolution/emrg/.emrg --since 2026-10-21
     check-batching-share.py --json                     # the same reading for another program
 
 A subject is a **corpus root** -- a directory to walk or one `history_*.jsonl` file -- and is a

@@ -54,7 +54,7 @@ EMRG 是一个关于*自主进化*的实验：一个能帮你写代码的 AI 智
 |---|---|
 | **Electron GUI（主入口）** | 安装即用：首次启动引导配置 API Key；全部 `/` 指令可用；结果面板、Ask/Auto 模式、自进化可见化。GUI 配好即 TUI 可用 |
 | **全功能 TUI + 守护进程** | 流式 Markdown、`/` 自动补全、会话管理、快捷键——跑在常驻的 `emrgd` 守护进程上，随时重连 |
-| **定时任务** | 内置任务类型（`evolution`、`paper`、`open-source`、`free-open-source`、`promote`、`journal`、`competition`、`ios-app`、`feishu`、`self-media`、`life-review`）加自定义类型（提示词模板存 `~/.emrg/task-templates/`）、GUI 设置页增删改 + 热加载、`/trigger` 随时手动触发 |
+| **定时任务** | 内置任务类型（`evolution`、`paper`、`open-source`、`free-open-source`、`promote`、`journal`、`competition`、`ios-app`、`feishu`、`self-media`、`life-review`）加自定义类型（提示词模板存 `~/.emrg/global/task-templates/`）、GUI 设置页增删改 + 热加载、`/trigger` 随时手动触发 |
 | **100% 开源** | MIT 协议——没有围墙，没有厂商锁定。默认英文，提供中文版 |
 
 ---
@@ -175,7 +175,7 @@ TUI 内：`Esc` 中断流式输出，`Ctrl+C` / `exit` 退出（配置与 GUI �
 把 EMRG 指向任意 [Model Context Protocol](https://modelcontextprotocol.io) 服务器，那个服务器发布的工具就加入 EMRG 自己的工具集。
 
 ```toml
-# ~/.emrg/config.toml
+# ~/.emrg/global/config.toml
 [[mcp.servers]]
 name = "desktop"                 # 这个名字成为它每个工具名里的命名空间
 command = "cua-driver"
@@ -233,7 +233,7 @@ EMRG 不只是追赶——它自己追上来。
 每次改动都会通过 `pytest` 和 import 检查验证后才提交。失败的改动会被丢弃；最坏的情况就是回滚。
 
 **它会动我项目的代码吗？**<br>
-不会。自我进化只修改它自己的仓库（`~/.emrg/evolution/emrg`），从不碰你的项目文件。它在你项目上运行的工具，只有你让它运行的那些——而且它做的每处改动都是经过测试、走 PR 评审的。
+不会。自我进化只修改它自己的仓库（`~/.emrg/global/evolution/emrg`），从不碰你的项目文件。它在你项目上运行的工具，只有你让它运行的那些——而且它做的每处改动都是经过测试、走 PR 评审的。
 
 **和 Claude Code 或 Codex 有什么不同？**<br>
 它们是产品。EMRG 是一个关于*闭环进化*的实验——AI 改进 AI。完全开源，无厂商锁定。

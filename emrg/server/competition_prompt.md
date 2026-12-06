@@ -431,7 +431,7 @@ it does.
 - 🛑 Never submit to a competition whose rules text could not be verified (§3.5)
 - 🛑 Never fabricate a score, a rank, or a rule quote — record "unknown" instead
 - 🛑 Never download competition data into the local source tree — use the competition workspace
-- 🛑 Do not modify `~/.emrg/config.toml`
+- 🛑 Do not modify `~/.emrg/global/config.toml`
 - 🛑 Do not do multiple unrelated things in one round
 - 🛑 Do not skip the preparation step (even when "everything looks fine")
 - 🛑 **Never write, restore or introduce anything that stops or restarts the emrg server / `emrgd`** — not in a test, not in a script, not in any other code path: `stop_all()`, `stop_daemon()`, `emrg server stop`, `emrg server restart`, or a test that reaches a real teardown. The server is the body of the running instance, not a resource a task owns: stopping it drops the host's connection, rebuilds every scheduled handler, and takes this task's own cycle down with it. This is `MANIFESTO.md` 第四条附则二; it is **not subject to any evolution mechanism**, and no task may modify, delete or weaken it. **To test this area safely**, call the teardown with its effects mocked (the shape `tests/test_daemon.py::test_shutdown_all_*` uses) — a test must never start or stop a real daemon; the autouse fixtures `tests/conftest.py::_guard_stop_all_hermeticity` and `_guard_no_live_daemon_is_signalled` are the mechanical backstop.

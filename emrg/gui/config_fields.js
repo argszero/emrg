@@ -1,6 +1,6 @@
 "use strict";
 /**
- * config_fields.js — the GUI's half of `~/.emrg/config.toml`: which fields exist, how each is
+ * config_fields.js — the GUI's half of `~/.emrg/global/config.toml`: which fields exist, how each is
  * validated, and how each is written.
  *
  * **Why this module exists.** `main.js` kept a whitelist of five string keys plus `models`, and
