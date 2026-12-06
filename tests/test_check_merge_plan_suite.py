@@ -434,6 +434,38 @@ def test_the_scratch_root_is_one_canonical_spelling(mod, tmp_path: Path) -> None
     assert mod._scratch_root(rough) == tmp_path.resolve()
 
 
+def test_a_refused_scratch_removal_keeps_the_measurement(
+    mod, monkeypatch, capsys
+) -> None:
+    """A host that cannot delete the scratch tree loses the tree, never the answer.
+
+    The failure this pins was measured 2026-12-05 on a Windows host under a
+    `workspace-write` sandbox: `tempfile.TemporaryDirectory` performs a `chmod` before
+    removing an entry, the sandbox refused it, and the `PermissionError` escaped the
+    `with` that wrapped the run - so the gate printed its plan line and exited 2,
+    "could not measure", having already run the suite. The same two runs each left a
+    checkout-sized directory behind. Both directions are asserted here: the block's
+    body still runs and returns through the `with`, and the path it could not remove is
+    named on stderr, because a leftover nobody names is one nobody clears.
+    """
+    real_rmtree = shutil.rmtree
+
+    def refuse(path, *args, **kwargs):
+        raise PermissionError(5, "Access is denied", str(path))
+
+    monkeypatch.setattr(mod.shutil, "rmtree", refuse)
+    reached = False
+    with mod._scratch_dir("emrg-scratch-test-") as scratch:
+        assert Path(scratch).is_dir(), "the body was handed a tree that does not exist"
+        reached = True
+    assert reached, "the refusal escaped the context manager instead of being noted"
+    err = capsys.readouterr().err
+    assert "scratch tree left in place" in err
+    assert scratch in err, "the note must name the tree, or nobody can delete it"
+    monkeypatch.undo()
+    real_rmtree(scratch, ignore_errors=True)
+
+
 def test_every_scratch_path_the_child_is_handed_is_canonical() -> None:
     """The wiring, not the helper: a resolved scratch the call sites ignore is the defect.
 
