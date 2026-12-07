@@ -549,6 +549,11 @@ _DAILY_ARCHIVE_NAME = re.compile(r"^history_\d{6}\.jsonl$")
 #: transcript: which records a content removal took out. See `Session.read_transcript`.
 _HISTORY_DROP_TYPE = "history_drop"
 
+#: How many removed-record descriptors a rewind result may carry. A cut of a long
+#: conversation names thousands of them, which is a frame nobody acts on: every client
+#: that can do anything with the cut rebuilds its view from the file instead.
+_REWIND_DESCRIPTOR_LIMIT = 200
+
 
 def _record_digest(record: dict) -> str:
     """Name a record by its content, so a marker can say which records went away.
@@ -558,6 +563,15 @@ def _record_digest(record: dict) -> str:
     """
     payload = json.dumps(record, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _summary_key(record: dict) -> str:
+    """Name a summary, so a rewrite of the archive can tell whether it survived.
+
+    `compact_id` is what `compact` writes; the timestamp is the fallback for a
+    summary old enough to predate it.
+    """
+    return str(record.get("compact_id") or record.get("timestamp") or "")
 
 
 class Session:
@@ -1140,13 +1154,22 @@ class Session:
                         logger.warning("corrupt line in history.jsonl, skipping")
         return records
 
-    def _archive_records(self) -> tuple[list[dict], set[str], str]:
+    def _archive_records(self) -> tuple[list[dict], set[str], str, list[dict]]:
         """Every record the per-day archives hold, oldest first, and what was taken out.
 
-        The archive is append-only — `append_message` writes it and nothing rewrites it —
-        so it is the one place the whole conversation survives a compaction. Two kinds of
-        line are not transcript records and are separated out here: a `history_drop`
-        marker, which names what a removal took out, and a line that does not parse.
+        The archive is append-only between rewinds — `append_message` writes it, and
+        only `rewind_to` takes anything back out — so it is the one place the whole
+        conversation survives a compaction. Three kinds of line are not transcript
+        records and come back separately: a `history_drop` marker, which names what a
+        removal took out; a `summary`, which stands in for the records it covers; and a
+        line that does not parse.
+
+        A summary is separated because it is not a record of the conversation but a note
+        about it: one is written per compaction, so a long session accumulates hundreds,
+        and the display shows the boundary it is living behind — the summary
+        `history.jsonl` holds — not every boundary the conversation ever had. A rewind
+        still needs them, and `covers_before` is what it reads: a summary is written
+        after the records it covers, so its position cannot say how far back it reaches.
 
         A marker names what it took out in one of two ways. `digests` is the
         content-removal spelling: a handful of records, named one by one. `before` is the
@@ -1165,9 +1188,10 @@ class Session:
                 "session %s: cannot list %s for reading: %s",
                 self.session_id, directory, exc,
             )
-            return [], set(), ""
+            return [], set(), "", []
         records: list[dict] = []
         dropped: set[str] = set()
+        summaries: list[dict] = []
         cut = ""
         for entry in entries:
             if not _DAILY_ARCHIVE_NAME.match(entry.name):
@@ -1197,11 +1221,14 @@ class Session:
                             dropped.update(str(d) for d in parsed.get("digests") or ())
                             cut = max(cut, str(parsed.get("before") or ""))
                             continue
+                        if parsed.get("type") == "summary":
+                            summaries.append(parsed)
+                            continue
                         records.append(parsed)
             except OSError as exc:
                 logger.warning("cannot read %s: %s", entry.name, exc)
                 continue
-        return records, dropped, cut
+        return records, dropped, cut, summaries
 
     def read_transcript(self) -> list[dict]:
         """The conversation as the interface shows it — everything, not only the tail.
@@ -1214,27 +1241,57 @@ class Session:
         The two are joined at the oldest record `history.jsonl` still holds. Everything
         the archive has *before* that instant was summarized away by a compaction and
         belongs in the transcript. Everything from that instant on is taken from
-        `history.jsonl` itself, and that is what keeps a rewind's cut from coming back:
-        a rewind removes a suffix, so the archive's copies of the removed records sit at
-        or after the boundary and are never read. The two writes that can reach further
-        back — `drop_history_records` for a content removal, `clear` for the whole
-        conversation — have no such guarantee, so each names what it took out in a
-        `history_drop` marker, subtracted here: by digest for the records a removal named,
-        by instant for the whole conversation a clear ended.
+        `history.jsonl` itself. That boundary is also why a rewind cuts the archive
+        (`rewind_to`): the join hides the removed records only while they sit at or
+        after it, and a record appended after the cut moves the boundary past them. Two
+        writes remove records rather than truncate — `drop_history_records` for a
+        content removal, `clear` for the whole conversation — and neither can take
+        anything out of an archive, so each names what it took out in a `history_drop`
+        marker, subtracted here: by digest for the records a removal named, by instant
+        for the whole conversation a clear ended.
+
+        A summary never joins that prefix. One is written per compaction, so a long
+        conversation accumulates hundreds of them, and the screen shows the boundary it
+        is living behind — the summary `history.jsonl` holds — not every boundary the
+        conversation ever had. A rewind reads the archive's summaries directly.
 
         A session that has never been compacted reads exactly as `_read_history` does: an
         empty archive, or one whose records all belong to the live window, contributes no
         prefix. Compared as strings, which is chronological for the naive local timestamps
         `append_message` writes.
         """
+        archived, dropped, cut, _summaries = self._archive_records()
+        return self._compose_transcript(archived, dropped, cut)
+
+    def _compose_transcript(
+        self, archived: list[dict], dropped: set[str], cut: str,
+    ) -> list[dict]:
+        """Join the archive's prefix onto `history.jsonl` — `read_transcript`'s read.
+
+        Split out because a rewind needs the same sequence and the same archive reading
+        it came from: composing it twice would mean reading 200 MB of daily archives
+        twice to answer one question.
+        """
         live = self._read_history()
         if not live:
             return []
-        archived, dropped, cut = self._archive_records()
         boundary = next(
             (str(r.get("timestamp", "")) for r in live if r.get("type") != "summary"),
             "",
         )
+        if not boundary:
+            # A rewind can land exactly on a summary, leaving `history.jsonl` holding
+            # nothing else. The summary remembers the boundary the first surviving record
+            # would have given, so the screen keeps what the compaction put behind it
+            # instead of collapsing to that one line.
+            boundary = next(
+                (
+                    str(r.get("covers_before") or "")
+                    for r in reversed(live)
+                    if r.get("type") == "summary"
+                ),
+                "",
+            )
         prefix = [
             r for r in archived
             if boundary
@@ -1245,6 +1302,201 @@ class Session:
         if not dropped:
             return transcript
         return [r for r in transcript if _record_digest(r) not in dropped]
+
+    # ── Rewind ────────────────────────────────────────────────
+
+    def _append_archive_record(self, record: dict) -> None:
+        """Append one record to today's per-day archive, leaving `record` alone.
+
+        `append_message` writes both files in one step because it grows a conversation:
+        one record, appended twice. `compact` replaces records instead, so it rewrites
+        `history.jsonl` whole and owes the archive this one line — the line a rewind
+        later reads a summary back out of.
+        """
+        entry = {"timestamp": record.get("timestamp", "")}
+        entry.update({k: v for k, v in record.items() if k != "timestamp"})
+        daily_path = self._daily_history_path()
+        try:
+            daily_path.parent.mkdir(parents=True, exist_ok=True)
+            _refuse_a_non_regular_subject(daily_path)
+            with open(daily_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except (OSError, NotARegularFile) as exc:
+            # Logged, not raised: the summary is still in `history.jsonl`, so the
+            # conversation is intact. What is lost is the deep history a later rewind
+            # could have rebuilt out of it, and a failed append is not a reason to
+            # abandon the compaction that is already half written.
+            logger.warning(
+                "session %s: cannot record a summary in %s: %s",
+                self.session_id, daily_path.name, exc,
+            )
+
+    def rewind_to(self, index: int) -> tuple[list[dict], list[dict]]:
+        """Cut the conversation at `index` and make the cut stick on disk.
+
+        `index` is a position in the displayed transcript — the sequence `list_history`
+        handed the client — and the record at it goes too.
+
+        What `history.jsonl` keeps is the model's context, not a copy of the screen:
+        the newest summary the cut leaves standing, followed by the records that
+        summary does not cover. The records behind it stay in the per-day archives,
+        where the screen reads them from. Writing the screen back instead is what
+        handed a compaction a transcript it had already summarized away — 80,832
+        records, 26.6 MB, 49 serialized requests and 1,019 s for one compaction
+        (measured 2026-12-07).
+
+        The archives are cut with it. A rewind alone hides the removed records,
+        because the display joins the archive only up to `history.jsonl`'s first
+        record; append one new record and compact again and that boundary moves past
+        the removed region, at which point the archive hands them back.
+
+        Returns the new `history.jsonl` and descriptors naming what the screen lost.
+        Raises IndexError for an index the transcript does not have.
+        """
+        archived, dropped, cut, _summaries = self._archive_records()
+        shown = self._compose_transcript(archived, dropped, cut)
+        if index < 0 or index >= len(shown):
+            raise IndexError(f"record_index {index} out of range (0-{len(shown) - 1})")
+        kept = shown[:index]
+        summary_at = next(
+            (i for i in range(len(kept) - 1, -1, -1) if kept[i].get("type") == "summary"),
+            None,
+        )
+        if summary_at is None:
+            # Nothing stands in for what the screen keeps, so the model reads those
+            # records themselves — the one case that still pays full price, and only for
+            # a conversation the cut took every summary out of.
+            new_history = kept
+        else:
+            summary = kept[summary_at]
+            if not str(summary.get("covers_before") or ""):
+                logger.warning(
+                    "session %s: summary %s carries no covers_before, so the records it "
+                    "stands in for stay out of the model's context after this rewind",
+                    self.session_id, summary.get("compact_id"),
+                )
+            new_history = [summary] + kept[summary_at + 1:]
+
+        left = self._trim_daily_archives(
+            new_history, kept, dropped=dropped, cut=cut,
+        )
+        self._write_history(new_history)
+        self._message_count = sum(
+            1 for r in new_history if r.get("type", "message") == "message"
+        )
+        self._updated_at = datetime.now().isoformat()
+        self._save_meta()
+        logger.info(
+            "session %s: rewound to %d — history.jsonl holds %d record(s), "
+            "%d record(s) left the archives",
+            self.session_id, index, len(new_history), left,
+        )
+        return new_history, [
+            {
+                "record_index": i,
+                "kind": str(r.get("type", "message") or "message"),
+                "role": r.get("role"),
+            }
+            for i, r in enumerate(shown) if i >= index
+        ]
+
+    def _trim_daily_archives(
+        self,
+        new_history: list[dict],
+        kept_display: list[dict],
+        *,
+        dropped: set[str],
+        cut: str,
+    ) -> int:
+        """Take a rewind's cut out of the per-day archives. Returns how many left.
+
+        What survives is decided by position, not by instant. The records the screen
+        keeps are the first `kept_display` visible records of the archive, so the
+        archive keeps that many of them and drops the rest; a summary survives only if
+        the cut left it standing, since any other stands in for records that are gone.
+        A `history_drop` marker always survives: a reader subtracts what it names, so
+        dropping the marker would resurrect a content removal. A line that does not
+        parse survives too — it is not a record, and it is not this rewrite's to lose.
+
+        A day whose lines all survive is not rewritten at all, so a cut made today
+        leaves last month's file with its mtime; the file that holds the cut is written
+        to a temporary beside it and renamed over. A day left with nothing is removed.
+        """
+        standing = {_summary_key(r) for r in new_history if r.get("type") == "summary"}
+        limit = sum(1 for r in kept_display if r.get("type") != "summary")
+        directory = self._history_dir()
+        try:
+            entries = sorted(directory.iterdir())
+        except OSError as exc:
+            logger.warning(
+                "session %s: cannot list %s to cut the archive: %s",
+                self.session_id, directory, exc,
+            )
+            return 0
+        seen = 0
+        removed = 0
+        for entry in entries:
+            if not _DAILY_ARCHIVE_NAME.match(entry.name):
+                continue
+            if non_regular_kind(entry) is not None:
+                continue
+            try:
+                with open(entry, encoding="utf-8") as f:
+                    lines = f.readlines()
+            except OSError as exc:
+                logger.warning("cannot read %s: %s", entry.name, exc)
+                continue
+            survivors: list[str] = []
+            for line in lines:
+                stripped = line.strip()
+                parsed: object = None
+                if stripped:
+                    try:
+                        parsed = json.loads(stripped)
+                    except json.JSONDecodeError:
+                        parsed = None
+                if not isinstance(parsed, dict):
+                    survivors.append(line)
+                    continue
+                kind = parsed.get("type")
+                if kind == _HISTORY_DROP_TYPE:
+                    survivors.append(line)
+                    continue
+                if kind == "summary":
+                    if _summary_key(parsed) in standing:
+                        survivors.append(line)
+                    else:
+                        removed += 1
+                    continue
+                if (cut and str(parsed.get("timestamp", "")) < cut) or (
+                    _record_digest(parsed) in dropped
+                ):
+                    # Already out of the view; the marker that hides it stays.
+                    survivors.append(line)
+                    continue
+                if seen < limit:
+                    seen += 1
+                    survivors.append(line)
+                else:
+                    removed += 1
+            if len(survivors) == len(lines):
+                continue
+            if not survivors:
+                try:
+                    entry.unlink()
+                except OSError as exc:
+                    logger.warning("cannot remove %s: %s", entry.name, exc)
+                continue
+            staging = entry.with_name(entry.name + ".cut")
+            try:
+                _refuse_a_non_regular_subject(staging)
+                with open(staging, "w", encoding="utf-8") as f:
+                    f.writelines(survivors)
+                staging.replace(entry)
+            except (OSError, NotARegularFile) as exc:
+                logger.warning("cannot rewrite %s: %s", entry.name, exc)
+                staging.unlink(missing_ok=True)
+        return removed
 
     def _input_history_path(self) -> Path:
         """Where the prompts the host typed are kept, per session (issue #2349)."""
@@ -1445,10 +1697,21 @@ class Session:
             "content": summary,
             "compact_id": f"c_{self._compact_count + 1:03d}",
             "compacted_message_count": len(compacted),
+            # The instant the records this summary stands in for end. Position cannot
+            # say it: the summary is written after those records, and the retained tail
+            # was written after them too, so a reader comparing instants would call the
+            # tail covered as well. This is the boundary the display would otherwise read
+            # off the first record left behind, remembered because a rewind can take that
+            # record away and leave the summary alone in `history.jsonl`.
+            "covers_before": str(recent[0].get("timestamp", "")) if recent else "",
         }
 
         new_history = [summary_record] + recent
         self._write_history(new_history)
+        # The summary belongs in the per-day archive like every other record: a later
+        # rewind builds the model's context back out of one, and this write is the only
+        # one that bypasses `append_message`, which is what puts records there.
+        self._append_archive_record(summary_record)
 
         # Recompute message_count from the surviving records — compact replaces
         # the compacted messages with one summary, so the count must shrink with
