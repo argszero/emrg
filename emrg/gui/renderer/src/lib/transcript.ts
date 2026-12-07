@@ -44,7 +44,14 @@ export interface ToolRow {
    * 呈现统一走 `formatToolArguments`，它是最终的兜底。
    */
   arguments?: unknown;
-  /** 仅成功且提供 elapsed 时记录（chat.js 只在 ok 时写 dataset.elapsed，供合并组摘要求和） */
+  /**
+   * 这次调用花掉的秒数，取自 daemon 的 `tool_end.elapsed`（失败的那种调用也有）。
+   *
+   * 它与成败无关：daemon 在同一处无条件量它（`daemon.py:6110`），记录与结束帧两处都带
+   * （`:6120`、`:6143`）。曾经只记成功的那些，于是失败的调用在屏幕上一个字的时间都没有——
+   * 宿主 2026-12-07 要的是「每条执行完成都看得到耗时」。合并组摘要也照样把它加进去：
+   * 失败那一次花掉的秒数是真的花掉了。
+   */
   elapsed?: number;
   /**
    * 这一行开始执行的那一刻（epoch ms），取自 daemon 的 `tool_start.started_at`。
@@ -690,8 +697,10 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
       if (!found) return;
       const ok = !data.error;
       found.row.status = ok ? "done" : "failed";
-      // rant 21:08：spinner 停止（数据层 = status 切换）；耗时只在 ok 时记录
-      if (ok && data.elapsed !== undefined) found.row.elapsed = data.elapsed;
+      // rant 21:08：spinner 停止（数据层 = status 切换）。耗时不再看 ok：daemon 量的是
+      // 「这次调用花了多久」，成与败都量、都发，客户端扔掉它只会让失败的那条行少一段
+      // 宿主想看的信息（宿主 2026-12-07）。
+      if (data.elapsed !== undefined) found.row.elapsed = data.elapsed;
       if (data.content) found.row.content = data.content;
       // 该行在合并组内 → 更新组摘要（数量 + 总耗时）与收起状态
       if (found.rowIdx !== null) {

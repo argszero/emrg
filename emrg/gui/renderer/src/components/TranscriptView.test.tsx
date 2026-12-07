@@ -548,7 +548,7 @@ describe("TranscriptView", () => {
     expect(row.textContent).not.toContain("(");
   });
 
-  it("失败工具行：failed label（tool.failText）且无耗时", () => {
+  it("失败工具行：failed label（tool.failText），耗时照显示（宿主 2026-12-07）", () => {
     const store = createTranscriptStore({ t: (k) => k });
     store.handleToolStart({ tool_call_id: "t1", tool_name: "bash", request_id: "r1" }, "s1");
     store.handleToolEnd({ tool_call_id: "t1", tool_name: "bash", elapsed: 9.9, error: "boom" }, "s1");
@@ -556,7 +556,66 @@ describe("TranscriptView", () => {
     const row = container.querySelector(".tool-row")!;
     expect(row).toHaveClass("failed");
     expect(screen.getByText("这一步没成功，我换个方法试试")).toBeInTheDocument();
-    expect(container.querySelector(".tool-time")).not.toBeInTheDocument();
+    // 失败也是「执行完成」：这一行花掉的 9.9 秒照样挂在自己身上，不因为没成功就吞掉。
+    expect(row.querySelector(".tool-time")!.textContent).toBe("· 9.9s");
+  });
+
+  it("单条工具调用在跑的时候也显示计时，结束后停在 daemon 报的数（宿主 2026-12-07）", () => {
+    vi.useFakeTimers();
+    try {
+      const store = createTranscriptStore({ t: (k) => k });
+      // daemon 的 `tool_start.started_at` 是 epoch 秒
+      const startedAt = Date.now() / 1000;
+      act(() => {
+        store.handleToolStart(
+          {
+            tool_call_id: "t1",
+            tool_name: "subagent",
+            request_id: "r1",
+            call_label: "(1/4) ",
+            started_at: startedAt,
+          },
+          "s1",
+        );
+      });
+      const { container } = setup(store, "s1");
+      const row = container.querySelector(".tool-row")!;
+      // 一条调用不成组：组表头（带耗时的那一行）在只有一行时根本不出现，所以时间只可能
+      // 挂在这一行上——否则宿主看到的是一条「正在…」跑着、一个字都不动的行。
+      expect(container.querySelector(".tool-group-summary")).toBeNull();
+      const timeOf = (): string | null => row.querySelector(".tool-time")?.textContent ?? null;
+      expect(timeOf()).toBe("· 0.0s");
+      // 一格一格推，每格都要求正好加 0.1（一次推 1.2 秒只能证明「推得够远」）
+      for (let k = 1; k <= 5; k += 1) {
+        act(() => {
+          vi.advanceTimersByTime(TOOL_GROUP_TICK_MS);
+        });
+        expect(timeOf(), `第 ${k} 格`).toBe(`· ${(k / 10).toFixed(1)}s`);
+      }
+      // 结束：daemon 量出来的 elapsed 顶上来，本地推算消失，定时器跟着清掉
+      act(() => {
+        store.handleToolEnd(
+          { tool_call_id: "t1", tool_name: "subagent", elapsed: 1.5, content: "" },
+          "s1",
+        );
+      });
+      expect(timeOf()).toBe("· 1.5s");
+      expect(vi.getTimerCount(), "结束后不应留常驻定时器").toBe(0);
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(timeOf()).toBe("· 1.5s");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("没有起点的单行在跑也不显示时间（老帧与重放，不拿 0 充数）", () => {
+    const store = createTranscriptStore({ t: (k) => k });
+    store.handleToolStart({ tool_call_id: "t1", tool_name: "bash", request_id: "r1" }, "s1");
+    const { container } = setup(store, "s1");
+    expect(container.querySelector(".tool-row")).toHaveClass("running");
+    expect(container.querySelector(".tool-time")).toBeNull();
   });
 
   it("连续工具合并组：新组默认收起，摘要带最后一行，收起只由点击决定（#2980 / rant 2026-10-17T19:23:08）", () => {
@@ -1059,7 +1118,7 @@ describe("#2980：组摘要的四种缺省", () => {
   it("已量过的行为零、在跑的行有起点 → 时间照样出现（旧版把它算作「一行都没量过」）", () => {
     const store = createTranscriptStore({ t: (k) => k });
     store.handleToolStart({ tool_call_id: "a", tool_name: "bash", request_id: "r1" }, "s1");
-    // 没带 elapsed 的结束帧（失败/取消）：这一行什么都没量到，但它让下一行能并进组
+    // 没带 elapsed 的结束帧（取消，或老记录）：这一行什么都没量到，但它让下一行能并进组
     store.handleToolEnd({ tool_call_id: "a", tool_name: "bash", content: "" }, "s1");
     store.handleToolStart(
       { tool_call_id: "b", tool_name: "read", request_id: "r1", started_at: 1_000 },

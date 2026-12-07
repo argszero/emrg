@@ -354,7 +354,8 @@ pre.tool-detail-body {
   margin: 0 0 6px 2px;
 }
 
-/* rant 21:28:49：工具耗时（成功时 label 后 · 3.2s） */
+/* rant 21:28:49：工具耗时（label 后 · 3.2s）——还在跑就往上走，结束了停在 daemon 报的数，
+   失败的调用一样有（宿主 2026-12-07） */
 .tool-time {
   font-size: var(--fs-aux);
   color: var(--text-3);
