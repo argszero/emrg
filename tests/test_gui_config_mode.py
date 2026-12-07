@@ -101,7 +101,11 @@ def _drive(tmp_path: Path, mode: int | None) -> dict:
         os.chmod(target, mode)
     before = None if mode is None else os.stat(target).st_mode & 0o777
 
-    harness = tmp_path / "harness.js"
+    #: A ``.cjs`` name, not ``.js``: node decides a ``.js`` file's module type by walking up
+    #: from it to the nearest ``package.json``, which takes the walk out of ``tmp_path``. A
+    #: ``"type": "module"`` manifest above the temp root would therefore make this CommonJS
+    #: harness an ES module. A ``.cjs`` file is CommonJS whatever its ancestors declare.
+    harness = tmp_path / "harness.cjs"
     harness.write_text(
         _HARNESS
         % {

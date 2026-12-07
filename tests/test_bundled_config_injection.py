@@ -162,7 +162,12 @@ def _render_js_carrier(path: Path) -> str:
     judge of it.
     """
     node = _node()
-    harness = path.parent / "_render_template.js"
+    #: A ``.cjs`` name, not ``.js``: node decides a ``.js`` file's module type by walking up
+    #: from it to the nearest ``package.json``, and ``tmp_path`` sits under the system temp
+    #: root — so a ``"type": "module"`` manifest anywhere above the test turns this CommonJS
+    #: harness into an ES module and the reading becomes a fact about the host rather than
+    #: about the carrier. A ``.cjs`` file is CommonJS whatever its ancestors declare.
+    harness = path.parent / "_render_template.cjs"
     harness.write_text(_JS_READ, encoding="utf-8")
     result = subprocess.run(
         [node, str(harness), str(path)],
