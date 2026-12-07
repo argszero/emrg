@@ -977,19 +977,43 @@ function ToolRowView({
   t,
   store,
   sid,
+  nowMs,
 }: {
   row: ToolRow;
   t: TranslateFn;
   store: TranscriptStore;
   sid: string | null;
+  /** 组内由 `ToolGroupView` 传下来（它已经为一个在跑的组挂了定时器）；单独立着的行没有这个值。 */
+  nowMs?: number;
 }) {
   const phrases = toolPhrases(row.toolName, t);
   const label =
     row.status === "running" ? phrases.doing : row.status === "done" ? phrases.done : t("tool.failText");
   const ok = row.status === "done";
-  const timeText = ok && row.elapsed !== undefined ? `· ${row.elapsed.toFixed(1)}s` : null;
+  // 运行中的一行自带秒表。一条调用不成组（组要两行才立表头），所以它的时间只可能挂在
+  // 自己身上；宿主看到的是「(1/4) subagent 正在…」这一行在跑，却没有任何数字在动。
+  // 起点来自 daemon 的 `tool_start.started_at`，结束时 daemon 报的 `elapsed` 顶上来——
+  // 与组表头同一条规则：本地推算只活在运行期间（rant 2026-11-19T09:31:00）。
+  const liveStartMs = row.status === "running" ? row.startedAtMs : undefined;
+  // 组内的在跑行由组表头那个定时器带着重渲染（`nowMs` 从组传下来），自己再不挂一个；
+  // 单独立着的行没有组，才自走秒表。一个在跑的组因此仍然只有一个定时器。
+  const ticksItself = liveStartMs !== undefined && nowMs === undefined;
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!ticksItself) return;
+    const id = setInterval(() => tick((n) => n + 1), TOOL_GROUP_TICK_MS);
+    return () => clearInterval(id);
+  }, [ticksItself]);
+  // 每条执行都带一个数：还在跑就按起点往上走，结束了就换成 daemon 量出来的那个——
+  // 失败的调用同样结束过、同样花了这些秒（宿主 2026-12-07）。
+  const timeText =
+    row.elapsed !== undefined
+      ? `· ${row.elapsed.toFixed(1)}s`
+      : liveStartMs !== undefined
+        ? `· ${Math.max(0, ((nowMs ?? Date.now()) - liveStartMs) / 1000).toFixed(1)}s`
+        : null;
   const title =
-    ok && row.elapsed !== undefined ? t("chat.elapsed", { s: row.elapsed.toFixed(1) + "s" }) : undefined;
+    row.elapsed !== undefined ? t("chat.elapsed", { s: row.elapsed.toFixed(1) + "s" }) : undefined;
   const content = row.content || "";
   const truncated = content.length > 2000 ? content.slice(0, 2000) + "…" : content;
   // rant 2026-09-30T09:17:54 → #1787：折叠行 = 工具名称 + intent（与 TUI 一致），
@@ -1049,10 +1073,12 @@ function ToolRowView({
   );
 }
 
-/** 组表头耗时的刷新节奏：只要组里还有工具在跑，每 0.1 秒往上走一格（rant 2026-11-19T09:31:00）。
+/** 工具耗时的刷新节奏：只要还有工具在跑，每 0.1 秒往上走一格（rant 2026-11-19T09:31:00）。
  *
- * 定时器住在组自己身上，不在 Shell：0.1 秒的刷新只重渲染这一个组，整屏不动。组内全部
- * 结束后 effect 清掉定时器，数字停在最终值，不留常驻定时器。
+ * 两处各挂一个定时器，各算一段：组表头（`ToolGroupView`）算组内所有在跑的行之和，
+ * 单行（`ToolRowView`）算自己——一条调用不成组，它的时间只可能挂在自己身上。
+ * 定时器住在被刷新的那个东西身上，不在 Shell：0.1 秒的刷新只重渲染这一行或这一个组，
+ * 整屏不动。跑完 effect 清掉定时器，数字停在 daemon 报的值，不留常驻定时器。
  */
 export const TOOL_GROUP_TICK_MS = 100;
 
@@ -1097,7 +1123,7 @@ function ToolGroupView({
       </div>
       <div className="tool-group-rows">
         {group.rows.map((row) => (
-          <ToolRowView key={row.callId} row={row} t={t} store={store} sid={sid} />
+          <ToolRowView key={row.callId} row={row} t={t} store={store} sid={sid} nowMs={nowMs} />
         ))}
       </div>
     </div>

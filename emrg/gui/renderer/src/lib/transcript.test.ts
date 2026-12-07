@@ -364,13 +364,13 @@ describe("clear / clearTyping / 行交互", () => {
     expect(rowByCallId(s.getEntries("s1"), "t1")!.outputExpanded).toBe(true);
   });
 
-  it("失败的工具行不记录耗时（供合并组摘要求和时为 0）", () => {
+  it("失败的工具行同样记录耗时（它也真的花了这些秒，宿主 2026-12-07）", () => {
     const s = store();
     s.handleToolStart({ tool_call_id: "t1", tool_name: "bash", request_id: "r1" }, "s1");
     s.handleToolEnd({ tool_call_id: "t1", tool_name: "bash", elapsed: 9.9, content: "", error: "boom" }, "s1");
     const row = rowByCallId(s.getEntries("s1"), "t1")!;
     expect(row.status).toBe("failed");
-    expect(row.elapsed).toBeUndefined();
+    expect(row.elapsed).toBe(9.9);
   });
 
   it("订阅机制：变更通知 + 版本号递增", () => {
