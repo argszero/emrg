@@ -3354,8 +3354,9 @@ class TestWSHistoryRecords:
         must not. The rewind rewrote `history.jsonl`; that file is shared.
 
         So the frame names each removed record by its absolute position and its kind
-        (`kept_count` says where the surviving history now ends), and it goes to every
-        connection subscribed to the session. The second connection here never asked
+        (`kept_count` says where the surviving screen ends, and `rewritten_count` how
+        many records `history.jsonl` now holds), and it goes to every connection
+        subscribed to the session. The second connection here never asked
         for the rewind — it only subscribed — and must still be told.
         """
         async def _test():
@@ -3415,6 +3416,109 @@ class TestWSHistoryRecords:
                             {"record_index": 1, "kind": "message", "role": "assistant"},
                             {"record_index": 2, "kind": "message", "role": "user"},
                         ], frame
+                finally:
+                    await cleanup()
+        asyncio.run(_test())
+
+    def test_a_rewind_says_what_the_screen_keeps_and_what_the_file_holds(self):
+        """Both counts, on a cut that leaves a summary standing between them.
+
+        2026-12-07: `history.jsonl` holds the model's context — the newest surviving
+        summary and the records it does not cover — while the screen keeps every row
+        up to the cut. `kept_count` is where the screen ends and `rewritten_count` is
+        how many records the file holds, so a client can tell the rows it still shows
+        from what the model will read. Nothing asserted the second number: an edit
+        that dropped it, or filled it from the screen's list, passed the suite.
+        """
+        async def _test():
+            with tempfile.TemporaryDirectory() as tmp:
+                cwd = Path(tmp)
+                sid = "s_rewind_two_counts"
+                self._seed(cwd, sid, [
+                    {"type": "message", "role": "user", "content": "one",
+                     "timestamp": "2026-09-20T00:00:01"},
+                    {"type": "message", "role": "assistant", "content": "two",
+                     "timestamp": "2026-09-20T00:00:02"},
+                    {"type": "summary", "content": "summary of one and two",
+                     "covers_before": "2026-09-20T00:00:01",
+                     "timestamp": "2026-09-20T00:00:03"},
+                    {"type": "message", "role": "user", "content": "three",
+                     "timestamp": "2026-09-20T00:00:04"},
+                ])
+                _, _, cleanup = await _boot_server(cwd)
+                try:
+                    ws = await connect_to_server()
+                    try:
+                        await ws.send(json.dumps({
+                            "type": "rewind_session", "session_id": sid,
+                            "cwd": str(cwd), "record_index": 3,
+                        }))
+                        while True:
+                            frame = json.loads(
+                                await asyncio.wait_for(ws.recv(), timeout=5))
+                            if frame.get("type") == "rewind_result":
+                                break
+                    finally:
+                        await ws.close()
+
+                    assert frame.get("ok") is True, frame
+                    assert frame["kept_count"] == 3, frame
+                    assert frame["removed_count"] == 1, frame
+                    assert frame["rewritten_count"] == 1, frame
+                    from emrg.session import Session
+                    held = Session(sid, cwd)._read_history()
+                    assert len(held) == frame["rewritten_count"], (held, frame)
+                    assert [r.get("type") for r in held] == ["summary"], held
+                finally:
+                    await cleanup()
+        asyncio.run(_test())
+
+    def test_a_cut_past_the_descriptor_limit_keeps_the_count_and_drops_the_list(self):
+        """Both sides of the cap: 200 descriptors travel, 201 do not.
+
+        The list names every removed row, and a cut of a long conversation names
+        thousands of them — a frame nobody acts on, because every client that can do
+        anything with a rewind rebuilds from the file. Above the limit the count still
+        says how many left, so dropping the list loses nothing a client needs. Nothing
+        asserted either branch: raising the limit to infinity left the suite green.
+        """
+        async def _test():
+            with tempfile.TemporaryDirectory() as tmp:
+                cwd = Path(tmp)
+
+                def seed(sid: str, count: int) -> None:
+                    self._seed(cwd, sid, [
+                        {"type": "message", "role": "user", "content": f"msg {i}",
+                         "timestamp": f"2026-09-21T{i // 60:02d}:{i % 60:02d}:00"}
+                        for i in range(count)
+                    ])
+
+                seed("s_rewind_at_limit", 210)
+                seed("s_rewind_over_limit", 211)
+                _, _, cleanup = await _boot_server(cwd)
+                try:
+                    ws = await connect_to_server()
+                    try:
+                        async def rewind(sid: str) -> dict:
+                            await ws.send(json.dumps({
+                                "type": "rewind_session", "session_id": sid,
+                                "cwd": str(cwd), "record_index": 10,
+                            }))
+                            while True:
+                                frame = json.loads(
+                                    await asyncio.wait_for(ws.recv(), timeout=5))
+                                if frame.get("type") == "rewind_result":
+                                    return frame
+
+                        at_limit = await rewind("s_rewind_at_limit")
+                        over_limit = await rewind("s_rewind_over_limit")
+                    finally:
+                        await ws.close()
+
+                    assert at_limit["removed_count"] == 200, at_limit
+                    assert len(at_limit["removed"]) == 200, at_limit["removed_count"]
+                    assert over_limit["removed_count"] == 201, over_limit
+                    assert "removed" not in over_limit, over_limit.get("removed")
                 finally:
                     await cleanup()
         asyncio.run(_test())
