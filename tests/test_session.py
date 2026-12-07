@@ -1088,6 +1088,36 @@ class TestReadTranscript:
                 {"type": "message", "role": "user", "content": f"msg {i}"}
             )
 
+    @staticmethod
+    def _say_more(session, start: int, count: int) -> None:
+        """Append `count` messages numbered from `start`, the way `_say` does."""
+        for i in range(start, start + count):
+            session.append_message(
+                {"type": "message", "role": "user", "content": f"msg {i}"}
+            )
+
+    @staticmethod
+    def _index_of(session, content: str) -> int:
+        """Where a record sits in the displayed transcript — a rewind point."""
+        return next(
+            i for i, r in enumerate(session.read_transcript())
+            if r.get("content") == content
+        )
+
+    def _two_compactions_and_a_tail(self, tmp_path):
+        """The shape a long session has: a summary behind a summary, then a tail.
+
+        120 messages, compacted at 100 keeping 60 and again keeping 40, so the live
+        file is `[summary 40..79] + msg 80..119` and the screen is `msg 0..79`, that
+        summary, `msg 80..119` — 121 records, one more than a rewind point can be.
+        """
+        session = Session.create(tmp_path)
+        self._say(session, 100)
+        session.compact("summary of 0..39", keep_recent=60)
+        self._say_more(session, 100, 20)
+        session.compact("summary of 40..79", keep_recent=40)
+        return session
+
     def test_a_session_that_was_never_compacted_reads_as_the_model_does(self, tmp_path):
         session = Session.create(tmp_path)
         self._say(session, 4)
@@ -1126,13 +1156,129 @@ class TestReadTranscript:
         self._say(session, 10)
         session.compact("the last three kept", keep_recent=3)
 
-        # The write the rewind handler makes: keep what the client was shown, up to the
-        # cut, and rewrite history.jsonl from it.
-        session._write_history(session.read_transcript()[:5])
+        session.rewind_to(5)
 
         assert [r["content"] for r in session.read_transcript()] == [
             f"msg {i}" for i in range(5)
         ]
+        assert [r["content"] for r in session._archive_records()[0]] == [
+            f"msg {i}" for i in range(5)
+        ]
+
+    def test_a_rewind_keeps_the_summary_and_the_records_after_it(self, tmp_path):
+        """The cut leaves the model the newest summary, not the whole transcript.
+
+        2026-12-07: a rewind wrote the displayed transcript back into
+        `history.jsonl`, 80,832 records and 26.6 MB of it, and the next compaction
+        summarized that — 49 serialized requests, 1,019 s. What the model needs is
+        the boundary it was already living behind plus what came after it.
+        """
+        session = self._two_compactions_and_a_tail(tmp_path)
+        assert len(session.read_transcript()) == 121
+        point = self._index_of(session, "msg 100")
+        assert point == 101
+
+        new_history, removed = session.rewind_to(point)
+
+        assert len(removed) == 20
+        assert session._read_history() == new_history
+        assert [r.get("type") for r in new_history] == ["summary"] + ["message"] * 20
+        assert [r["content"] for r in new_history[1:]] == [
+            f"msg {i}" for i in range(80, 100)
+        ]
+        shown = session.read_transcript()
+        assert [r["content"] for r in shown if r.get("type") != "summary"] == [
+            f"msg {i}" for i in range(100)
+        ]
+        assert [r.get("type") for r in shown].count("summary") == 1
+
+    def test_the_cut_takes_the_older_summaries_and_records_out_of_the_archive(
+        self, tmp_path,
+    ):
+        """What `history.jsonl` drops from the model, the archive drops too."""
+        session = self._two_compactions_and_a_tail(tmp_path)
+        session.rewind_to(self._index_of(session, "msg 100"))
+
+        archived, _dropped, _cut, summaries = session._archive_records()
+        assert [r["content"] for r in archived] == [
+            f"msg {i}" for i in range(100)
+        ]
+        assert len(summaries) == 1
+        assert "40..79" in summaries[0]["content"]
+
+    def test_a_rewind_that_leaves_only_the_summary_keeps_the_screen_behind_it(
+        self, tmp_path,
+    ):
+        """A cut on the summary row itself: the summary says how far back it reaches.
+
+        `history.jsonl` then holds a summary and nothing else, so the boundary the
+        display reads off its first record is gone. `covers_before` is what keeps the
+        screen from collapsing to that one line.
+        """
+        session = self._two_compactions_and_a_tail(tmp_path)
+        point = self._index_of(session, "summary of 40..79")
+        assert point == 80
+
+        new_history, _removed = session.rewind_to(point + 1)
+
+        assert len(new_history) == 1
+        assert new_history[0]["type"] == "summary"
+        shown = session.read_transcript()
+        assert [r["content"] for r in shown if r.get("type") != "summary"] == [
+            f"msg {i}" for i in range(80)
+        ]
+
+    def test_a_second_rewind_does_not_stack_summaries(self, tmp_path):
+        session = self._two_compactions_and_a_tail(tmp_path)
+        session.rewind_to(self._index_of(session, "msg 100"))
+
+        session.rewind_to(self._index_of(session, "msg 90"))
+
+        records = session._read_history()
+        assert [r.get("type") for r in records].count("summary") == 1
+        assert [r["content"] for r in records[1:]] == [
+            f"msg {i}" for i in range(80, 90)
+        ]
+
+    def test_a_rewound_away_tail_does_not_return_after_the_next_compaction(
+        self, tmp_path,
+    ):
+        """The archive has to be cut, or the next compaction hands the tail back.
+
+        A rewind on its own hides the removed records: the display joins the archive
+        only up to `history.jsonl`'s first record. Put a record after the cut and
+        compact again, and that boundary moves past the region the archive still
+        holds — the records return as prefix, a cut undoing itself.
+        """
+        session = Session.create(tmp_path)
+        self._say(session, 10)
+        session.rewind_to(4)
+        self._say_more(session, 10, 4)
+        session.compact("the four after the cut", keep_recent=2)
+
+        contents = [
+            r["content"] for r in session.read_transcript()
+            if r.get("type") != "summary"
+        ]
+        assert contents == [f"msg {i}" for i in range(4)] + [
+            f"msg {i}" for i in range(10, 14)
+        ]
+
+    def test_a_rewind_does_not_resurrect_a_record_dropped_for_its_content(
+        self, tmp_path,
+    ):
+        """A drop marker outlives the rewrite, or the record it hides comes back."""
+        session = Session.create(tmp_path)
+        self._say(session, 10)
+        session.compact("the last three kept", keep_recent=3)
+        assert session.drop_history_records([1]) == 1
+
+        session.rewind_to(4)
+
+        assert [r["content"] for r in session.read_transcript()] == [
+            "msg 0", "msg 2", "msg 3", "msg 4"
+        ]
+        assert session._archive_records()[1], "the drop marker was rewritten away"
 
     def test_a_record_removed_for_its_content_does_not_come_back(self, tmp_path):
         session = Session.create(tmp_path)

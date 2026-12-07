@@ -110,6 +110,7 @@ from emrg.protocol import (
 )
 from emrg.session import (
     Session,
+    _REWIND_DESCRIPTOR_LIMIT,
     is_safe_session_id,
     last_n_messages,
     records_to_messages,
@@ -4493,53 +4494,41 @@ class EmrgServer:
                 })
                 return
             session = self._get_or_create_session(session_id, Path(cwd))
-            # The same sequence the client was handed by `list_history` (#3283), so a
-            # rewind point picked off the displayed transcript is the one cut here. A
-            # cut inside the compacted region is the honest meaning of rewinding there:
-            # those records go back into `history.jsonl`, and the file then starts with
-            # a message rather than a summary, which is what makes the transcript read
-            # agree with it afterwards.
-            records = session.read_transcript()
-            if record_index < 0 or record_index >= len(records):
-                await self._send(ws, {
-                    "type": "rewind_result",
-                    "error": f"record_index {record_index} out of range (0-{len(records)-1})",
-                })
+            # The rewind point is a position in the sequence `list_history` handed the
+            # client (#3283), so a point picked off the displayed transcript is the one
+            # cut here. The cut itself belongs to the session: what `history.jsonl` must
+            # hold afterwards is the model's context — the newest surviving summary and
+            # the records it does not cover — and writing the display back instead is
+            # what handed a compaction a transcript it had already summarized away.
+            try:
+                truncated, removed = session.rewind_to(record_index)
+            except IndexError as exc:
+                await self._send(ws, {"type": "rewind_result", "error": str(exc)})
                 return
-            # Truncate: keep records up to (not including) record_index
-            truncated = records[:record_index]
-            session._write_history(truncated)
-            # Update meta
-            session._message_count = sum(
-                1 for r in truncated if r.get("type") == "message"
-            )
-            session._updated_at = datetime.now().isoformat()
-            session._save_meta()
             # What the cut removed, not only how much (#2351, item 2). A count alone
             # let the requesting client drop its last N rows and nothing else: a
             # client that reconnects, or a second client watching this session, had
             # no way to apply the same cut and so drifted from the live view. The
             # descriptors name each removed record by its absolute position and its
             # kind, which is enough for a receiver holding the same history to
-            # identify the rows; `kept_count` says where the surviving transcript
-            # now ends.
-            removed = [
-                {
-                    "record_index": i,
-                    "kind": str(r.get("type", "message") or "message"),
-                    "role": r.get("role"),
-                }
-                for i, r in enumerate(records) if i >= record_index
-            ]
+            # identify the rows. Past `_REWIND_DESCRIPTOR_LIMIT` they are left out
+            # instead: every client that can act on a cut reloads the transcript from
+            # the file, and a list of eighty thousand rows is a frame nobody reads.
             frame = {
                 "type": "rewind_result",
                 "session_id": session_id,
                 "ok": True,
                 "record_index": record_index,
-                "kept_count": len(truncated),
+                # Where the surviving transcript ends on screen: the cut took
+                # everything from `record_index` on. The model keeps less — the
+                # summary stands in for the rest — so `rewritten_count` says how much
+                # `history.jsonl` now holds.
+                "kept_count": record_index,
                 "removed_count": len(removed),
-                "removed": removed,
+                "rewritten_count": len(truncated),
             }
+            if len(removed) <= _REWIND_DESCRIPTOR_LIMIT:
+                frame["removed"] = removed
             # Every connection subscribed to this session, not just the caller: the
             # rewind rewrote the history the other clients on it are displaying.
             # `_broadcast` reaches the caller too when it is a subscriber; when it
@@ -4547,8 +4536,10 @@ class EmrgServer:
             await self._broadcast(session_id, frame)
             if ws not in self._session_subscribers.get(session_id, {}):
                 await self._send(ws, frame)
-            logger.info("session rewound: %s at index %d (removed %d records, %d kept)",
-                        session_id, record_index, len(removed), len(truncated))
+            logger.info(
+                "session rewound: %s at index %d (%d removed, %d kept, %d rewritten)",
+                session_id, record_index, len(removed), record_index, len(truncated),
+            )
 
         elif msg_type == "task_vibe_check":
             # Rant 2026-08-17T11:39:19: scheduler asks the agent, after a
