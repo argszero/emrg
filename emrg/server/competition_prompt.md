@@ -210,6 +210,18 @@ Write the effective features/models/lessons into memory (so later competitions c
   A correction found there is settled against the rules page rather than replacing it: the page is
   the rule, the thread is where it was corrected, and a round that cannot tell which it is holding
   has a reading to take before it acts.
+- **A page is compared with the previous reading in the form it was read, never as bytes.** A rules
+  page carries a session token, a rendering timestamp or a per-request identifier, so two fetches a
+  minute apart differ in their response while saying the same thing, and a digest or a size over the
+  response reports a change every round. What answers "did this change" is the text the response was
+  reduced to, compared with the same extraction on both sides: the extraction is kept beside the
+  reading it produced, and a round holding one form must not diff it against the other.
+- **A region that grows is re-read every round, not carried forward.** A sponsor list, a count of
+  winner slots, a prize total and an entry count are all added to after publication, so a value read
+  in an early round is a floor, and a round that diffs only the parts it already watches confirms
+  what it knew instead of showing what has arrived. Each round reads those numbers off the page
+  again and says which round read them: a goal, a gap or a probability computed from one taken many
+  rounds ago is computed against a target that has already moved.
 - **Anything set by hand once goes stale**: a manual selection of submissions, a pending queue, a
   freeze marker — none of them follows the results that arrive afterwards. A selection made in an
   early round stays that selection while later rounds produce better work, so every round after

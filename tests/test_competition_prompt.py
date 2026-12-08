@@ -1406,6 +1406,44 @@ def test_a_derived_artefact_is_evidence_only_once_it_is_rebuilt(rendered):
             )
 
 
+def test_a_page_is_compared_in_the_form_it_was_read(rendered):
+    """§2: a change is recognised by diffing extracted text, and a growing region is re-read.
+
+    Measured in a competition task's own memory before the template carried either half. A prize
+    block was read once and then only the participant rows were diffed, so a sponsor count, a slot
+    count and a cash total that had already moved stayed in the record for about seven rounds while
+    probabilities were computed from them. Separately, a round stored one page's raw response and
+    diffed it against an earlier round's extracted text: four pages came out 117–120 KB against a
+    2.4–9.7 KB baseline, every one reported as changed, and the round read four page changes where
+    no page had changed.
+
+    Both halves are read at both levels for the reason `test_the_scoring_rule_is_read_each_round`
+    gives: a `{# … #}` keeps every word in the file and sends the round none of them.
+    """
+    for label, text in (("source", PROMPT.read_text(encoding="utf-8")), ("render", rendered)):
+        block = _flat(_goal_line(text))
+        for phrase, why in (
+            ("in the form it was read, never as bytes",
+             "the instrument — a digest or a size over the response moves with every request "
+             "while the text stays the same"),
+            ("compared with the same extraction on both sides",
+             "what makes the two readings comparable, which is the half the measured failure "
+             "got wrong"),
+            ("must not diff it against the other",
+             "the concrete act the failure took: one form diffed against the other"),
+            ("A region that grows is re-read every round",
+             "the growing block — sponsor lists, winner slots, prize totals and entry counts are "
+             "added to after publication, so a value carried forward is a floor"),
+            ("says which round read them",
+             "the statement a stale reading is recognised by"),
+        ):
+            assert phrase in block, (
+                f"the {label} of §2 does not carry {why}; {phrase!r} is missing, so a round has "
+                f"no rule for telling a page change from a different response, or a reading that "
+                f"has moved from one that has not"
+            )
+
+
 def test_the_round_names_the_state_it_set_by_hand(rendered):
     """§2: re-reading the hand-made state is not enough — the round says what it made by hand.
 
