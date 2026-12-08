@@ -1831,6 +1831,51 @@ def test_the_closing_summary_count_pins_discriminate_in_both_directions() -> Non
 # from the six gate lines.
 
 
+def test_a_round_with_nothing_live_owes_the_request_and_not_the_summary(rendered):
+    """§5: a set with no live competition owes none of the readings, and the request is the message.
+
+    Measured from one competition task's own run before the template carried either half. Its only
+    competition was archived, and the task kept its daily turn: seven rounds, each answering the full
+    closing summary — the seven self-review questions, the three the host asked for, the six gate
+    lines — around one sentence asking the host to disable the task. Seven requests, no answer, and
+    the agent's own life reading fell 91 to 78 across three of those days.
+
+    §4 already said the hand-over is "a single close request"; §5 required the summary of every
+    round. A round reading both wrote the request inside the ceremony. So both halves are pinned
+    here — the exemption, and the condition in §4 it rests on — because an exemption whose condition
+    is deleted stops applying and starts excusing.
+    """
+    for label, text in (("source", PROMPT.read_text(encoding="utf-8")), ("render", rendered)):
+        body = _flat(_recording(text))
+        for phrase, why in (
+            ("owes none of them, and its request is the whole message",
+             "the exemption itself — without it a round with nothing live is held to every reading"),
+            ("are readings of work the round did",
+             "the reason: with nothing live there is no work for those readings to be about"),
+            ("written as its first line and with nothing after it",
+             "the shape, which is the half the measured failure got wrong — the request existed "
+             "and was buried"),
+            ("the ordinary summary is owed in full",
+             "the bound: the exemption must end the moment something live returns"),
+            ("skipped its summary rather than been exempted from it",
+             "what a round that answers nothing while something live remains has done, so the "
+             "exemption cannot be borrowed to write a shorter report"),
+        ):
+            assert phrase in body, (
+                f"the {label} of §5 does not carry {why}; {phrase!r} is missing, so a round with "
+                f"nothing live owes the full ceremony again and the request is buried in it"
+            )
+    # The condition the exemption depends on, in §4 where it is established.
+    source = _flat(PROMPT.read_text(encoding="utf-8"))
+    assert "When nothing in the set is live" in source, (
+        "§4 no longer states the condition §5's exemption is written for; the exemption then "
+        "names a case the template never defines"
+    )
+    assert "single close request carrying the reading that ended each competition" in source, (
+        "§4 lost the hand-over itself, which is the request §5 now says is the whole message"
+    )
+
+
 def test_a_section_of_the_summary_is_exempt_from_the_gate_lines():
     """§5: one section may hold what the gates cannot produce, and it must name its own bound.
 

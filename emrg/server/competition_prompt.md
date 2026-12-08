@@ -384,6 +384,16 @@ Write these for a reader who has not read the previous round's messages — the 
 | **The explanation least wanted** | written **first** among the doubts: the compliance problem, the sampling bias, or the measurement assumption that would explain the result away |
 | **Reverse self-defence** | the round argues against its own conclusion and keeps it only if it cannot be knocked down; one that falls is corrected on the spot, and the correction is recorded beside the line that fell |
 
+**A round whose set has no live competition owes none of them, and its request is the whole
+message.** The seven questions, the three the host asked for and the six gate lines are readings of
+work the round did; with every competition archived there is no work to read, and a round that
+answers them anyway regenerates a page of ceremony around the one sentence the host has to act on.
+That round's final message is the request itself — the reading that ended each competition, and the
+decision to close the task — written as its first line and with nothing after it, and with no `💡`
+section either. The bound is the other direction too: the moment one competition in the set is live
+the ordinary summary is owed in full, so a round that answers none of the questions while something
+live remains has skipped its summary rather than been exempted from it.
+
 **One section of the summary answers to none of those gates.** Close the message with a section
 marked `💡` — a guess, a method that sounds wrong but might not be, something borrowed from a
 different competition, a leap the round cannot yet defend — and it is exempt from the six lines
