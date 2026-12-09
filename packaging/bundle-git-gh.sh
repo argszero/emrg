@@ -54,8 +54,19 @@ else
   curl -sL "$GH_URL" -o "$TMP/gh.archive"
   if [ "$GH_OS" = "linux" ]; then
     tar -xzf "$TMP/gh.archive" -C "$TMP"
-  else
+  elif command -v unzip >/dev/null 2>&1; then
     unzip -q "$TMP/gh.archive" -d "$TMP"
+  elif command -v python3 >/dev/null 2>&1; then
+    # A runner image is not a constant: `windows-2025` shipped `unzip` for the v0.3.95
+    # release and had dropped it two days later, so the same command killed v0.3.96 with
+    # `unzip: command not found` (exit 127) and no installer was published. python3 is
+    # already a dependency of this pipeline -- the build job runs `python3 scripts/...`
+    # earlier on every leg, windows included -- and its stdlib unpacks a zip with nothing
+    # installed. Neither tool present is a failure, never a silent skip.
+    python3 -m zipfile -e "$TMP/gh.archive" "$TMP"
+  else
+    echo "!! no unzip and no python3 to extract $GH_URL" >&2
+    exit 1
   fi
   # Windows zip 内可执行文件为 gh.exe（find -name gh 找不到 → bin/gh 缺失）
   GH_EXE="$(find "$TMP" \( -name gh -o -name gh.exe \) -type f | head -1)"
