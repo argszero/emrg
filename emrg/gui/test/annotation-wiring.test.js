@@ -110,7 +110,9 @@ test("the words the person selected travel out of the page, not just the block a
   assert.match(submit, /suffix:\s*i\.suffix/, "preload 要把词后 32 字发出去");
   assert.match(submit, /start:\s*i\.start/, "preload 要把起点偏移发出去");
   assert.match(submit, /end:\s*i\.end/, "preload 要把终点偏移发出去");
-  assert.match(SHELL, /prefix,\n\s*suffix,/, "Shell 要把整条锚点交给组装函数");
+  // 「换行」不是「\n」：Windows 检出的 Shell.tsx 是 CRLF，只写 \n 的图样在那条腿上永远不匹配，
+  // 而源码同一个字都没差。\r?\n 才是在说这件事——两个字段相邻，中间是这一行的换行。
+  assert.match(SHELL, /prefix,\r?\n\s*suffix,/, "Shell 要把整条锚点交给组装函数");
 });
 
 test("the app subscribes once and the batch leaves through the composer", () => {
