@@ -2026,6 +2026,53 @@ def test_the_rules_are_re_read_because_they_are_amended_after_publication(render
 # whole-document substring check stays green after the section itself is deleted.
 
 
+def test_a_re_check_that_confirms_the_record_writes_nothing(rendered):
+    """§4: the memory entry is a state a later round checks, not a log of rounds that read it.
+
+    Measured in one competition task's own run before the template carried the rule. Its only
+    competition was archived, and the task kept its daily turn for seven rounds with nothing to
+    record: the same standing, the same rules, the same platform state. Its own record of those
+    rounds states the criterion it settled on — a re-check of an archived competition should not
+    enter the memory at all, because the memory is there for the next reader to look a fact up in,
+    not to log that a round happened — and that after adopting it the store's file count stayed at
+    26 for the rest of them.
+
+    The prompt said the opposite of that rule without meaning to: §4 defines the entry as a record
+    of what a round read, and §5 closes every round with "Then update memory with the entries §4
+    describes". A round with nothing new to record has no entry to write, so the one instruction it
+    actually held was the second one.
+
+    Both levels are read for the reason `test_the_scoring_rule_is_read_each_round` gives: a
+    `{# … #}` keeps every word in the file and sends the round none of them.
+    """
+    for label, text in (("source", PROMPT.read_text(encoding="utf-8")), ("render", rendered)):
+        body = _flat(_cross_round(text))
+        for phrase, why in (
+            ("A re-check that confirms the record writes nothing",
+             "the rule itself — without it a confirming round owes an entry and writes a check-in"),
+            ("not that a round read it",
+             "the distinction the rule rests on: a state to check, not a log of turns"),
+            ("the closing summary is where that goes",
+             "where the round's 'nothing moved' belongs instead, which is the half that keeps the "
+             "rule from silencing the round"),
+            ("An entry is owed when a reading moved",
+             "the other direction: the cases that do owe an entry, so the rule cannot be read as "
+             "a licence to stop recording"),
+            ("corrected in that entry, not added beside it",
+             "an archive reading found wrong is fixed where it stands; a correction appended "
+             "beside it leaves two versions and the wrong one first"),
+        ):
+            assert phrase in body, (
+                f"the {label} of §4 does not carry {why}; {phrase!r} is missing"
+            )
+    # And the bound: recording a live competition is not what the rule exempts.
+    source = _flat(PROMPT.read_text(encoding="utf-8"))
+    assert "Record one memory entry per competition" in source, (
+        "§4 no longer requires an entry per competition, so the exemption above has nothing to be "
+        "an exception to and a live competition can go unrecorded"
+    )
+
+
 def _cross_round(text: str) -> str:
     return _section(text, "### 4. Cross-round state lives in the session and its memory", "### 5.")
 
