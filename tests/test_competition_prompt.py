@@ -1249,6 +1249,15 @@ def test_an_established_answer_is_applied_to_the_whole_class(rendered):
         "established answer behind it and reads instead as licence for exactly the unattributable "
         "whole-class change the section opens by refusing"
     )
+    # And the collision itself. Every assertion above is satisfied by a section that carries the
+    # new rule and the old one together, and two rules disagreeing about when a class may be
+    # widened is the state this section was in — a round reads whichever it reaches first. So the
+    # replacement is checked as a removal too: the fallback wording may not be back beside it.
+    assert "only when the sample's reading cannot be interpreted" not in source, (
+        "§Phase D carries both the rule that a class's established answer is applied and the "
+        "sentence that made applying it a fallback, so the section reads as two rules that "
+        "disagree about when a class may be widened"
+    )
 
 
 def test_a_probe_is_read_against_an_absolute_baseline():
