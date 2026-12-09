@@ -1189,6 +1189,68 @@ def test_phase_d_establishes_the_answer_on_a_sample_before_changing_the_class():
     )
 
 
+def test_an_established_answer_is_applied_to_the_whole_class(rendered):
+    """§Phase D: a class's answer is a premise to apply, not a place to stop.
+
+    The four steps establish what the right answer is for one class of cases. What the section
+    said next made applying it the exception: "widen from the sample to the whole class only when
+    the sample's reading cannot be interpreted". Read whole, that leaves a round which has
+    established a class's answer with nothing owed to the other cases in the class — it bought a
+    fact and spent nothing on it, which is the outcome step 4 exists to prevent.
+
+    The rule needs three things the section did not carry: which of the two submissions a round is
+    making (a probe with a deliberately wrong answer, or a file rebuilt from the method), what must
+    be written down before the class is worked at all, and what happens to a case the method cannot
+    answer. Both levels are read for the reason `test_the_scoring_rule_is_read_each_round` gives: a
+    `{# … #}` keeps every word in the file and sends the round none of them.
+    """
+    for label, text in (("source", PROMPT.read_text(encoding="utf-8")), ("render", rendered)):
+        body = _flat(_phase_d(text))
+        for phrase, why in (
+            ("An established answer is a premise, and the class is finished by applying it",
+             "the rule itself — without it a round that established a class's answer owes the "
+             "rest of the class nothing"),
+            ("not a fallback for a reading that could not be interpreted",
+             "the sentence that made widening the fallback, which is what let applying an "
+             "answer read as the exception rather than the work"),
+            ("a probe carries a deliberately wrong answer",
+             "which submission is a probe, so a class-wide file is not mistaken for the "
+             "whole-class probe the same section opens by refusing"),
+            ("a file rebuilt from the method carries the method's own answer for every case",
+             "what an application submission is — the act the section had no name for"),
+            ("the method is wrong, or the method is right and was applied wrongly",
+             "the two causes a class-wide zero has inside it, so the round states them instead "
+             "of choosing one"),
+            ("what the value's domain is",
+             "the first of the three parts the method must be written in before the class is "
+             "worked"),
+            ("which cell or row the answer is taken from",
+             "the second part: the same value read from the wrong cell scores as wrong, so the "
+             "method is not written without it"),
+            ("whether an empty answer is written as an empty string or left blank",
+             "the third part — the format detail that decides whether a correct value scores"),
+            ("has no method yet",
+             "the bound on those three: without it a class whose method cannot be written is "
+             "worked anyway"),
+            ("becomes a sample question of its own",
+             "what happens to a case the method cannot answer, or the round guesses at it or "
+             "silently drops it"),
+            ("recomputed from the artefacts each round",
+             "the counts that say how far a class has got, so they are a reading rather than a "
+             "copy of the round before's"),
+        ):
+            assert phrase in body, (
+                f"the {label} of §Phase D does not carry {why}; {phrase!r} is missing"
+            )
+    # And the bound: applying a method does not replace establishing it on a sample.
+    source = _flat(PROMPT.read_text(encoding="utf-8"))
+    assert "Draw a small sample from one class and submit it as a probe" in source, (
+        "§Phase D no longer requires a sample probe, so the class-wide application above has no "
+        "established answer behind it and reads instead as licence for exactly the unattributable "
+        "whole-class change the section opens by refusing"
+    )
+
+
 def test_a_probe_is_read_against_an_absolute_baseline():
     """§Phase D must say what a probe is read *against*, not only that it is read.
 
