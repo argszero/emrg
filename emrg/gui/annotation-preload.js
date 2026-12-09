@@ -116,6 +116,38 @@ function paragraphOf(node, fallbackText) {
   return flatten(fallbackText);
 }
 
+/**
+ * The rest of the selector: the 32 characters either side of the words, and where the words sit in
+ * the page's own text.
+ *
+ * The app builds these with `dom-anchor-text-quote`, which a sandboxed preload cannot require (no
+ * `require` for local files). So the same rule is stated once here, over the same thing the library
+ * reads: the text nodes in document order, 32 characters of context, the offsets counted in that
+ * text. `ANCHOR_CONTEXT` in the renderer's `lib/annotation.ts` is the same 32. It has to run before
+ * the mark wraps the words — wrapping splits the nodes it counts.
+ */
+const CONTEXT = 32;
+function anchorOf(range) {
+  const nodes = textNodesOf(document.body);
+  let total = 0;
+  let start = -1;
+  let end = -1;
+  for (const n of nodes) {
+    const len = n.data.length;
+    if (start < 0 && n === range.startContainer) start = total + range.startOffset;
+    if (end < 0 && n === range.endContainer) end = total + range.endOffset;
+    total += len;
+  }
+  if (start < 0 || end < start) return null;
+  const full = nodes.map((n) => n.data).join("");
+  return {
+    prefix: flatten(full.slice(Math.max(0, start - CONTEXT), start)),
+    suffix: flatten(full.slice(end, end + CONTEXT)),
+    start,
+    end,
+  };
+}
+
 /** The page's own size, which is what a box's percentages are taken against. */
 function pageSize() {
   const de = document.documentElement;
@@ -542,6 +574,10 @@ function main() {
         }
         : {
           exact: i.exact,
+          prefix: i.prefix,
+          suffix: i.suffix,
+          start: i.start,
+          end: i.end,
           paragraph: i.paragraph,
           body: i.body.trim(),
           selector: i.selector,
@@ -612,6 +648,7 @@ function main() {
     if (!document.body.contains(range.commonAncestorContainer)) return;
     const exact = flatten(range.toString());
     if (!exact) return;
+    const anchor = anchorOf(range);
 
     const anchorNode = range.startContainer;
     const block = anchorNode.nodeType === 1 ? anchorNode : anchorNode.parentElement;
@@ -633,6 +670,7 @@ function main() {
       id,
       kind: "text",
       exact,
+      ...(anchor || {}),
       paragraph: paragraphOf(block, exact),
       selector: selectorOf(block && block.nodeType === 1 ? block : document.body),
       body: "",

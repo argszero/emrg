@@ -32,11 +32,11 @@ import {
   anchorFromRange,
   clampBox,
   composeMessage,
+  contextOf,
   defaultPanelBox,
   loadAnnotations,
   messageFingerprint,
   offsetsToRange,
-  paragraphTextAt,
   persistPanelBox,
   plainTextOf,
   rangeToOffsets,
@@ -45,6 +45,7 @@ import {
   splitSpans,
   storedPanelBox,
   type Annotation,
+  type ComposeItem,
   type PanelBox,
 } from "../lib/annotation";
 
@@ -328,26 +329,40 @@ export function AnnotationMode({ sid, root, messageKey, t, onSend, onClose }: An
   const doSend = (): void => {
     if (!root || sendable.length === 0) return;
     const el = root;
-    // A stale anchor has no paragraph to quote any more, so the stored words travel instead —
-    // the reader then sees exactly what the annotation was attached to. A live one is resolved
-    // first, the way the paint pass resolves it: `start` is where the words were picked, and a
-    // reply that gained a block above them moves every offset after it, so quoting at that
-    // number names a different block than the one the words are in.
-    const paragraphOf = (a: Annotation): string => {
-      if (stale.includes(a.id)) return a.exact;
-      const range = relocate(el, a);
-      const offsets = range ? rangeToOffsets(el, range) : null;
-      return paragraphTextAt(el, offsets ? offsets.start : a.start) || a.exact;
-    };
-    const composed = composeMessage(
-      sendable.map((a) => ({
-        paragraph: paragraphOf(a),
-        // The words themselves, so the blockquote is not the only thing saying what was meant
-        // (host 2026-12-03T22:08).
-        exact: a.exact,
+    // The anchor travels whole, with the position it resolves to now: `start` is where the words
+    // were picked, and a reply that gained a block above them moves every offset after it, so a
+    // stale number would point the reader at a different sentence. The neighbours are cut from the
+    // same text those offsets count in, so the record's halves agree and a reply's clock — chrome
+    // this mode excludes — cannot leak into them. An anchor the reply no longer holds has nothing
+    // to resolve, and its captured record is what goes.
+    const plain = plainTextOf(el);
+    const anchorOf = (a: Annotation): ComposeItem => {
+      let offsets: { start: number; end: number } | null = null;
+      if (!stale.includes(a.id)) {
+        const range = relocate(el, a);
+        offsets = range ? rangeToOffsets(el, range) : null;
+      }
+      if (!offsets) {
+        return {
+          body: a.body,
+          exact: a.exact,
+          prefix: a.prefix,
+          suffix: a.suffix,
+          start: a.start,
+          end: a.end,
+        };
+      }
+      const around = contextOf(plain, offsets.start, offsets.end);
+      return {
         body: a.body,
-      })),
-    );
+        exact: a.exact,
+        prefix: around.prefix,
+        suffix: around.suffix,
+        start: offsets.start,
+        end: offsets.end,
+      };
+    };
+    const composed = composeMessage(sendable.map(anchorOf));
     if (!composed) return;
     onSend(composed);
     setItems([]);

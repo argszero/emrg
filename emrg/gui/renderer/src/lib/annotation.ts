@@ -48,25 +48,6 @@ export interface AnnotationSpan {
   ids: string[];
 }
 
-/** Blocks that count as "the paragraph the selection sits in". */
-const BLOCK_TAGS = new Set([
-  "P",
-  "LI",
-  "PRE",
-  "BLOCKQUOTE",
-  "TD",
-  "TH",
-  "H1",
-  "H2",
-  "H3",
-  "H4",
-  "H5",
-  "H6",
-  "DIV",
-  "DD",
-  "DT",
-]);
-
 /**
  * Elements whose text is not part of the annotatable reply, marked in the DOM.
  *
@@ -238,65 +219,76 @@ export function splitSpans(
   return out;
 }
 
+/** How much context a selector carries on each side — the library's own number
+ *  (`dom-anchor-text-quote` uses 32). The page preload states the same number for itself, because a
+ *  sandboxed preload cannot require that module. */
+export const ANCHOR_CONTEXT = 32;
+
 /**
- * The whole block the selection sits in, flattened to one line — the containing paragraph that
- * travels with the annotation.
+ * The 32 characters either side of a stretch, cut from the same plain text the offsets count in.
  *
- * The block, not the quoted words, is what makes an annotation unambiguous: measured on a real
- * reply, 弹窗 appeared twice in one message, so `> 弹窗` names two candidates and chooses between
- * them with nothing.
+ * Not the library's own `prefix`/`suffix`: those are cut from the raw DOM, so the chrome this
+ * feature excludes lands in them — measured 2026-12-09, a suffix read
+ * `的宽度，宽度不对会挡住校验11:18`, the clock of the reply the annotation was made on. The
+ * offsets already skip that chrome (`ANNO_SKIP_ATTR`); the neighbours have to be cut from the same
+ * text, or the record's two halves describe two different strings.
  */
-export function paragraphTextAt(root: Node, start: number): string {
-  const range = offsetsToRange(root, start, start);
-  const node = range?.startContainer ?? null;
-  if (!node) return "";
-  let el: Node | null = node;
-  while (el && el !== root) {
-    if (el.nodeType === 1 /* ELEMENT_NODE */ && BLOCK_TAGS.has((el as Element).tagName)) {
-      return flatten((el as Element).textContent ?? "");
-    }
-    el = el.parentNode;
-  }
-  return flatten(root.textContent ?? "");
-}
-
-function flatten(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
+export function contextOf(
+  text: string,
+  start: number,
+  end: number,
+): { prefix: string; suffix: string } {
+  const from = Math.max(0, Math.min(start, text.length));
+  const to = Math.max(from, Math.min(end, text.length));
+  return {
+    prefix: text.slice(Math.max(0, from - ANCHOR_CONTEXT), from),
+    suffix: text.slice(to, to + ANCHOR_CONTEXT),
+  };
 }
 
 /**
- * The line that names the words the person selected, or `null` when it adds nothing.
+ * One annotation's anchor as the message carries it: the record, complete, in the shape it is
+ * stored — every field, none dropped.
  *
- * The block alone is not enough (host 2026-12-03T22:08). A screenshot of one real batch showed two
- * annotations whose quoted paragraphs were both far longer than the selections: one had 「本地」
- * picked out of a paragraph and the other 「capabilityType=EXPERT_SKILL 的那些」 out of a table
- * cell, and the message the model received quoted the paragraphs and never mentioned the words. The
- * opinion arrived attached to a block, with nothing saying which part of it was meant.
+ * What travelled used to be a container this file made up: the whole block the selection sat in,
+ * as a blockquote, with the picked words on a line of their own. The host rejected that pair
+ * (2026-12-09T20:55): the message carried the original paragraph and not the position. What
+ * travels instead is the positioning the mature scheme records — `exact` names the words,
+ * `prefix` and `suffix` are what tell two copies of a word apart, `start`/`end` is where the
+ * search begins. Dropping any of them is the simplification that was rejected.
  *
- * So the words are sent as their own line rather than being marked inside the quote. Marking them
- * would need the words to occur exactly once in the flattened block — a selection that crosses an
- * element boundary flattens differently, and a word that repeats would be marked at the wrong
- * place — and a wrong mark is worse than none. A separate line cannot be wrong about position
- * because it does not claim one; the blockquote above it already says where to look.
- *
- * It is omitted when the selection is the whole block, and when the caller had no selection text
- * at all (a payload from an older preload), so a message composed from blocks alone is unchanged.
+ * A field the item does not carry is left out rather than filled in: an empty `prefix` is a fact
+ * (the quote began the text) and a missing one is a different thing.
  */
-function selectedLineOf(item: { paragraph: string; exact?: string }): string | null {
-  const exact = (item.exact ?? "").replace(/\s+/g, " ").trim();
-  if (exact.length === 0) return null;
-  if (exact === item.paragraph.replace(/\s+/g, " ").trim()) return null;
-  return `选中：${exact}`;
+export function anchorLine(item: {
+  exact?: string;
+  prefix?: string;
+  suffix?: string;
+  start?: number;
+  end?: number;
+}): string {
+  const exact = item.exact ?? "";
+  if (exact.trim().length === 0) return "";
+  const record: Record<string, string | number> = { exact };
+  if (typeof item.prefix === "string") record.prefix = item.prefix;
+  if (typeof item.suffix === "string") record.suffix = item.suffix;
+  if (typeof item.start === "number" && Number.isFinite(item.start)) record.start = item.start;
+  if (typeof item.end === "number" && Number.isFinite(item.end)) record.end = item.end;
+  return JSON.stringify(record);
 }
 
 /**
- * The message a batch of annotations sends: CommonMark, in the shape a review comment already
- * uses — the containing paragraph as a blockquote, a blank line, then what the person wrote.
+ * The message a batch of annotations sends: CommonMark, each annotation's anchor on a line of its
+ * own, a blank line, then what the person wrote.
  *
  * Several annotations become one ordered list rather than one paragraph per opinion: the reader
  * then has one message with numbered items in reading order, which is what keeps the reply's
- * structure intact on the way out. Nothing here invents a delimiter or a position: the blockquote
- * is the anchor, and its own words are the address.
+ * structure intact on the way out. Nothing here invents a delimiter or a position: the anchor is
+ * the record the selector library produced, and its fields are the address.
+ *
+ * An item with no anchor at all — a payload from an older page preload, which carried only the
+ * block — still travels the old way, as a blockquote of that block. That is the one shape kept
+ * from before, and only for a record that has nothing better to say.
  */
 export function composeMessage(items: readonly ComposeItem[]): string {
   const usable = items.filter((i) => i.body.trim().length > 0);
@@ -316,8 +308,14 @@ export function composeMessage(items: readonly ComposeItem[]): string {
    * blockquote, then the objects the page named inside it. "Where first, then what you wrote" holds
    * for both, and only the heading differs.
    */
+  /** What a text selection leads with: its anchor, complete — or, for a record that carries none,
+   *  the block it sat in. */
+  const anchorOf = (item: ComposeItem): string[] => {
+    const line = anchorLine(item);
+    return line ? [line] : quoteOf(item.paragraph ?? "");
+  };
   const headingOf = (item: ComposeItem): string[] => {
-    if (item.kind !== "region") return quoteOf(item.paragraph);
+    if (item.kind !== "region") return anchorOf(item);
     const out: string[] = [];
     if (item.source) out.push(item.source);
     if (item.boxed && item.boxed.trim().length > 0) out.push(...quoteOf(item.boxed));
@@ -338,10 +336,8 @@ export function composeMessage(items: readonly ComposeItem[]): string {
         ? `${heading.join("\n")}\n\n${only.body.trim()}`
         : only.body.trim();
     }
-    const selected = selectedLineOf(only);
     const origin = only.source ? `\n\n${only.source}` : "";
-    const marked = selected ? `\n\n${selected}` : "";
-    return `${quoteOf(only.paragraph).join("\n")}${marked}\n\n${only.body.trim()}${origin}`;
+    return `${anchorOf(only).join("\n")}\n\n${only.body.trim()}${origin}`;
   }
   return usable
     .map((item, i) => {
@@ -356,17 +352,15 @@ export function composeMessage(items: readonly ComposeItem[]): string {
           ...body,
         ].join("\n");
       }
-      const quote = quoteOf(item.paragraph);
-      const head = `${i + 1}. ${quote[0]}`;
-      const rest = quote.slice(1).map((l) => `   ${l}`);
-      const selected = selectedLineOf(item);
-      const marks = selected ? ["", `   ${selected}`] : [];
+      const lines = anchorOf(item);
+      const head = `${i + 1}. ${lines[0]}`;
+      const rest = lines.slice(1).map((l) => `   ${l}`);
       const body = bodyOf(item, "   ");
       // The origin line stays inside the item it belongs to: an annotation on a rendered page is
       // useless to the reader without the file it came from, and leaving it out of the list item
       // would put the address of the second page under the first one's opinion.
       const origin = item.source ? ["", `   ${item.source}`] : [];
-      return [head, ...rest, ...marks, "", ...body, ...origin].join("\n");
+      return [head, ...rest, "", ...body, ...origin].join("\n");
     })
     .join("\n\n");
 }
@@ -467,11 +461,21 @@ export function insideLine(names: readonly string[]): string {
 
 /** One annotation on its way out: a selection in a reply or a page, or a box on a page. */
 export interface ComposeItem {
-  /** The block the selection sat in. Empty for a box, which quotes nothing. */
-  paragraph: string;
+  /** The block the selection sat in. Only read when the item carries no anchor — a payload from
+   *  an older page preload. A record with an anchor has no block to send. */
+  paragraph?: string;
   body: string;
   /** The words that were selected. */
   exact?: string;
+  /** Up to 32 characters before the words, as the selector recorded them. */
+  prefix?: string;
+  /** Up to 32 characters after them. */
+  suffix?: string;
+  /** Plain-text offset of the words: where they are when the anchor resolves, else where they
+   *  were anchored. The hint the search starts from. */
+  start?: number;
+  /** End of that stretch, on the same plain text. */
+  end?: number;
   /** Where it points: `sourceLine(...)` for both kinds. */
   source?: string;
   /** `"region"` for a box; absent means a text selection. */

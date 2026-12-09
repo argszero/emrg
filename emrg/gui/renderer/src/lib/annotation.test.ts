@@ -8,8 +8,10 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   anchorFromRange,
+  anchorLine,
   clampBox,
   composeMessage,
+  contextOf,
   defaultPanelBox,
   insideLine,
   loadAnnotations,
@@ -21,7 +23,6 @@ import {
   PANEL_MIN_H,
   PANEL_MIN_W,
   PANEL_STORAGE_KEY,
-  paragraphTextAt,
   persistPanelBox,
   plainTextOf,
   relocate,
@@ -206,20 +207,8 @@ describe("overlapping annotations are split at every boundary", () => {
   });
 });
 
-describe("the paragraph travels with the annotation", () => {
-  it("names the block the selection sits in, not the quoted words", () => {
-    const el = root("<p>第一段内容</p><p>第二段里有个弹窗要关掉</p>");
-    expect(paragraphTextAt(el, anchorOf(el, "弹窗").start)).toBe("第二段里有个弹窗要关掉");
-  });
-
-  it("flattens a block whose text is broken across elements", () => {
-    const el = root("<p>先看 <code>alpha</code> 再 说 弹窗</p>");
-    expect(paragraphTextAt(el, anchorOf(el, "弹窗").start)).toBe("先看 alpha 再 说 弹窗");
-  });
-});
-
 describe("the sent message is CommonMark", () => {
-  it("quotes the paragraph, then the annotation, for one annotation", () => {
+  it("falls back to the block for a record that carries no anchor", () => {
     expect(composeMessage([{ paragraph: "第二段里有个弹窗要关掉", body: "这个宽度不对" }])).toBe(
       "> 第二段里有个弹窗要关掉\n\n这个宽度不对",
     );
@@ -252,53 +241,126 @@ describe("the sent message is CommonMark", () => {
     ).toBe("1. > 甲\n\n   一\n\n2. > 乙\n\n   第一行\n   第二行");
   });
 
-  it("names the words that were selected, between the quote and the annotation", () => {
-    // 宿主 2026-12-03T22:08：整段引文里看不出选中了哪几个字。
+  it("sends the anchor record whole, not just the words", () => {
+    // 宿主 2026-12-09T20:55：发出去的是完整定位内容，不简化、不改格式。
     expect(
       composeMessage([
         {
           exact: "本地",
-          paragraph: "专家的一切都从磁盘这几个目录来。前三个由档案决定，模板层与运行态同一套。",
+          prefix: "前三个由档案决定，模板层与运",
+          suffix: "态、技能",
+          start: 51,
+          end: 53,
           body: "添加“本地”",
         },
       ]),
     ).toBe(
-      "> 专家的一切都从磁盘这几个目录来。前三个由档案决定，模板层与运行态同一套。\n\n" +
-        "选中：本地\n\n" +
-        "添加“本地”",
+      '{"exact":"本地","prefix":"前三个由档案决定，模板层与运","suffix":"态、技能","start":51,"end":53}' +
+        "\n\n添加“本地”",
     );
   });
 
-  it("keeps each annotation's selected words inside its own list item", () => {
+  it("keeps each annotation's record inside its own list item", () => {
     expect(
       composeMessage([
-        { exact: "本地", paragraph: "一、档案决定目录", body: "加这个" },
-        { exact: "capabilityType=EXPERT_SKILL 的那些", paragraph: "二、档案里的技能", body: "这三个字不要" },
+        { exact: "本地", prefix: "模板层与运", suffix: "态", start: 3, end: 5, body: "加这个" },
+        {
+          exact: "capabilityType=EXPERT_SKILL 的那些",
+          prefix: "只放",
+          suffix: "的技能",
+          start: 40,
+          end: 70,
+          body: "这三个字不要",
+        },
       ]),
     ).toBe(
-      "1. > 一、档案决定目录\n\n   选中：本地\n\n   加这个\n\n" +
-        "2. > 二、档案里的技能\n\n   选中：capabilityType=EXPERT_SKILL 的那些\n\n   这三个字不要",
+      '1. {"exact":"本地","prefix":"模板层与运","suffix":"态","start":3,"end":5}\n\n   加这个\n\n' +
+        '2. {"exact":"capabilityType=EXPERT_SKILL 的那些","prefix":"只放","suffix":"的技能","start":40,"end":70}' +
+        "\n\n   这三个字不要",
     );
   });
 
-  it("adds no selected-words line when the selection is the whole block, or unknown", () => {
-    // 选中整块：「选中：」只是把引文再抄一遍。
-    expect(composeMessage([{ exact: "整段文字", paragraph: "整段文字", body: "看这里" }])).toBe(
+  it("sends an anchor for a whole-block selection too, and falls back only when there is none", () => {
+    // 选中整块也照样是一条锚点：前后文可能是空的，`exact` 与位置不是。
+    expect(
+      composeMessage([
+        { exact: "整段文字", prefix: "", suffix: "", start: 0, end: 4, body: "看这里" },
+      ]),
+    ).toBe('{"exact":"整段文字","prefix":"","suffix":"","start":0,"end":4}\n\n看这里');
+    // 老 payload 没有锚点，只有块：那一半的形状逐字不变。
+    expect(composeMessage([{ paragraph: "整段文字", body: "看这里" }])).toBe(
       "> 整段文字\n\n看这里",
     );
-    // 老 payload 没有 exact，输出与原来逐字相同。
-    expect(composeMessage([{ paragraph: "整段文字", body: "看这里" }])).toBe("> 整段文字\n\n看这里");
     expect(composeMessage([{ exact: "  ", paragraph: "整段文字", body: "看这里" }])).toBe(
       "> 整段文字\n\n看这里",
     );
   });
 
-  it("keeps the file address after the selected words and the annotation", () => {
+  it("tells two copies of one word apart by their neighbours", () => {
+    // 前后文就是为这一件事存在的：同一个词出现两次，只有它两侧的字能分开。
     expect(
       composeMessage([
-        { exact: "本地", paragraph: "整段", body: "改这里", source: "`/a/b.html` · `body > p`" },
+        { exact: "弹窗", prefix: "先把这个", suffix: "关掉", start: 3, end: 5, body: "先看这个" },
       ]),
-    ).toBe("> 整段\n\n选中：本地\n\n改这里\n\n`/a/b.html` · `body > p`");
+    ).toBe('{"exact":"弹窗","prefix":"先把这个","suffix":"关掉","start":3,"end":5}\n\n先看这个');
+    expect(
+      composeMessage([
+        {
+          exact: "弹窗",
+          prefix: "再回来处理那个",
+          suffix: "的宽度",
+          start: 15,
+          end: 17,
+          body: "先看这个",
+        },
+      ]),
+    ).toBe(
+      '{"exact":"弹窗","prefix":"再回来处理那个","suffix":"的宽度","start":15,"end":17}\n\n先看这个',
+    );
+  });
+
+  it("keeps the file address after the record and the annotation", () => {
+    expect(
+      composeMessage([
+        {
+          exact: "本地",
+          prefix: "模板层与运",
+          suffix: "态",
+          start: 1,
+          end: 3,
+          body: "改这里",
+          source: "`/a/b.html` · `body > p`",
+        },
+      ]),
+    ).toBe(
+      '{"exact":"本地","prefix":"模板层与运","suffix":"态","start":1,"end":3}\n\n改这里\n\n`/a/b.html` · `body > p`',
+    );
+  });
+
+  it("leaves out a field the record does not carry, rather than inventing an empty one", () => {
+    expect(anchorLine({ exact: "词" })).toBe('{"exact":"词"}');
+    expect(anchorLine({ exact: "词", prefix: "", suffix: "" })).toBe(
+      '{"exact":"词","prefix":"","suffix":""}',
+    );
+    expect(anchorLine({ exact: "   " })).toBe("");
+  });
+
+  it("cuts the neighbours from the text the offsets count in, so chrome cannot get in", () => {
+    // 宿主 2026-12-09：suffix 里混进了回复的时钟（`…校验11:18`），因为库是从原始 DOM 截的。
+    const text = "再回来处理那个弹窗的宽度，宽度不对会挡住校验";
+    expect(contextOf(text, 7, 9)).toEqual({
+      prefix: "再回来处理那个",
+      suffix: "的宽度，宽度不对会挡住校验",
+    });
+    expect(contextOf(text, 0, 5)).toEqual({
+      prefix: "",
+      suffix: "那个弹窗的宽度，宽度不对会挡住校验",
+    });
+    // 偏移落在文本之外时按边界裁，不给出一段错位的前后文。
+    expect(contextOf(text, -3, 3)).toEqual({
+      prefix: "",
+      suffix: "处理那个弹窗的宽度，宽度不对会挡住校验",
+    });
   });
 });
 

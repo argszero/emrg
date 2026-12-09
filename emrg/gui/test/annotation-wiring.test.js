@@ -100,10 +100,17 @@ test("the words the person selected travel out of the page, not just the block a
   // 组装 payload 时丢掉，于是消息里只有整段。这条线要两端都钉住，少一端就静默回退。
   const submitAt = PAGE_PRELOAD.indexOf("const submit = ()");
   assert.ok(submitAt >= 0, "找不到 submit");
-  const submit = PAGE_PRELOAD.slice(submitAt, submitAt + 900);
+  const submit = PAGE_PRELOAD.slice(submitAt, submitAt + 1600);
   assert.match(submit, /exact:\s*i\.exact/, "preload 要把选中原文发出去");
   assert.match(SHELL, /const exact = typeof item\.exact === "string"/, "Shell 要读 exact");
   assert.match(SHELL, /rows\.push\(\{\s*\n?\s*exact,/, "Shell 要把 exact 交给组装函数");
+  // 宿主 2026-12-09T20:55：发的是完整的定位内容。那条记录是五个字段，页面少送一个，消息里就
+  // 少一个，而界面看不出少了——所以两端各钉一次。
+  assert.match(submit, /prefix:\s*i\.prefix/, "preload 要把词前 32 字发出去");
+  assert.match(submit, /suffix:\s*i\.suffix/, "preload 要把词后 32 字发出去");
+  assert.match(submit, /start:\s*i\.start/, "preload 要把起点偏移发出去");
+  assert.match(submit, /end:\s*i\.end/, "preload 要把终点偏移发出去");
+  assert.match(SHELL, /prefix,\n\s*suffix,/, "Shell 要把整条锚点交给组装函数");
 });
 
 test("the app subscribes once and the batch leaves through the composer", () => {
