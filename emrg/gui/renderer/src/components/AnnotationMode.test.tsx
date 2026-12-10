@@ -133,10 +133,11 @@ describe("annotating a reply", () => {
     fireEvent.change(body, { target: { value: "这个宽度不对" } });
 
     fireEvent.click(screen.getByTestId("anno-send"));
-    // The blockquote is the container; `选中：` is the words (host 2026-12-03T22:08). Without the
-    // second line the model reads a whole paragraph and has to guess what the opinion is about.
+    // 发出去的是那条锚点记录，完整：选中的字、它两侧各 32 字、它在正文里的位置（宿主
+    // 2026-12-09T20:55）。
     expect(sent).toEqual([
-      "> 再回来处理那个弹窗的宽度，宽度不对会挡住校验\n\n选中：弹窗\n\n这个宽度不对",
+      '{"exact":"弹窗","prefix":"先把这个弹窗关掉再回来处理那个","suffix":"的宽度，宽度不对会挡住校验","start":15,"end":17}' +
+        "\n\n这个宽度不对",
     ]);
   });
 
@@ -156,8 +157,10 @@ describe("annotating a reply", () => {
     );
     fireEvent.click(screen.getByTestId("anno-send"));
 
+    // 位置跟着字走：前面新插了 7 个字，start 从 15 移到 22，锚点周围那段文本也随之前移。
     expect(sent).toEqual([
-      "> 再回来处理那个弹窗的宽度，宽度不对会挡住校验\n\n选中：弹窗\n\n这个宽度不对",
+      '{"exact":"弹窗","prefix":"新增的一段说明先把这个弹窗关掉再回来处理那个","suffix":"的宽度，宽度不对会挡住校验","start":22,"end":24}' +
+        "\n\n这个宽度不对",
     ]);
   });
 

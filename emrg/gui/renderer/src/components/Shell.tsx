@@ -296,6 +296,10 @@ export function Shell() {
           body?: unknown;
           selector?: unknown;
           exact?: unknown;
+          prefix?: unknown;
+          suffix?: unknown;
+          start?: unknown;
+          end?: unknown;
           inside?: unknown;
           box?: unknown;
           page?: unknown;
@@ -329,9 +333,21 @@ export function Shell() {
         }
         const paragraph = typeof item.paragraph === "string" ? item.paragraph : "";
         const selector = typeof item.selector === "string" ? item.selector : "";
-        if (!paragraph) continue;
+        // The anchor the page captured, whole: the words, their 32-character neighbours either
+        // side, and where they sit in the page's text. The block is only the fallback for a page
+        // that reported no anchor at all.
+        const prefix = typeof item.prefix === "string" ? item.prefix : undefined;
+        const suffix = typeof item.suffix === "string" ? item.suffix : undefined;
+        const start =
+          typeof item.start === "number" && Number.isFinite(item.start) ? item.start : undefined;
+        const end = typeof item.end === "number" && Number.isFinite(item.end) ? item.end : undefined;
+        if (!exact && !paragraph) continue;
         rows.push({
           exact,
+          prefix,
+          suffix,
+          start,
+          end,
           paragraph,
           body,
           source: selector && file ? sourceLine(file, selector) : undefined,
