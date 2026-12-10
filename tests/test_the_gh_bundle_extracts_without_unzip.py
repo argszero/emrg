@@ -58,9 +58,16 @@ SCRIPT = REPO_ROOT / "packaging" / "bundle-git-gh.sh"
 #: about. Symlinking a fixed list is what lets the extraction tools be genuinely absent
 #: while the rest of the step still runs: a `PATH` that kept `/usr/bin` would answer
 #: `python3` and `unzip` back from the host and every arm below would measure the host.
+#:
+#: `gzip` belongs here because `tar -xzf` is not one program. GNU tar spawns `gzip` as a
+#: child and dies with `tar (child): gzip: Cannot exec: No such file or directory` when the
+#: allowlist omits it, while bsdtar links zlib and unpacks the same archive with no child at
+#: all — so the omission is invisible on a macOS host and fatal on the ubuntu runner, which
+#: is how the linux arm below first failed. The linux arm asserts this one is on the
+#: fixture `PATH`, so removing it from this list reddens the test on every host.
 _COREUTILS = (
     "sh", "bash", "mkdir", "mktemp", "cp", "chmod", "rm", "grep", "wc", "tr", "head",
-    "basename", "uname", "dirname", "sed", "cat", "find", "tar", "git", "printf",
+    "basename", "uname", "dirname", "sed", "cat", "find", "tar", "git", "printf", "gzip",
 )
 
 #: The bytes the fixture `gh` executable carries. Any content distinguishes "the archive's
@@ -223,6 +230,16 @@ def test_the_linux_leg_unpacks_the_tarball(tmp_path):
     result, runtime, log = _run_bundle(
         tmp_path, platform="linux", kind="tar.gz", extraction=(),
         already_present_git=True,
+    )
+    # `tar -xzf` runs a decompressor as a child on GNU tar and needs none on bsdtar, so a
+    # host whose tar is self-contained hides a missing `gzip` from this arm. This assertion
+    # is about the allowlist rather than about the host's tar: it fails wherever `gzip` left
+    # `_COREUTILS`, which is the reading the ubuntu runner had to give us instead.
+    decompressor = tmp_path / "bin" / "gzip"
+    assert decompressor.is_symlink() or decompressor.is_file(), (
+        f"the fixture PATH has no `gzip` at {decompressor}: GNU tar spawns it for "
+        f"`tar -xzf`, so either `_COREUTILS` lost it or this host has none — and a host "
+        f"whose tar links zlib would have passed this arm anyway"
     )
     assert result.returncode == 0, (
         f"the linux leg failed: {_output(result)[:400]!r}"
