@@ -68,6 +68,21 @@ function sanitizeOpenSessions(list, cap = DEFAULT_CAP) {
   return trimToCap((list || []).filter(isOpenEntry), cap).kept;
 }
 
+// 恢复时的白名单（issue #3350）：盘上保存的打开会话里，哪些可以重开。
+//
+// `knownSids` 是 daemon 的 **agent 注册表**里真实存在的会话 id 集合，或者 null —— 读不到
+// 注册表。null 不是「一条都不存在」：读失败给出的答案是「不知道」，而把「不知道」当成
+// 「不存在」删条目，正是重启后侧边栏塌空的那条路。空集合同理，一个刚起来的 daemon 报
+// 零个会话与读失败在这一层无法区分，所以也不窄化。
+//
+// 顺序保持入参顺序（issue #3022 的位置规则由调用方接住），入参不被修改。
+function restorableOpenSessions(saved, knownSids) {
+  const entries = (saved || []).filter(isOpenEntry);
+  const known = !!knownSids && typeof knownSids.has === "function" && knownSids.size > 0;
+  if (!known) return entries;
+  return entries.filter((e) => knownSids.has(e.sid));
+}
+
 // A session opened for the first time goes to the TOP of the list. One already open keeps
 // both its position and its `openedAt` — only `lastActive` moves, and only the cap reads
 // it. The evicted sids are returned so the caller can drop their connections as well,
@@ -112,6 +127,7 @@ function saveGuiState(homeDir, state) {
 module.exports = {
   guiStatePath,
   sanitizeOpenSessions,
+  restorableOpenSessions,
   addOpened,
   reorderOpenSessions,
   trimToCap,
