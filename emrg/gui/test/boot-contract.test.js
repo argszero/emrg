@@ -532,3 +532,36 @@ test("settings save: a refused field writes nothing at all", async () => {
   assert.strictEqual(res.field, "temperature");
   assert.match(res.message, /\[llm\] temperature/);
 });
+
+// ── issue #3350：重启后打开列表塌空 ──
+//
+// 恢复时的白名单取错主语：`listSessions()` 列的是**家目录这一个 agent** 的会话，而
+// gui_state.json 里存的是跨项目的打开会话。实测那份文件 5 条里 4 条跨 agent，全部被判
+// 失效、删除、再由 schedulePersistGuiState 写回盘 —— 列表在重启后真的没了，不是没显示。
+// 判断本身住在 gui-state.js（`restorableOpenSessions`，有运行时测试）；这里钉住 main.js
+// 的接线，因为这一层没有任何运行时测试跑得到。
+test("issue #3350: restore asks the agent register, and a failed read deletes nothing", () => {
+  const src = read("main.js");
+
+  const start = src.indexOf("async function restoreOpenSessions(");
+  assert.ok(start > 0, "restoreOpenSessions 必须存在");
+  const body = src.slice(start, src.indexOf("\n  }\n", start) + 4);
+  assert.match(body, /knownSessionIds\(\)/, "恢复的白名单来自注册表读取");
+  assert.doesNotMatch(
+    body,
+    /listSessions\(/,
+    "回归即复活：listSessions 的 cwd 默认是家目录，只列一个 agent 的会话"
+  );
+  assert.doesNotMatch(
+    body,
+    /openSessions\.delete\(/,
+    "打不开一个会话不等于它不存在 —— 删掉条目就是换了条路的同一个缺陷"
+  );
+
+  const ks = src.indexOf("async function knownSessionIds(");
+  assert.ok(ks > 0, "knownSessionIds 必须存在");
+  const ksBody = src.slice(ks, src.indexOf("\n  }\n", ks) + 4);
+  assert.match(ksBody, /sendCommandAndWait\(\s*"list_all_sessions"/, "主语是注册表，不是某个目录");
+  assert.match(ksBody, /return null/, "读不到就是不知道：给出 null，让调用方一条都不删");
+  assert.doesNotMatch(ksBody, /DEFAULT_CWD|os\.homedir\(\)/, "在这条路径上写死任何目录都会复活缺陷");
+});

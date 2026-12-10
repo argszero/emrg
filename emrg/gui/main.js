@@ -22,6 +22,7 @@ const { ConnManager } = require("./conn-manager");
 const {
   guiStatePath,
   sanitizeOpenSessions,
+  restorableOpenSessions,
   addOpened,
   reorderOpenSessions,
   saveGuiState,
@@ -446,8 +447,9 @@ vision = false
       await ensureConnected();
       const pong = await waitForPong();
       const sessions = await listSessions();
-      // P4 slice 2：启动恢复打开会话（gui_state.json → 重开连接 + resume 重订阅）
-      await restoreOpenSessions(sessions);
+      // P4 slice 2：启动恢复打开会话（gui_state.json → 重开连接 + resume 重订阅）。
+      // 这里**不**把 `sessions` 交给它当白名单：那是家目录这一个 agent 的列表（issue #3350）。
+      await restoreOpenSessions();
       return {
         config_exists: true,
         api_key_configured: true,
@@ -1912,25 +1914,40 @@ vision = false
     }
   }
 
+  // 这台机器上有哪些会话 id（issue #3350）：主语是 daemon 的 agent 注册表，不是某个目录。
+  // `list_sessions` 只列**一个** cwd 的会话，所以拿它的返回值当白名单时，别的项目下的
+  // 打开会话一条都命中不了 —— 被判失效、删掉、再被 schedulePersistGuiState 写回盘，
+  // 重启后侧边栏就空了。读不到注册表 → null，调用方据此一条都不删。
+  async function knownSessionIds() {
+    try {
+      const frame = await requireConn().sendCommandAndWait("list_all_sessions", {}, 5000);
+      if (!Array.isArray(frame?.sessions)) return null;
+      return new Set(frame.sessions.map((s) => s && s.session_id).filter(Boolean));
+    } catch (e) {
+      logger.warn(`[gui] list_all_sessions failed, keeping saved open sessions: ${e.message}`);
+      return null;
+    }
+  }
+
   // P4 slice 2：启动恢复——gui_state.json 中的打开会话（上限 20）逐个重开连接 +
-  // resume 重订阅；activeSid 失效 → 第一个有效；失效条目跳过 + 重写盘。
-  async function restoreOpenSessions(sessions) {
+  // resume 重订阅；activeSid 失效 → 第一个有效；注册表里没有的条目跳过 + 重写盘。
+  async function restoreOpenSessions() {
     const { openSessions: saved, activeSid } = readGuiState();
-    const validSids = new Set((sessions || []).map((s) => s.session_id));
+    const restorable = restorableOpenSessions(saved, await knownSessionIds());
     // issue #3022：先把盘上的顺序放回 Map（失效条目剔除），再逐条重开连接。恢复的是
     // 用户离开时的位置与打开时刻，不是重开顺序——openSession 走到的 touchOpenSession
     // 见到条目已在，就不会重写 openedAt，也不会把它挪到最上面。
-    applyOpenOrder(saved.filter((e) => validSids.has(e.sid)).slice(0, DEFAULT_CAP));
+    applyOpenOrder(restorable.slice(0, DEFAULT_CAP));
     let restored = 0;
-    for (const entry of saved) {
-      if (restored >= 20) break; // 恢复上限（sanitize 已守，双保险）
-      if (!validSids.has(entry.sid)) continue; // 失效条目跳过
+    for (const entry of restorable) {
+      if (restored >= DEFAULT_CAP) break; // 恢复上限（sanitize 已守，双保险）
       try {
         await openSession(entry.sid, entry.projectPath); // resume 重订阅
         restored += 1;
       } catch (e) {
-        logger.warn(`[gui] restore session ${entry.sid} failed: ${e.message}`);
-        openSessions.delete(entry.sid); // 失效 → 移除
+        // 打不开 ≠ 不存在：注册表刚说它在，这里的失败是连接层面的事。条目留着，侧边栏
+        // 还能点它重试；删掉就是同一个缺陷换一条路（issue #3350）。
+        logger.warn(`[gui] restore session ${entry.sid} failed, kept: ${e.message}`);
       }
     }
     // activeSid：优先恢复原激活；失效 → 第一个有效

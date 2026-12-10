@@ -8,6 +8,7 @@ const path = require("node:path");
 const {
   guiStatePath,
   sanitizeOpenSessions,
+  restorableOpenSessions,
   addOpened,
   reorderOpenSessions,
   saveGuiState,
@@ -87,6 +88,58 @@ test("gui-state: 缺失 lastActive 只影响「谁被裁掉」，不影响顺序
   const trimmed = sanitizeOpenSessions(full);
   assert.strictEqual(trimmed.length, DEFAULT_CAP);
   assert.ok(!trimmed.some((s) => s.sid === "k7"), "the entry with no stamp is the one the cap drops");
+});
+
+// issue #3350：重启后打开列表塌空。恢复原先拿 `listSessions()` 的返回值当白名单，而
+// `list_sessions` 只列**一个** cwd 的会话，所以别的项目下的打开会话全被判失效、删除、
+// 写回盘。这两条钉住替换后的判断：主语是注册表，而「读不到」不是「不存在」。
+test("gui-state: 恢复白名单读不到注册表时一条都不删", () => {
+  const saved = [
+    { sid: "s_261124_1407_a15803f0", projectPath: "/Users/argszero/.emrg/global/evolution/emrg", lastActive: "t1" },
+    { sid: "s_260806_0918_dab9ef83", projectPath: "/Users/argszero", lastActive: "t2" },
+  ];
+  assert.deepStrictEqual(
+    restorableOpenSessions(saved, null).map((s) => s.sid),
+    saved.map((s) => s.sid),
+    "a register that could not be read says nothing is known, not that nothing exists",
+  );
+  assert.deepStrictEqual(
+    restorableOpenSessions(saved, new Set()).map((s) => s.sid),
+    saved.map((s) => s.sid),
+    "an empty answer cannot name what is missing: a daemon that just started reports no " +
+      "session, which at this layer is the same reading as a failed one",
+  );
+});
+
+test("gui-state: 恢复白名单按注册表剔除跨目录条目，并保持盘上的顺序", () => {
+  // 实测形态（2026-12-10 宿主那份 gui_state.json）：5 条打开会话，其中只有 1 条落在
+  // 家目录那一个 agent 下，另外 4 条属于别的项目。旧白名单留 1 删 4。
+  const saved = [
+    { sid: "s_261124_1407_a15803f0", projectName: "emrg", projectPath: "/p/emrg", lastActive: "t1" },
+    { sid: "s_260806_0918_dab9ef83", projectName: "home", projectPath: "/Users/argszero", lastActive: "t2" },
+    { sid: "s_260724_0915_0f4c", projectName: "mem", projectPath: "/p/mem", lastActive: "t3" },
+    { sid: "s_261116_2121_43c6f70d", projectName: "mem2", projectPath: "/p/mem2", lastActive: "t4" },
+  ];
+  const register = new Set(["s_261124_1407_a15803f0", "s_260724_0915_0f4c", "s_261116_2121_43c6f70d"]);
+  const out = restorableOpenSessions(saved, register);
+  assert.deepStrictEqual(
+    out.map((s) => s.sid),
+    ["s_261124_1407_a15803f0", "s_260724_0915_0f4c", "s_261116_2121_43c6f70d"],
+    "every entry the register knows survives, whichever agent it belongs to",
+  );
+  assert.ok(
+    !out.some((s) => s.sid === "s_260806_0918_dab9ef83"),
+    "the one entry the register does not know is the only one dropped",
+  );
+  assert.strictEqual(saved.length, 4, "the input is not modified");
+  assert.deepStrictEqual(
+    restorableOpenSessions(
+      [{ sid: "a", projectPath: "/a" }, { sid: "b" }, { sid: "c", projectPath: "/c" }],
+      new Set(["a", "c"]),
+    ).map((s) => s.sid),
+    ["a", "c"],
+    "an entry with no projectPath is not restorable, as in sanitizeOpenSessions",
+  );
 });
 
 test("gui-state: saveGuiState 原子写 + 目录自动创建", () => {
