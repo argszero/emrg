@@ -239,7 +239,7 @@ wheels = [
 
 [[package]]
 name = "emrg"
-version = "0.3.96"
+version = "0.3.97"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
