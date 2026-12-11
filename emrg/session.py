@@ -1338,12 +1338,21 @@ class Session:
         handed the client — and the record at it goes too.
 
         What `history.jsonl` keeps is the model's context, not a copy of the screen:
-        the newest summary the cut leaves standing, followed by the records that
-        summary does not cover. The records behind it stay in the per-day archives,
+        the newest summary standing over what the cut keeps, followed by the records
+        that summary does not cover. The records behind it stay in the per-day archives,
         where the screen reads them from. Writing the screen back instead is what
         handed a compaction a transcript it had already summarized away — 80,832
         records, 26.6 MB, 49 serialized requests and 1,019 s for one compaction
         (measured 2026-12-07).
+
+        That summary may have to come from the archive rather than from the screen:
+        `_compose_transcript` never puts an archived summary in the display, so a cut
+        that lands behind the live window keeps raw records only, and looking for a
+        summary among them finds none. Reading `kept` alone and falling back to it is
+        what wrote 90,809 raw records back into a 90,813-record session — 11.9M tokens
+        against a 1,048,576-token window, every request refused with 400, and the
+        archive cut then deleting the summaries because the new file held none
+        (measured 2026-12-11; the same 80,832-record shape the docstring above records).
 
         The archives are cut with it. A rewind alone hides the removed records,
         because the display joins the archive only up to `history.jsonl`'s first
@@ -1353,7 +1362,7 @@ class Session:
         Returns the new `history.jsonl` and descriptors naming what the screen lost.
         Raises IndexError for an index the transcript does not have.
         """
-        archived, dropped, cut, _summaries = self._archive_records()
+        archived, dropped, cut, summaries = self._archive_records()
         shown = self._compose_transcript(archived, dropped, cut)
         if index < 0 or index >= len(shown):
             raise IndexError(f"record_index {index} out of range (0-{len(shown) - 1})")
@@ -1362,12 +1371,7 @@ class Session:
             (i for i in range(len(kept) - 1, -1, -1) if kept[i].get("type") == "summary"),
             None,
         )
-        if summary_at is None:
-            # Nothing stands in for what the screen keeps, so the model reads those
-            # records themselves — the one case that still pays full price, and only for
-            # a conversation the cut took every summary out of.
-            new_history = kept
-        else:
+        if summary_at is not None:
             summary = kept[summary_at]
             if not str(summary.get("covers_before") or ""):
                 logger.warning(
@@ -1376,6 +1380,33 @@ class Session:
                     self.session_id, summary.get("compact_id"),
                 )
             new_history = [summary] + kept[summary_at + 1:]
+        else:
+            # The newest archived summary whose coverage ends at or before the first
+            # record this cut removes: every record it stands in for is one the cut
+            # keeps, so it can take their place. A summary reaching past that instant
+            # covers records the host just cut away, and is not this cut's to use.
+            dropped_at = str(shown[index].get("timestamp", ""))
+            candidates = [
+                s for s in summaries
+                if dropped_at
+                and (covers := str(s.get("covers_before") or ""))
+                and covers <= dropped_at
+            ]
+            summary = (
+                max(candidates, key=lambda s: str(s.get("covers_before") or ""))
+                if candidates else None
+            )
+            if summary is None:
+                # Nothing stands in for what the screen keeps, so the model reads those
+                # records themselves — the one case that still pays full price, and only
+                # for a conversation no compaction ever covered.
+                new_history = kept
+            else:
+                covers_before = str(summary.get("covers_before") or "")
+                new_history = [summary] + [
+                    r for r in kept
+                    if str(r.get("timestamp", "")) >= covers_before
+                ]
 
         left = self._trim_daily_archives(
             new_history, kept, dropped=dropped, cut=cut,

@@ -1192,6 +1192,41 @@ class TestReadTranscript:
         ]
         assert [r.get("type") for r in shown].count("summary") == 1
 
+    def test_a_rewind_behind_the_live_window_uses_the_archived_summary(self, tmp_path):
+        """A cut inside the archive leaves the model a summary, not raw records.
+
+        `_compose_transcript` never puts an archived summary in the display, so a cut
+        that lands behind the live window finds none among the records it keeps, and
+        searching only those hands the whole raw prefix to the model. Measured
+        2026-12-11 on a 90,813-record session: the rewind wrote 90,809 raw records back
+        into `history.jsonl` — 11.9M tokens against a 1,048,576-token window, every
+        request refused — and the archive cut then deleted every summary, because the
+        new file held none.
+        """
+        session = Session.create(tmp_path)
+        self._say(session, 40)
+        session.compact("summary of 0..34", keep_recent=5)
+        self._say_more(session, 40, 40)
+        session.compact("summary of 0..74", keep_recent=5)
+
+        shown = session.read_transcript()
+        assert sum(1 for r in shown if r.get("type") == "summary") == 1
+        point = self._index_of(session, "msg 60")
+
+        new_history, removed = session.rewind_to(point)
+
+        assert removed, "the cut removed nothing, so nothing here was measured"
+        assert [r.get("type") for r in new_history] == ["summary"] + ["message"] * 25
+        assert new_history[0]["content"] == "summary of 0..34"
+        assert [r["content"] for r in new_history[1:]] == [
+            f"msg {i}" for i in range(35, 60)
+        ]
+        archived, _dropped, _cut, summaries = session._archive_records()
+        assert [s["content"] for s in summaries] == ["summary of 0..34"]
+        assert [r["content"] for r in session.read_transcript() if r.get("type") != "summary"] == [
+            f"msg {i}" for i in range(60)
+        ]
+
     def test_the_cut_takes_the_older_summaries_and_records_out_of_the_archive(
         self, tmp_path,
     ):
