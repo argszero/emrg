@@ -337,7 +337,6 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         prs = _open_prs(repo)
-        branches = _branch_heads(repo)
     except (RuntimeError, json.JSONDecodeError) as exc:
         print(f"cannot determine PR bases: {exc}", file=sys.stderr)
         return 2
@@ -370,6 +369,22 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
         prs = [p for p in prs if p["number"] in wanted]
+
+    # The branch table is this check's expensive half, and most runs never read it.
+    # Measured 2026-12-11 on this repository: one paginated listing answers 1,502
+    # branches in 15s, which was 12.9s of a 16.3s run that classified **zero** PRs.
+    # The table is consulted only for a base that is not master - `classify_base`
+    # answers a master base before it looks - so an empty queue and a queue of
+    # master-based PRs both ask it nothing. Skipping the fetch is not a clean bill:
+    # every PR left in `prs` still gets its row below, and an empty queue still
+    # names the repository, which is all it has to report.
+    branches: dict[str, str] = {}
+    if any(pr["baseRefName"] != MASTER for pr in prs):
+        try:
+            branches = _branch_heads(repo)
+        except (RuntimeError, json.JSONDecodeError) as exc:
+            print(f"cannot determine PR bases: {exc}", file=sys.stderr)
+            return 2
 
     dead = 0
     for pr in sorted(prs, key=lambda p: p["number"]):
