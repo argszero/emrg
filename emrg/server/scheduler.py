@@ -490,9 +490,9 @@ def seconds_to_next_boundary(record: dict, now: datetime | None = None) -> float
 # `read_table` (the only reader), `write_table` (the only writer — it touches no
 # memory and starts/stops nothing) and `reconcile` (the only way the live set moves).
 TABLE_POLL_SECONDS = 2.0
-#: How long a handler waits after finding the table unreadable. Same value as
-#: `config_reload.POLL_INTERVAL_SECONDS`'s order of magnitude, and for the same
-#: product reason: this is "how long may a hand edit take to matter", not a new knob.
+#: How long a handler waits after finding the table unreadable. The same order of
+#: magnitude as the poll above, and for the same product reason: this is "how long may
+#: a broken table take to matter", not a new knob.
 TABLE_RETRY_SECONDS = 30
 
 #: The longest single wait a handler takes before it reads the wall clock again.

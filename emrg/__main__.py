@@ -450,7 +450,16 @@ def _run_daemon() -> None:
 
     from emrg.server.daemon import run_server
 
-    asyncio.run(run_server(config.llm))
+    # The foreground daemon runs on the file it just read, section by section, so its
+    # registry, upgrade manager and MCP connections come from the same text as its `[llm]`.
+    asyncio.run(
+        run_server(
+            config.llm,
+            update_config=config.update,
+            sandbox_config=config.sandbox,
+            mcp_config=config.mcp,
+        )
+    )
 
 
 # ── Rant ──────────────────────────────────────────────────────
@@ -628,10 +637,10 @@ def _configure_client_logging() -> Path:
 def _run_client(init_auto_evolve: bool = False) -> None:
     _configure_client_logging()
 
-    from emrg.config import ensure_config
     from emrg.client.app import run_client
 
-    ensure_config()
+    # No local configuration is created here any more: configuration lives on the service
+    # and the daemon is its only reader (design 2026-12-12 §01).
     run_client(init_auto_evolve=init_auto_evolve)
 
 

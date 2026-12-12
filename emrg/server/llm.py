@@ -22,7 +22,7 @@ from typing import AsyncIterator, Optional
 import httpx
 
 from emrg import __version__
-from emrg.config import PLACEHOLDER_API_KEY, LlmConfig, config_path
+from emrg.config import PLACEHOLDER_API_KEY, LlmConfig
 
 
 # ── 错误信息脱敏（20260807-0107）────────────────────────────
@@ -555,10 +555,10 @@ class LlmClient:
         """
         if self.config.api_key.strip() == PLACEHOLDER_API_KEY:
             raise RuntimeError(
-                f"no API key is configured: {config_path()} still holds the first-run "
+                f"no API key is configured: the active profile still holds the first-run "
                 f"placeholder {PLACEHOLDER_API_KEY!r}, which no provider accepts. Set your key "
-                "— the GUI's Settings page writes it, or edit that file's [llm] api_key — and "
-                "send the message again."
+                "— the GUI's Settings page writes it to the configuration service — and send "
+                "the message again."
             )
         return {
             "Authorization": f"Bearer {self.config.api_key}",

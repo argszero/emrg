@@ -273,7 +273,7 @@ class TestCheckAndRestartIfStale:
 
         assert mock_kill.call_args_list == [], (
             "a config.toml newer than the server must not signal it — the daemon "
-            "applies the revision itself (emrg/server/config_reload.py)")
+            "applies the revision itself (emrg/server/config_apply.py)")
         assert not mock_cleanup.called, (
             "no restart means the port file must not be cleaned up")
 

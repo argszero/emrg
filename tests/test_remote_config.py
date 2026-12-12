@@ -3,6 +3,12 @@
 Every test runs against `httpx.MockTransport`, so none opens a socket and none needs a
 service. That is why the client takes an injected `httpx.Client`: reaching a real endpoint
 is not a test.
+
+The contract under test (design 2026-12-12): the service holds named profiles, each a whole
+TOML document; this machine keeps ``auth.json`` and the parsed configuration in memory. A
+write names the keys it changes and **carries no revision** — whoever writes last wins — so
+no conditional write and no conflict path appears here. A ``rev`` travels in every reply for
+one purpose: the log line that says which revision was applied.
 """
 
 import json
@@ -16,6 +22,8 @@ import pytest
 from emrg.memory import NotARegularFile
 from emrg.server import remote_config as rc
 
+BODY = '[llm]\nmodel = "m"\n'
+
 
 def client_for(handler) -> httpx.Client:
     """A client whose every request the given handler answers, and nothing else."""
@@ -23,44 +31,79 @@ def client_for(handler) -> httpx.Client:
 
 
 def auth(**overrides) -> rc.AuthRecord:
-    fields = {
-        "base_url": "https://svc.test",
-        "token": "tok-1",
-        "login": "me",
-        "user_id": "7",
-    }
+    fields = {"token": "tok-1", "machine_id": "machine-1", "login": "me"}
     fields.update(overrides)
     return rc.AuthRecord(**fields)
 
 
-def revision(rev: int = 3, toml_text: str = '[llm]\nmodel = "m"\n') -> dict:
-    return {"rev": rev, "toml": toml_text, "updated_at": "2026-11-30T12:00:00Z"}
+def config_reply(body: str = BODY, *, name: str = "work", rev: int = 3, active=True) -> dict:
+    """One ``GET /config`` answer: every profile, and this machine's selection."""
+    return {
+        "profiles": [{"name": name, "body": body, "rev": rev, "updated_at": "2026-12-01T00:00:00Z"}],
+        "active": {"name": name, "rev": rev} if active else None,
+    }
 
 
 # --------------------------------------------------------------------------- reading
 
 
-def test_fetch_asks_the_documented_address_and_returns_the_revision():
+def test_fetch_asks_the_documented_address_and_answers_every_profile():
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(200, json=revision())
+        return httpx.Response(200, json=config_reply())
 
     got = rc.RemoteConfig(auth(), client=client_for(handler)).fetch()
 
-    assert got == rc.ConfigRevision(
-        rev=3, toml='[llm]\nmodel = "m"\n', updated_at="2026-11-30T12:00:00Z"
-    )
-    assert str(seen[0].url) == "https://svc.test/emrg/api/config"
+    assert got == rc.ConfigSnapshot(profiles=(rc.Profile(name="work", body=BODY, rev=3),), active="work")
+    assert str(seen[0].url) == f"{rc.DEFAULT_BASE_URL}{rc.API_PREFIX}/config"
     assert seen[0].method == "GET"
     assert seen[0].headers["authorization"] == "Bearer tok-1"
+    assert seen[0].headers[rc.MACHINE_HEADER] == "machine-1"
+
+
+def test_a_machine_that_selected_nothing_answers_none():
+    handler = lambda request: httpx.Response(200, json=config_reply(active=False))
+
+    got = rc.RemoteConfig(auth(), client=client_for(handler)).fetch()
+
+    assert got.active is None
+    assert got.active_profile is None, "nothing selected is the picker, never an invented default"
+
+
+def test_a_selected_name_that_is_not_in_the_list_has_no_profile():
+    handler = lambda request: httpx.Response(
+        200, json={"profiles": [{"name": "other", "body": BODY, "rev": 1}], "active": {"name": "gone"}}
+    )
+
+    got = rc.RemoteConfig(auth(), client=client_for(handler)).fetch()
+
+    assert got.active == "gone"
+    assert got.active_profile is None
+
+
+def test_the_read_refuses_a_key_file_that_names_no_machine():
+    """The read answers "which profile does *this* machine use", so the id is required."""
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json=config_reply())
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.RemoteConfig(auth(machine_id=""), client=client_for(handler)).fetch()
+
+    assert caught.value.kind == "bad_token_file"
+    assert calls == []
 
 
 def test_a_refused_token_is_its_own_kind():
     handler = lambda request: httpx.Response(401, json={"error": "invalid token"})
+
     with pytest.raises(rc.RemoteConfigError) as caught:
         rc.RemoteConfig(auth(), client=client_for(handler)).fetch()
+
     assert caught.value.kind == "unauthorized"
     assert caught.value.status == 401
 
@@ -69,24 +112,30 @@ def test_a_refused_token_is_its_own_kind():
     "body",
     [
         {},
-        {"rev": 3},
-        {"toml": "x = 1"},
-        {"rev": "3", "toml": "x"},
-        {"rev": True, "toml": "x"},
+        {"profiles": {}},
+        {"profiles": [{}]},
+        {"profiles": [{"name": "a", "body": "x"}]},
+        {"profiles": [{"name": "a", "body": "x", "rev": True}]},
+        {"profiles": [{"name": "a", "body": "x", "rev": "3"}]},
+        {"profiles": [], "active": "work"},
     ],
 )
-def test_a_reply_this_side_cannot_use_is_not_a_revision(body):
-    """Including ``rev: true`` — an ``int`` in Python, and a boolean conflict check."""
+def test_a_reply_this_side_cannot_use_is_not_a_snapshot(body):
+    """Including ``rev: true`` — an ``int`` in Python, and a number no service minted."""
     handler = lambda request: httpx.Response(200, json=body)
+
     with pytest.raises(rc.RemoteConfigError) as caught:
         rc.RemoteConfig(auth(), client=client_for(handler)).fetch()
+
     assert caught.value.kind == "bad_response"
 
 
 def test_a_reply_that_is_not_json_is_named_rather_than_crashing():
     handler = lambda request: httpx.Response(200, text="<html>not json</html>")
+
     with pytest.raises(rc.RemoteConfigError) as caught:
         rc.RemoteConfig(auth(), client=client_for(handler)).fetch()
+
     assert caught.value.kind == "bad_response"
     assert "GET /config" in caught.value.detail
 
@@ -94,59 +143,79 @@ def test_a_reply_that_is_not_json_is_named_rather_than_crashing():
 # --------------------------------------------------------------------------- writing
 
 
-def test_save_sends_the_revision_it_read_and_answers_the_new_one():
-    seen: list[dict] = []
+def test_a_patch_names_the_keys_it_changes_and_carries_no_revision():
+    """The everyday write. The property it must keep: nothing unnamed travels, and the
+    service refuses nothing — no `if_rev`, so whoever writes last wins."""
+    seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(json.loads(request.content))
+        seen.append(request)
         return httpx.Response(200, json={"rev": 5})
 
-    new_rev = rc.RemoteConfig(auth(), client=client_for(handler)).save("x = 1\n", if_rev=4)
-
-    assert new_rev == 5
-    assert seen == [{"toml": "x = 1\n", "if_rev": 4}]
-
-
-def test_a_conflict_carries_the_services_copy_and_applies_nothing(monkeypatch):
-    """A 409 is shown, never applied — and the write count is the measurement.
-
-    Counting rather than reading the file back: a save that "did not change the file"
-    because it happened to write the same bytes is the defect this distinction catches.
-    """
-    writes: list[Path] = []
-    original = rc.atomic_write_bytes
-
-    def counting(data, target, **kwargs):
-        writes.append(Path(target))
-        return original(data, target, **kwargs)
-
-    monkeypatch.setattr(rc, "atomic_write_bytes", counting)
-    handler = lambda request: httpx.Response(409, json=revision(rev=9, toml_text="theirs = 1\n"))
-
-    with pytest.raises(rc.RemoteConfigError) as caught:
-        rc.RemoteConfig(auth(), client=client_for(handler)).save("mine = 1\n", if_rev=4)
-
-    assert caught.value.kind == "conflict"
-    assert caught.value.status == 409
-    assert caught.value.current == rc.ConfigRevision(
-        rev=9, toml="theirs = 1\n", updated_at="2026-11-30T12:00:00Z"
+    rev = rc.RemoteConfig(auth(), client=client_for(handler)).patch_profile(
+        "work", set_paths={"llm.max_tokens": 900}, unset=["llm.temperature"]
     )
-    assert writes == [], f"a conflict wrote {writes} — a refusal must not apply itself"
 
-    sent = caught.value.as_dict()
-    assert sent["ok"] is False and sent["kind"] == "conflict"
-    assert sent["rev"] == 9 and sent["toml"] == "theirs = 1\n"
+    assert rev == 5
+    assert str(seen[0].url) == f"{rc.DEFAULT_BASE_URL}{rc.API_PREFIX}/config/profile/work"
+    assert seen[0].method == "PATCH"
+    payload = json.loads(seen[0].content)
+    assert payload == {"set": {"llm.max_tokens": 900}, "unset": ["llm.temperature"]}
+    assert "if_rev" not in payload and "rev" not in payload
 
 
-def test_unparseable_toml_is_refused_by_name():
-    handler = lambda request: httpx.Response(422, text="bad toml")
+def test_a_patch_answers_a_revision_produced_by_the_write():
+    """A success without an integer revision is a reply this side cannot log."""
+    handler = lambda request: httpx.Response(200, json={"rev": "5"})
+
     with pytest.raises(rc.RemoteConfigError) as caught:
-        rc.RemoteConfig(auth(), client=client_for(handler)).save("x =", if_rev=4)
+        rc.RemoteConfig(auth(), client=client_for(handler)).patch_profile(
+            "work", set_paths={"llm.max_tokens": 900}
+        )
+
+    assert caught.value.kind == "bad_response"
+
+
+@pytest.mark.parametrize(
+    "status,kind", [(404, "not_found"), (413, "too_large"), (400, "bad_request")]
+)
+def test_each_patch_refusal_is_its_own_kind(status, kind):
+    handler = lambda request: httpx.Response(status, text="no")
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.RemoteConfig(auth(), client=client_for(handler)).patch_profile(
+            "work", set_paths={"llm.max_tokens": 900}
+        )
+
+    assert caught.value.kind == kind
+    assert caught.value.status == status
+
+
+def test_a_whole_document_write_answers_the_new_revision():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"rev": 2})
+
+    rev = rc.RemoteConfig(auth(), client=client_for(handler)).put_profile("work", "x = 1\n")
+
+    assert rev == 2
+    assert seen[0].method == "PUT"
+    assert json.loads(seen[0].content) == {"body": "x = 1\n"}
+
+
+def test_a_whole_document_the_service_cannot_parse_is_named():
+    handler = lambda request: httpx.Response(400, text="bad toml")
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.RemoteConfig(auth(), client=client_for(handler)).put_profile("work", "x =")
+
     assert caught.value.kind == "bad_toml"
-    assert caught.value.status == 422
+    assert caught.value.status == 400
 
 
-def test_an_oversized_config_is_refused_before_it_is_sent():
+def test_an_oversized_document_is_refused_before_it_is_sent():
     """A local refusal, measured by the request never being made."""
     calls: list[httpx.Request] = []
 
@@ -158,18 +227,82 @@ def test_an_oversized_config_is_refused_before_it_is_sent():
     assert len(big.encode()) > rc.MAX_CONFIG_BYTES
 
     with pytest.raises(rc.RemoteConfigError) as caught:
-        rc.RemoteConfig(auth(), client=client_for(handler)).save(big, if_rev=4)
+        rc.RemoteConfig(auth(), client=client_for(handler)).put_profile("work", big)
 
     assert caught.value.kind == "too_large"
-    assert calls == [], "an oversized save reached the service — the point is that it cannot"
+    assert calls == [], "an oversized document reached the service — the point is that it cannot"
 
 
 def test_a_server_side_413_is_the_same_kind_as_the_local_one():
     handler = lambda request: httpx.Response(413, text="too large")
+
     with pytest.raises(rc.RemoteConfigError) as caught:
-        rc.RemoteConfig(auth(), client=client_for(handler)).save("x = 1\n", if_rev=4)
+        rc.RemoteConfig(auth(), client=client_for(handler)).put_profile("work", "x = 1\n")
+
     assert caught.value.kind == "too_large"
     assert caught.value.status == 413
+
+
+def test_selecting_a_profile_moves_this_machines_row_only():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"rev": 4})
+
+    rev = rc.RemoteConfig(auth(), client=client_for(handler)).set_active("work")
+
+    assert rev == 4
+    assert seen[0].method == "PUT"
+    assert str(seen[0].url) == f"{rc.DEFAULT_BASE_URL}{rc.API_PREFIX}/config/active"
+    assert json.loads(seen[0].content) == {"name": "work"}
+    assert seen[0].headers[rc.MACHINE_HEADER] == "machine-1", "the selection is per machine"
+
+
+def test_selecting_a_profile_the_account_does_not_have_is_named():
+    handler = lambda request: httpx.Response(404, text="no such profile")
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.RemoteConfig(auth(), client=client_for(handler)).set_active("nope")
+
+    assert caught.value.kind == "not_found"
+
+
+def test_deleting_a_profile_a_machine_still_uses_is_refused():
+    """409, named: deleting it would leave that machine with no configuration at all."""
+    handler = lambda request: httpx.Response(409, text="in use")
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.RemoteConfig(auth(), client=client_for(handler)).delete_profile("work")
+
+    assert caught.value.kind == "in_use"
+    assert caught.value.status == 409
+
+
+def test_deleting_a_profile_asks_the_documented_address():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={})
+
+    rc.RemoteConfig(auth(), client=client_for(handler)).delete_profile("work")
+
+    assert seen[0].method == "DELETE"
+    assert str(seen[0].url) == f"{rc.DEFAULT_BASE_URL}{rc.API_PREFIX}/config/profile/work"
+
+
+def test_logout_posts_to_the_documented_address():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    rc.RemoteConfig(auth(), client=client_for(handler)).logout()
+
+    assert str(seen[0].url) == f"{rc.DEFAULT_BASE_URL}{rc.API_PREFIX}/auth/logout"
+    assert seen[0].method == "POST"
 
 
 # --------------------------------------------------------------------------- transport
@@ -181,6 +314,7 @@ def test_a_timeout_is_its_own_kind():
 
     with pytest.raises(rc.RemoteConfigError) as caught:
         rc.RemoteConfig(auth(), client=client_for(handler)).fetch()
+
     assert caught.value.kind == "timeout"
 
 
@@ -190,6 +324,7 @@ def test_an_unreachable_service_is_its_own_kind():
 
     with pytest.raises(rc.RemoteConfigError) as caught:
         rc.RemoteConfig(auth(), client=client_for(handler)).fetch()
+
     assert caught.value.kind == "unreachable"
 
 
@@ -208,6 +343,14 @@ def test_the_key_file_is_private_and_round_trips(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["auth.json"]
 
 
+def test_the_key_file_holds_no_address(tmp_path):
+    """The service's address is a constant, so a host cannot point this machine elsewhere."""
+    target = tmp_path / "auth.json"
+    rc.write_auth(auth(), path=target)
+
+    assert set(json.loads(target.read_text(encoding="utf-8"))) == {"token", "machine_id", "login"}
+
+
 def test_a_missing_key_file_is_not_an_error(tmp_path):
     assert rc.read_auth(path=tmp_path / "absent.json") is None
 
@@ -215,26 +358,36 @@ def test_a_missing_key_file_is_not_an_error(tmp_path):
 def test_a_corrupt_key_file_is_not_an_empty_login(tmp_path):
     target = tmp_path / "auth.json"
     target.write_text("{not json", encoding="utf-8")
+
     with pytest.raises(rc.RemoteConfigError) as caught:
         rc.read_auth(path=target)
+
     assert caught.value.kind == "bad_token_file"
 
 
 @pytest.mark.parametrize(
     "body",
-    [
-        {"token": "t"},
-        {"base_url": "https://x"},
-        {"base_url": " ", "token": "t"},
-        {"base_url": "https://x", "token": "   "},
-    ],
+    [{}, {"machine_id": "machine-1"}, {"token": "   ", "login": "me"}],
 )
 def test_a_key_file_missing_what_it_needs_is_named(tmp_path, body):
     target = tmp_path / "auth.json"
     target.write_text(json.dumps(body), encoding="utf-8")
+
     with pytest.raises(rc.RemoteConfigError) as caught:
         rc.read_auth(path=target)
+
     assert caught.value.kind == "bad_token_file"
+
+
+def test_a_key_file_without_a_machine_id_still_answers_who_logged_in(tmp_path):
+    """The screen's greeting must keep working while the id is missing; the endpoints that
+    need the id say so themselves."""
+    target = tmp_path / "auth.json"
+    target.write_text(json.dumps({"token": "t", "login": "me"}), encoding="utf-8")
+
+    got = rc.read_auth(path=target)
+
+    assert got == rc.AuthRecord(token="t", machine_id="", login="me")
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFO on this platform")
@@ -242,6 +395,7 @@ def test_a_key_file_that_is_not_a_regular_file_is_refused(tmp_path):
     """A FIFO is refused at the stat, so the reader never reaches the blocking open."""
     target = tmp_path / "auth.json"
     os.mkfifo(target)
+
     with pytest.raises(NotARegularFile):
         rc.read_auth(path=target)
 
@@ -259,52 +413,57 @@ def test_clear_auth_answers_whether_there_was_a_key(tmp_path):
 
 def test_the_device_code_names_a_service_with_no_client_id():
     handler = lambda request: httpx.Response(503, text="not configured")
+
     with pytest.raises(rc.RemoteConfigError) as caught:
-        rc.request_device_code("https://svc.test", client=client_for(handler))
+        rc.request_device_code(client=client_for(handler))
+
     assert caught.value.kind == "not_enabled"
 
 
 def test_the_device_code_is_returned_with_its_defaults():
-    handler = lambda request: httpx.Response(
-        200,
-        json={
-            "device_code": "dc",
-            "user_code": "ABCD-1234",
-            "verification_uri": "https://github.com/login/device",
-        },
-    )
-    got = rc.request_device_code("https://svc.test", client=client_for(handler))
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "device_code": "dc",
+                "user_code": "ABCD-1234",
+                "verification_uri": "https://github.com/login/device",
+            },
+        )
+
+    got = rc.request_device_code(client=client_for(handler))
+
     assert got["device_code"] == "dc" and got["user_code"] == "ABCD-1234"
     assert got["expires_in"] == 900 and got["interval"] == 5
+    assert str(seen[0].url) == f"{rc.DEFAULT_BASE_URL}{rc.API_PREFIX}/auth/device/code"
 
 
 @pytest.mark.parametrize(
     "body",
-    [
-        {},
-        {"device_code": "dc"},
-        {"device_code": "", "user_code": "u", "verification_uri": "v"},
-    ],
+    [{}, {"device_code": "dc"}, {"device_code": "", "user_code": "u", "verification_uri": "v"}],
 )
 def test_a_device_code_reply_with_nothing_to_show_is_not_a_success(body):
     handler = lambda request: httpx.Response(200, json=body)
+
     with pytest.raises(rc.RemoteConfigError) as caught:
-        rc.request_device_code("https://svc.test", client=client_for(handler))
+        rc.request_device_code(client=client_for(handler))
+
     assert caught.value.kind == "bad_response"
 
 
-def test_the_poll_answers_a_record_the_writer_takes_directly(tmp_path):
-    """One type end to end: the login's product is what `write_auth` consumes."""
-    handler = lambda request: httpx.Response(
-        200, json={"token": "tok-9", "login": "someone", "user_id": 42}
-    )
-    record = rc.poll_device_token("https://svc.test", "dc", client=client_for(handler))
+def test_the_poll_answers_the_token_and_nothing_else():
+    """One question, one answer: the timer belongs to the caller, which can cancel it."""
+    seen: list[httpx.Request] = []
 
-    assert record == rc.AuthRecord(
-        base_url="https://svc.test", token="tok-9", login="someone", user_id="42"
-    )
-    rc.write_auth(record, path=tmp_path / "auth.json")
-    assert rc.read_auth(path=tmp_path / "auth.json") == record
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"token": "tok-9"})
+
+    assert rc.poll_device_token("dc", client=client_for(handler)) == "tok-9"
+    assert json.loads(seen[0].content) == {"device_code": "dc"}
 
 
 @pytest.mark.parametrize(
@@ -312,35 +471,27 @@ def test_the_poll_answers_a_record_the_writer_takes_directly(tmp_path):
 )
 def test_each_login_answer_is_a_named_step(status, kind):
     handler = lambda request: httpx.Response(status, json={"interval": 7})
+
     with pytest.raises(rc.RemoteConfigError) as caught:
-        rc.poll_device_token("https://svc.test", "dc", client=client_for(handler))
+        rc.poll_device_token("dc", client=client_for(handler))
+
     assert caught.value.kind == kind
 
 
 def test_slow_down_carries_the_interval_the_service_gave():
     handler = lambda request: httpx.Response(429, json={"interval": 12})
+
     with pytest.raises(rc.RemoteConfigError) as caught:
-        rc.poll_device_token("https://svc.test", "dc", client=client_for(handler))
+        rc.poll_device_token("dc", client=client_for(handler))
+
     assert caught.value.retry_after == 12.0
-
-
-def test_logout_posts_to_the_documented_address():
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, json={"ok": True})
-
-    rc.RemoteConfig(auth(), client=client_for(handler)).logout()
-    assert str(seen[0].url) == "https://svc.test/emrg/api/auth/logout"
-    assert seen[0].method == "POST"
 
 
 # --------------------------------------------------------------------------- health
 
 
 def test_health_asks_the_documented_address_without_a_token():
-    """The one endpoint that answers before anybody has logged in (issue #3277).
+    """The one endpoint that answers before anybody has logged in.
 
     It sends no ``Authorization`` header on purpose: an answer that depended on who asked
     would be silent for a fresh install, which is the state the call exists for.
@@ -351,64 +502,41 @@ def test_health_asks_the_documented_address_without_a_token():
         seen.append(request)
         return httpx.Response(200, json={"ready": True, "version": "0.1.20"})
 
-    got = rc.service_health("https://svc.test", client=client_for(handler))
+    got = rc.service_health(client=client_for(handler))
 
     assert got == rc.ServiceHealth(ready=True, missing=(), version="0.1.20")
-    assert str(seen[0].url) == "https://svc.test/emrg/api/health"
-    assert seen[0].method == "GET"
+    assert str(seen[0].url) == f"{rc.DEFAULT_BASE_URL}{rc.API_PREFIX}/health"
     assert "authorization" not in seen[0].headers
 
 
 def test_not_ready_is_an_answer_rather_than_a_refusal():
-    """``ready: false`` arrives as 200, so it is rendered and never caught.
-
-    It names what the service lacks — a missing GitHub client id does not stop the
-    process, it shows up here.
-    """
+    """``ready: false`` arrives as 200, so it is rendered and never caught."""
     handler = lambda request: httpx.Response(
         200, json={"ready": False, "missing": ["github_client_id"]}
     )
 
-    got = rc.service_health("https://svc.test", client=client_for(handler))
+    got = rc.service_health(client=client_for(handler))
 
     assert got.ready is False
     assert got.missing == ("github_client_id",)
 
 
 @pytest.mark.parametrize(
-    "body",
-    [
-        {},
-        {"version": "1"},
-        {"ready": "true"},
-        {"ready": 1},
-        {"ready": True, "missing": "github_client_id"},
-    ],
+    "body", [{}, {"version": "1"}, {"ready": "true"}, {"ready": 1}, {"ready": True, "missing": "x"}]
 )
 def test_a_health_answer_that_does_not_say_ready_is_not_ready(body):
-    """Reading an absent ``ready`` as true would turn the check into a no-op.
-
-    ``ready: 1`` is in the list for the reason ``rev: true`` is: an ``int`` that passes
-    ``isinstance`` and means the opposite of what the reader takes from it.
-    """
     handler = lambda request: httpx.Response(200, json=body)
+
     with pytest.raises(rc.RemoteConfigError) as caught:
-        rc.service_health("https://svc.test", client=client_for(handler))
+        rc.service_health(client=client_for(handler))
+
     assert caught.value.kind == "bad_response"
 
 
-def test_a_health_endpoint_that_is_not_there_is_named_with_its_status():
-    handler = lambda request: httpx.Response(404, text="not found")
-    with pytest.raises(rc.RemoteConfigError) as caught:
-        rc.service_health("https://svc.test", client=client_for(handler))
-    assert caught.value.kind == "bad_response"
-    assert caught.value.status == 404
-
-
-# ------------------------------------------------------------------- the protocol commands
+# ---------------------------------------------------------- the protocol commands
 #
-# issue #3277 item 2. Each command is a plain function returning a frame body, so these
-# need no daemon: the daemon's own wiring is measured in tests/test_daemon.py.
+# Each command is a plain function returning a frame body and never raising, so the daemon's
+# side is a `to_thread` and a `_send`. The token never travels in a frame.
 
 
 def key_file() -> Path:
@@ -416,66 +544,127 @@ def key_file() -> Path:
     return rc.write_auth(auth())
 
 
-def test_get_config_reads_the_service_when_a_key_file_exists():
+def test_get_config_with_no_key_file_answers_the_login_and_nothing_else():
+    got = rc.command_get_config(client=client_for(lambda request: httpx.Response(500)))
+
+    assert got["ok"] is True and got["logged_in"] is False
+    assert got["profiles"] == [] and got["active"] is None
+    assert got["toml"] == "" and got["rev"] == 0
+
+
+def test_get_config_answers_the_active_profile_and_the_profile_names():
+    """It ships one body — the active one — and names the rest. Sending every profile's text
+    on every settings page open is what `profiles` avoids."""
     key_file()
-    handler = lambda request: httpx.Response(200, json=revision(rev=3))
+    handler = lambda request: httpx.Response(200, json=config_reply())
 
     got = rc.command_get_config(client=client_for(handler))
 
-    assert got["ok"] is True
-    assert got["source"] == "service"
-    assert got["rev"] == 3
-    assert got["toml"] == '[llm]\nmodel = "m"\n'
-    assert got["updated_at"] == "2026-11-30T12:00:00Z"
-    # A frame goes to whichever client asked, so the key itself never travels in one.
-    assert "token" not in got
+    assert got["ok"] is True and got["logged_in"] is True
+    assert got["login"] == "me"
+    assert got["active"] == "work" and got["rev"] == 3
+    assert got["toml"] == BODY
+    assert got["profiles"] == [{"name": "work", "rev": 3}]
+    assert "token" not in got, "a frame goes to whichever client asked"
 
 
-def test_get_config_with_no_key_file_answers_the_local_file_and_no_revision():
-    import emrg.config as cfg_mod
+def test_get_config_names_a_token_the_service_refuses():
+    key_file()
+    handler = lambda request: httpx.Response(401, text="revoked")
 
-    target = cfg_mod.config_path()
+    got = rc.command_get_config(client=client_for(handler))
+
+    assert got["ok"] is False and got["kind"] == "unauthorized"
+
+
+def test_get_config_answers_a_frame_when_the_key_file_is_a_directory():
+    target = rc.auth_file()
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text('file = "source"\n', encoding="utf-8")
+    target.mkdir()
 
-    got = rc.command_get_config(client=client_for(lambda request: httpx.Response(500)))
+    got = rc.command_get_config(client=client_for(lambda request: httpx.Response(200)))
+
+    assert got["ok"] is False and got["kind"] == "bad_token_file"
+
+
+def test_set_config_sends_the_keys_the_form_named():
+    key_file()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"rev": 5})
+
+    got = rc.command_set_config(
+        {"set": {"llm.max_tokens": 900}, "unset": ["llm.temperature"], "profile": "work"},
+        client=client_for(handler),
+    )
+
+    assert got == {"ok": True, "profile": "work", "rev": 5}
+    assert json.loads(seen[0].content) == {"set": {"llm.max_tokens": 900}, "unset": ["llm.temperature"]}
+
+
+def test_set_config_defaults_to_the_profile_this_machine_runs():
+    """The settings page sends the name it read a moment earlier; a caller that names none
+    gets the active one, which is the profile the daemon is applying."""
+    key_file()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "GET":
+            return httpx.Response(200, json=config_reply())
+        return httpx.Response(200, json={"rev": 6})
+
+    got = rc.command_set_config({"set": {"llm.max_tokens": 1}}, client=client_for(handler))
+
+    assert got["profile"] == "work"
+    assert str(seen[-1].url).endswith("/config/profile/work")
+
+
+@pytest.mark.parametrize(
+    "payload,why",
+    [
+        ("a = 1\n", "not an object"),
+        ({"set": "llm.model"}, "set is not an object"),
+        ({"unset": "llm.model"}, "unset is not a list"),
+        ({"set": {"": 1}}, "an empty key path"),
+        ({"set": {"llm..model": "x"}}, "an empty segment"),
+        ({"set": {"llm.models": [{"name": "x"}]}}, "a nested value, not a leaf"),
+        ({"set": {}}, "no key named"),
+        ({"profile": 4, "set": {"llm.model": "x"}}, "profile is not a name"),
+    ],
+)
+def test_set_config_refuses_a_payload_it_cannot_carry(payload, why):
+    """Every refusal happens before the request, so a malformed save writes nothing."""
+    key_file()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"rev": 5})
+
+    got = rc.command_set_config(payload, client=client_for(handler))
+
+    assert got["ok"] is False and got["kind"] == "bad_request", why
+    assert seen == [], f"a payload naming {why} was sent anyway"
+
+
+def test_set_config_accepts_an_array_of_leaves():
+    """`[[llm.models]]` is one field from the form's side, so editing a row re-sends it."""
+    key_file()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"rev": 7})
+
+    got = rc.command_set_config(
+        {"set": {"llm.models": ["a", "b"]}, "profile": "work"}, client=client_for(handler)
+    )
 
     assert got["ok"] is True
-    assert got["source"] == "file"
-    assert got["toml"] == 'file = "source"\n'
-    # No revision at all: zero would be a number no save could name, and a screen that
-    # rendered it would offer a save button that cannot work.
-    assert "rev" not in got
-
-
-def test_set_config_sends_the_revision_it_was_given_and_answers_the_new_one():
-    key_file()
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, json={"rev": 5})
-
-    got = rc.command_set_config("a = 1\n", if_rev=4, client=client_for(handler))
-
-    assert got == {"ok": True, "rev": 5}
-    assert json.loads(seen[0].content) == {"toml": "a = 1\n", "if_rev": 4}
-
-
-@pytest.mark.parametrize("if_rev", [None, "4", True, 4.0])
-def test_set_config_refuses_a_save_that_names_no_revision(if_rev):
-    """A save without a revision is an unconditional overwrite, so it is never sent."""
-    key_file()
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, json={"rev": 5})
-
-    got = rc.command_set_config("a = 1\n", if_rev=if_rev, client=client_for(handler))
-
-    assert got["ok"] is False and got["kind"] == "bad_request"
-    assert seen == [], f"a save naming no revision was sent anyway: {seen}"
+    assert json.loads(seen[0].content)["set"] == {"llm.models": ["a", "b"]}
 
 
 def test_set_config_without_a_key_file_names_the_login():
@@ -485,22 +674,87 @@ def test_set_config_without_a_key_file_names_the_login():
         seen.append(request)
         return httpx.Response(200, json={"rev": 2})
 
-    got = rc.command_set_config("a = 1\n", if_rev=1, client=client_for(handler))
+    got = rc.command_set_config({"set": {"llm.model": "x"}}, client=client_for(handler))
 
     assert got["ok"] is False and got["kind"] == "not_logged_in"
     assert seen == []
 
 
-def test_set_config_conflict_answers_the_services_copy_rather_than_writing():
+def test_set_config_sends_nothing_when_the_key_file_is_not_utf8():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"rev": 5})
+
+    target = rc.auth_file()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"\xff\xfe not utf-8")
+
+    got = rc.command_set_config({"set": {"llm.model": "x"}}, client=client_for(handler))
+
+    assert got["ok"] is False and got["kind"] == "bad_token_file"
+    assert seen == [], "a save was sent with a key file the command could not read"
+
+
+def test_switch_profile_moves_this_machines_selection():
     key_file()
-    handler = lambda request: httpx.Response(
-        409, json=revision(rev=9, toml_text="theirs = 1\n")
-    )
+    seen: list[httpx.Request] = []
 
-    got = rc.command_set_config("mine = 1\n", if_rev=4, client=client_for(handler))
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"rev": 8})
 
-    assert got["ok"] is False and got["kind"] == "conflict"
-    assert got["rev"] == 9 and got["toml"] == "theirs = 1\n"
+    got = rc.command_switch_profile("work", client=client_for(handler))
+
+    assert got == {"ok": True, "active": "work"}
+    assert str(seen[0].url).endswith("/config/active")
+
+
+@pytest.mark.parametrize("name", ["", "   ", None, 4])
+def test_switch_profile_needs_a_name(name):
+    got = rc.command_switch_profile(name, client=client_for(lambda request: httpx.Response(200)))
+
+    assert got["ok"] is False and got["kind"] == "bad_request"
+
+
+def test_put_profile_writes_a_whole_document():
+    key_file()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"rev": 2})
+
+    got = rc.command_put_profile("home", "x = 1\n", client=client_for(handler))
+
+    assert got == {"ok": True, "name": "home", "rev": 2}
+    assert json.loads(seen[0].content) == {"body": "x = 1\n"}
+
+
+@pytest.mark.parametrize("name,body", [("", "x = 1\n"), ("home", 4), (None, "x")])
+def test_put_profile_needs_a_name_and_text(name, body):
+    got = rc.command_put_profile(name, body, client=client_for(lambda request: httpx.Response(200)))
+
+    assert got["ok"] is False and got["kind"] == "bad_request"
+
+
+def test_delete_profile_answers_what_it_deleted():
+    key_file()
+    handler = lambda request: httpx.Response(200, json={})
+
+    got = rc.command_delete_profile("home", client=client_for(handler))
+
+    assert got == {"ok": True, "deleted": "home"}
+
+
+def test_delete_profile_refuses_one_a_machine_still_uses():
+    key_file()
+    handler = lambda request: httpx.Response(409, text="in use")
+
+    got = rc.command_delete_profile("work", client=client_for(handler))
+
+    assert got["ok"] is False and got["kind"] == "in_use"
 
 
 def test_login_start_answers_the_code_to_show():
@@ -527,35 +781,46 @@ def test_login_start_names_a_service_with_no_client_id():
     got = rc.command_login_start(
         client=client_for(lambda request: httpx.Response(503, text="no client id"))
     )
+
     assert got["ok"] is False and got["kind"] == "not_enabled"
 
 
 def test_login_poll_writes_the_key_file_and_answers_who_logged_in():
-    handler = lambda request: httpx.Response(
-        200, json={"token": "tok-9", "login": "octocat", "user_id": 42}
-    )
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/device/token"):
+            return httpx.Response(200, json={"token": "tok-9"})
+        return httpx.Response(200, json=config_reply())
 
     got = rc.command_login_poll("dc", client=client_for(handler))
 
     assert got["ok"] is True
-    assert got["login"] == "octocat"
-    assert got["user_id"] == "42"
     assert "token" not in got, "the key travelled in a frame any client may ask for"
-
     written = rc.read_auth()
     assert written is not None and written.token == "tok-9"
+    assert written.machine_id, "a login gives this machine the id its selection is keyed by"
+
+
+def test_a_second_login_keeps_this_machines_id():
+    """Reusing it is what makes a logout a logout rather than a new machine."""
+    rc.write_auth(auth(machine_id="machine-1"))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/device/token"):
+            return httpx.Response(200, json={"token": "tok-2"})
+        return httpx.Response(200, json=config_reply())
+
+    rc.command_login_poll("dc", client=client_for(handler))
+
+    assert rc.read_auth().machine_id == "machine-1"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not a Windows fact")
 def test_the_key_file_a_login_poll_writes_is_private():
-    """The poll path reaches the mode through `write_auth`, and this holds that it still does.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/device/token"):
+            return httpx.Response(200, json={"token": "tok-9"})
+        return httpx.Response(200, json=config_reply())
 
-    Split from the assertions above so the Windows leg keeps reading the answer and the
-    stored record: only the mode is a POSIX fact, and where it is one it is measured.
-    """
-    handler = lambda request: httpx.Response(
-        200, json={"token": "tok-9", "login": "octocat", "user_id": 42}
-    )
     rc.command_login_poll("dc", client=client_for(handler))
 
     assert stat.S_IMODE(os.stat(rc.auth_file()).st_mode) == 0o600
@@ -596,7 +861,7 @@ def test_logout_revokes_then_forgets():
 
     assert got == {"ok": True, "was_logged_in": True, "cleared_unreadable_key": False}
     assert seen[0].method == "POST"
-    assert str(seen[0].url) == "https://svc.test/emrg/api/auth/logout"
+    assert str(seen[0].url) == f"{rc.DEFAULT_BASE_URL}{rc.API_PREFIX}/auth/logout"
     assert rc.read_auth() is None, "logout left a key file behind"
 
 
@@ -617,9 +882,7 @@ def test_logout_clears_a_key_the_service_already_rejects():
     """A dead token is what logout was trying to reach, so it does not stay on disk."""
     key_file()
 
-    got = rc.command_logout(
-        client=client_for(lambda request: httpx.Response(401, text="revoked"))
-    )
+    got = rc.command_logout(client=client_for(lambda request: httpx.Response(401, text="revoked")))
 
     assert got == {"ok": True, "was_logged_in": True, "cleared_unreadable_key": False}
     assert rc.read_auth() is None, "a token the service refuses stayed on disk"
@@ -634,43 +897,6 @@ def test_logout_clears_an_unreadable_key_so_the_host_can_log_in_again():
 
     assert got == {"ok": True, "was_logged_in": False, "cleared_unreadable_key": True}
     assert not target.exists()
-
-
-# ------------------------------------------------ a key file the reader cannot parse or open
-#
-# `read_auth` raises the class the failure has — `NotARegularFile` (an `OSError`) for a
-# directory or FIFO, `PermissionError` for a file this user may not open, and
-# `UnicodeDecodeError` (a `ValueError`) for bytes that are not UTF-8. Every command above
-# promises a frame body and never a raise, so each of the three that read the key file is
-# measured here against the same two shapes. A directory carries the first and works on
-# every platform, which is why the arm is not skipped on the Windows leg.
-
-
-def test_get_config_answers_a_frame_when_the_key_file_is_a_directory():
-    target = rc.auth_file()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.mkdir()
-
-    got = rc.command_get_config(client=client_for(lambda request: httpx.Response(200)))
-
-    assert got["ok"] is False and got["kind"] == "bad_token_file"
-
-
-def test_set_config_sends_nothing_when_the_key_file_is_not_utf8():
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, json=revision())
-
-    target = rc.auth_file()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(b"\xff\xfe not utf-8")
-
-    got = rc.command_set_config("a = 1\n", if_rev=1, client=client_for(handler))
-
-    assert got["ok"] is False and got["kind"] == "bad_token_file"
-    assert seen == [], "a save was sent with a key file the command could not read"
 
 
 def test_logout_reports_a_key_path_it_can_neither_read_nor_remove():
@@ -696,3 +922,86 @@ def test_logout_keeps_the_key_when_the_service_cannot_be_reached():
 
     assert got["ok"] is False and got["kind"] == "unreachable"
     assert rc.read_auth() is not None, "a live token was forgotten without being revoked"
+
+
+# ---------------------------------------------------------------- the one-time migration
+
+
+def test_a_pre_service_file_is_carried_up_once_and_then_removed(tmp_path):
+    """The design's four steps: write it as `default`, read back, compare, delete only if the
+    two are equal. A mismatch keeps the file — guessing which side is right is the one thing
+    this cannot do."""
+    local = tmp_path / "config.toml"
+    local.write_text("x = 1\n", encoding="utf-8")
+    key_file()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "PUT":
+            return httpx.Response(200, json={"rev": 1})
+        return httpx.Response(
+            200,
+            json={
+                "profiles": [{"name": rc.DEFAULT_PROFILE, "body": "x = 1\n", "rev": 1}],
+                "active": {"name": rc.DEFAULT_PROFILE, "rev": 1},
+            },
+        )
+
+    got = rc.migrate_local_config(path=local, client=client_for(handler))
+
+    assert got == {"ok": True, "migrated": True, "profile": rc.DEFAULT_PROFILE}
+    assert not local.exists(), "the file survived a migration that round-tripped"
+    assert json.loads(seen[0].content) == {"body": "x = 1\n"}
+
+
+def test_a_migration_that_does_not_round_trip_keeps_the_file(tmp_path):
+    local = tmp_path / "config.toml"
+    local.write_text("mine = 1\n", encoding="utf-8")
+    key_file()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT":
+            return httpx.Response(200, json={"rev": 1})
+        return httpx.Response(
+            200,
+            json={"profiles": [{"name": rc.DEFAULT_PROFILE, "body": "theirs = 1\n", "rev": 1}]},
+        )
+
+    got = rc.migrate_local_config(path=local, client=client_for(handler))
+
+    assert got["ok"] is False and got["kind"] == "migration_mismatch"
+    assert local.exists(), "the local file is all this machine has left of its configuration"
+
+
+def test_there_is_nothing_to_migrate_on_a_fresh_install(tmp_path):
+    got = rc.migrate_local_config(path=tmp_path / "absent.toml", client=client_for(lambda r: None))
+
+    assert got is None
+
+
+def test_an_empty_template_is_removed_rather_than_uploaded(tmp_path):
+    """An empty file carries no configuration, so deleting it is the whole migration."""
+    local = tmp_path / "config.toml"
+    local.write_text("   \n", encoding="utf-8")
+    asked: list = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(200, json=config_reply())
+
+    got = rc.migrate_local_config(path=local, client=client_for(handler))
+
+    assert got == {"ok": True, "migrated": False, "removed_empty_file": True}
+    assert not local.exists()
+    assert asked == [], "an empty template was uploaded as a profile"
+
+
+def test_a_machine_that_has_not_logged_in_keeps_its_file_for_the_next_login(tmp_path):
+    local = tmp_path / "config.toml"
+    local.write_text("x = 1\n", encoding="utf-8")
+
+    got = rc.migrate_local_config(path=local, client=client_for(lambda r: None))
+
+    assert got is None
+    assert local.exists(), "not being logged in is not a reason to lose the file"

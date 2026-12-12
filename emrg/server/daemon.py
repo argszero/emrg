@@ -39,6 +39,7 @@ from emrg._win import win32_no_window_kwargs
 from emrg.config import (
     LlmConfig,
     SandboxConfig,
+    UpdateConfig,
     config_dir,
     logs_dir,
     find_model_entry,
@@ -51,10 +52,10 @@ from emrg.connect import EMRGD_PORT, cleanup_server, is_server_running_sync
 from emrg.server.abort_runs import AbortRuns
 from emrg.server.agents import AgentRegistry
 from emrg.server.atomic import atomic_write_bytes
-from emrg.server.config_reload import (
-    POLL_INTERVAL_SECONDS,
-    ConfigReloader,
-    ReloadOutcome,
+from emrg.server.config_apply import (
+    ApplyOutcome,
+    ConfigApplier,
+    StartupConfigError,
     describe,
 )
 from emrg.server.llm import (
@@ -447,25 +448,26 @@ def _static_memory_context(data: dict[str, Any]) -> dict[str, Any]:
     """
     return {k: v for k, v in data.items() if k not in MEMORY_INDEX_BODY_KEYS}
 
-# The reloadable fields a connected client *displays*, so a revision that moves one
-# of them must be broadcast rather than only logged (issue #1374).
-# Measured before this existed: `vision = true` edited into `~/.emrg/global/config.toml`
-# moved the running daemon's value within the poll interval while every connected
-# client kept the answer from its last frame, because the only two things that
-# report the effective vision are a `pong` and a `model_set` — and a reload is
-# neither (the TUI's pings are event-driven: startup, reconnect, rewind).
+# The fields a connected client *displays*, so an applied profile that moves one of
+# them must be broadcast rather than only logged (issue #1374).
+# Measured before this existed: `vision = true` written into the running
+# configuration moved the daemon's value while every connected client kept the
+# answer from its last frame, because the only two things that report the effective
+# vision are a `pong` and a `model_set` — and an apply is neither (the TUI's pings
+# are event-driven: startup, reconnect, rewind).
 #
 # The set is exactly what that sentence says, and `context_window` was not (issue
 # #1384). It was here because a `/model` prints the window on a switch line, which is
 # a frame a client *asks* for; the reload frame's reader reads `type` / `model` /
 # `vision` / `applied`, the persistent segment is `_format_status_left(title, sid,
 # model, vision)`, and no GUI surface has a context gauge — so a window-only edit put
-# a frame on the wire whose payload nothing read. The other reloadable fields are
-# daemon-local in the same way, and every one of them is evidenced by the reload log
-# line below, which is their collector (rant 2026-09-17T16:52:57, requirement 3). A
+# a frame on the wire whose payload nothing read. The other applied fields are
+# daemon-local in the same way, and every one of them is evidenced by the
+# applied-profile log line below, which is their collector
+# (rant 2026-09-17T16:52:57, requirement 3). A
 # client surface that starts showing one of them adds it here, and the tests beside
 # this frame pin membership in both directions.
-BROADCAST_ON_RELOAD = frozenset({"vision"})
+BROADCAST_ON_APPLY = frozenset({"vision"})
 
 #: The messages allowed to **move a connection's session subscription**
 #: (rant 2026-11-24T14:29:19). Membership is a statement about the message's purpose,
@@ -1137,6 +1139,9 @@ class EmrgServer:
     def __init__(
         self, llm_config: LlmConfig, runtime_dir: Path | None = None,
         mcp_config: McpConfig | None = None,
+        startup_error: StartupConfigError | None = None,
+        update_config: UpdateConfig | None = None,
+        sandbox_config: SandboxConfig | None = None,
     ) -> None:
         # ``runtime_dir`` is the caller's own data root, for a server that must not
         # touch the host's (a test's): the default is the one global root every other
@@ -1169,16 +1174,23 @@ class EmrgServer:
         # #1356). Constructed **here**, not inside `_upgrade_tick_loop`, so the
         # reloader below and the manager share one object: a reload assigns to
         # it in place and the next tick reads the new values, with no
-        # reconstruction and no restart. `load_update_config()` reads only the
-        # `[update]` section and falls back to defaults, so a server built
-        # without the file (every unit test) is unaffected.
-        self._update_config = load_update_config()
+        # reconstruction and no restart. A server handed the section keeps the object
+        # the profile parsed, so the startup path and the reloader own one `[update]`;
+        # `load_update_config()` is left for a server built without one (every unit
+        # test), which reads only that section and falls back to defaults.
+        self._update_config = (
+            update_config if update_config is not None else load_update_config()
+        )
         # Which bash tool this instance runs (design D10). Read once here: the
         # registry below is built once and read-only afterwards, so the switch is
         # a startup value rather than a hot-reloaded one — its default is the old
         # tool, which keeps receiving the parallel bash-word fixes while v2 is
-        # built beside it.
-        self._sandbox_config = load_sandbox_config()
+        # built beside it. Handed in by the process that read the profile: the machine has
+        # no config file to read once the one-time migration round-trips it, so a daemon
+        # that re-read one here would quietly build its registry on defaults.
+        self._sandbox_config = (
+            sandbox_config if sandbox_config is not None else load_sandbox_config()
+        )
         # A run of aborts by one cause, counted rather than merely repeated
         # (rant 2026-09-28T15:57:31, requirement L3). Constructed here so a
         # server that never entered `_run()` — every unit test drives one
@@ -1187,27 +1199,26 @@ class EmrgServer:
         # absent file as "no run open", so a daemon that never aborts writes
         # nothing.
         self._abort_runs = AbortRuns()
-        # Hot-reload state + policy (rant 2026-09-17T16:52:57). Constructed
-        # here so `_reload_config_once()` has its decision object even in a
-        # server that never entered `_run()` (tests drive single revisions);
-        # its baseline fingerprint is the file the daemon was started from.
-        self._config_reloader = ConfigReloader(llm_config, live_update=self._update_config)
-        # Which copy of the configuration is authoritative (issue #3277, design
-        # §"读写都经守护进程"). A machine that has logged in reads the service, and the
-        # file stops being applied over it; a machine that has not keeps the file,
-        # which is why the file source survives at all (self-hosting, self-test).
-        # `read_auth` is the seam a test replaces: `tests/conftest.py` pins the key
-        # file away from the host's, so no test reads host state or opens a socket.
+        # The decision half of applying a profile (design 2026-12-12 §06). Constructed
+        # here so a server that never serves — a unit test driving one apply — holds the
+        # same object a live one does.
+        self._config_applier = ConfigApplier(llm_config, live_update=self._update_config)
+        # The key file, and the only seam a test replaces: `tests/conftest.py` pins it
+        # away from the host's, so no test reads host state or opens a socket.
         self._config_service_auth = config_service.read_auth
-        #: When the service was last asked, on the clock the gate measures with.
-        self._last_config_service_poll: float = 0.0
         #: The kind of the last service failure, so one unreachable service owns one
-        #: log line rather than one line every two seconds.
+        #: log line rather than one line per refused task.
         self._config_service_error: Optional[str] = None
-        # Pre-declared so a server that never entered `_run()` (a unit test
-        # driving one revision) is torn down by the same code path as a live
-        # one — `_shutdown_all` walks this attribute like its siblings.
-        self._config_reload_task: Optional[asyncio.Task] = None
+        #: Why this daemon has no configuration to run on, or None when it has one. A
+        #: daemon without one keeps serving the protocol — the login travels through it —
+        #: and refuses every task, because the alternative the design refuses is running
+        #: work on a configuration nobody chose.
+        self._unconfigured: Optional[StartupConfigError] = startup_error
+        #: The profile this machine runs on, and the revision that produced it: kept for
+        #: the answer to `get_config` and the log line, never for a write's condition,
+        #: because a write has none.
+        self._active_profile: Optional[str] = None
+        self._active_rev: int = 0
         self._running = False
         # `unknown` is the "nothing has classified this exit yet" initialiser, not
         # a stop reason: every path that ends the serve loop names the stop before
@@ -1472,14 +1483,6 @@ class EmrgServer:
         # provides the session-runner callback.
         self._upgrade_tick_task = asyncio.create_task(self._upgrade_tick_loop())
 
-        # Config hot reload (rant 2026-09-17T16:52:57): `config.toml` used to
-        # be read exactly once, so an edit only took effect if the client
-        # SIGKILLed the daemon — killing in-flight scheduled handlers and
-        # dropping every connection. The loop stats the file every couple of
-        # seconds and applies a new revision in place; `model` rides the same
-        # path `/model` uses.
-        self._config_reload_task = asyncio.create_task(self._config_reload_loop())
-
         # Issue #1086/#1114: planted-fire staleness alarm (low-frequency, 6h).
         # Watches the per-exchange marker AND the completed-round file; logs
         # planted-fire-stale when no round completed within
@@ -1582,7 +1585,6 @@ class EmrgServer:
             (self._skills_ttl_task, "skills-ttl loop"),
             (self._upgrade_tick_task, "upgrade-tick loop"),
             (self._port_keepalive_task, "port-keepalive loop"),
-            (self._config_reload_task, "config-reload loop"),
         ):
             try:
                 if task is not None:
@@ -1683,133 +1685,107 @@ class EmrgServer:
         except Exception:
             logger.debug("sessions index rebuild failed", exc_info=True)
 
-    def _config_service_due(self) -> bool:
-        """Whether this tick may ask the service — and the request is all this gates.
-
-        The file is fingerprinted every two seconds because that is a local read of a
-        small file. A `rev` read is a network request, so it runs on the interval the
-        design gives the service (`remote_config.POLL_INTERVAL_SECONDS`, 30 s): asking
-        fifteen times more often would buy a change no tick could show any sooner. The
-        key file is still looked at on every tick, because that is what notices a
-        machine logging in or out — so the gate wraps the request, never the decision.
-        """
-        now = time.monotonic()
-        if now - self._last_config_service_poll < config_service.POLL_INTERVAL_SECONDS:
-            return False
-        self._last_config_service_poll = now
-        return True
-
-    def _fetch_config_revision(self, auth) -> "config_service.ConfigRevision":
-        """One conditional read of the service — a method so a test answers without a socket."""
-        return config_service.RemoteConfig(auth).fetch()
-
     def _note_config_service_failure(self, exc: BaseException) -> None:
         """One log line per failure *kind*, so an offline service owns one line, not thirty."""
         kind = f"{exc.__class__.__name__}:{getattr(exc, 'kind', '')}"
         if kind == self._config_service_error:
             return
         self._config_service_error = kind
-        logger.warning(
-            "configuration service unavailable (%s) — keeping the live configuration", exc
-        )
+        logger.warning("no configuration from the service (%s)", exc)
 
-    async def _config_reload_loop(self) -> None:
-        """Apply a configuration edit to the running daemon without restarting it.
+    async def _apply_active_profile(self) -> Optional["ApplyOutcome"]:
+        """Ask the service which profile this machine runs, and apply it in place.
 
-        Two sources and one tick (issue #3277). A machine without a key file is served
-        by `config_reload.fingerprint` — a content hash of the file, because a stat
-        cannot rule out a same-size edit inside one timestamp granule — parsed only
-        when that hash moved. A machine with one is served by the service's revision
-        number, asked on the service's own interval. Either way a revision that cannot
-        be parsed, or whose fields are wrongly typed, is rejected whole and the
-        previous good configuration stays in force; the next write is a new fingerprint
-        or a new `rev` and is retried. Never raises: a bad config must not be able to
-        stop the daemon.
-        """
-        while self._running:
-            await asyncio.sleep(POLL_INTERVAL_SECONDS)
-            try:
-                await self._reload_config_once()
-            except Exception:
-                logger.warning("config reload tick failed", exc_info=True)
+        This method **is** the timing rule (design §06). There is no timer and no poll: it
+        runs after a write that changed something — a settings save, a profile switch, a
+        login — because the ``rev`` a write returns only says the service stored it, and
+        what this daemon runs on is the text that comes back.
 
-    async def _reload_config_once(self) -> Optional["ReloadOutcome"]:
-        """One reload decision + its application. Returns None when unchanged.
-
-        Split from the loop so a test can drive exactly one revision without
-        sleeping, and so the loop body stays a timer.
-
-        Which copy it reads is decided first (issue #3277): a machine holding a key
-        file reads the service and treats its revision number as the answer to "is this
-        new"; a machine holding none reads the file and treats a fingerprint as that
-        answer. A service that cannot be reached keeps the live configuration rather
-        than falling back to a file the service is authoritative over — applying the
-        file there is the two-writers defect this stage exists to remove.
+        Never raises. A service that is not there, a machine that has not logged in, or a
+        selection that is empty leaves the daemon *unconfigured* rather than falling back
+        to anything: the design's line is that a stale copy is worse than none.
         """
         try:
             auth = self._config_service_auth()
         except (config_service.RemoteConfigError, OSError, ValueError) as exc:
-            # A key file that exists and cannot be read is still a logged-in machine:
-            # the service stays the source, and the file is not applied over it.
             self._note_config_service_failure(exc)
             return None
         if auth is None:
-            outcome = self._config_reloader.poll()
-        elif not self._config_service_due():
+            self._note_config_service_failure(
+                config_service.RemoteConfigError(
+                    "not_logged_in", detail="this machine has not logged in"
+                )
+            )
             return None
-        else:
-            try:
-                revision = await asyncio.to_thread(self._fetch_config_revision, auth)
-            except (config_service.RemoteConfigError, OSError, ValueError) as exc:
-                self._note_config_service_failure(exc)
-                return None
-            self._config_service_error = None
-            outcome = self._config_reloader.apply_remote(revision.rev, revision.toml)
-        if outcome is None:
+        try:
+            snapshot = await asyncio.to_thread(
+                lambda: config_service.RemoteConfig(auth).fetch()
+            )
+        except (config_service.RemoteConfigError, OSError, ValueError) as exc:
+            self._note_config_service_failure(exc)
             return None
+        self._config_service_error = None
+        active = snapshot.active_profile
+        if active is None:
+            # Nothing is selected: the answer is the picker, never a profile this side
+            # invents (design §05).
+            self._unconfigured = StartupConfigError(
+                config_service.DEFAULT_BASE_URL,
+                "no_active_profile",
+                None,
+                f"{auth.login or 'this machine'} has selected no profile",
+            )
+            logger.warning("no profile selected — this daemon runs no task")
+            return None
+        outcome = self._config_applier.apply_profile(active.rev, active.body)
         if outcome.error is not None:
-            logger.warning("config.toml change %s", describe(outcome))
+            logger.warning(
+                "profile %s rev %s rejected: %s", active.name, active.rev, describe(outcome)
+            )
             return outcome
-        if outcome.model is not None:
-            # The file asks for a different model: run the /model path, then
-            # tell every client (the model is global daemon state).
-            frame = self._apply_model_switch(outcome.model)
-            await self._broadcast_all(frame)
-        elif set(outcome.applied) & BROADCAST_ON_RELOAD:
-            # No model moved, but a value a client *shows* did (issue #1374):
-            # without this arm the revision reached the log line and nothing
-            # else, so the TUI kept the previous answer until a reconnect or a
-            # `/model`. Mutually exclusive with the arm above because a model
-            # revision already carries the resolved `vision` on its own frame.
-            await self._broadcast_all(self._config_applied_frame(outcome))
+        self._active_profile = active.name
+        self._active_rev = active.rev
+        self._unconfigured = None
         if "max_tool_rounds" in outcome.applied:
-            # The daemon snapshots this at construction (__init__) — the value
-            # always comes from the host's file, never from a default we invent.
+            # Snapshotted at construction, so an applied profile has to move it here too.
             self._max_tool_rounds = self.llm.config.max_tool_rounds
-        logger.info("config.toml reloaded: %s", describe(outcome))
+        await self._announce_applied(outcome)
+        logger.info(
+            "profile %s rev %s applied: %s", active.name, active.rev, describe(outcome)
+        )
         return outcome
 
-    def _config_applied_frame(self, outcome: ReloadOutcome) -> dict:
+    async def _announce_applied(self, outcome: "ApplyOutcome") -> None:
+        """Tell connected clients what the applied profile moved, on the paths that carry it."""
+        if outcome.model is not None:
+            # A real model change travels the `/model` path (usage-anchor invalidation,
+            # `context_window` resolution) and its frame already carries the vision.
+            await self._broadcast_all(self._apply_model_switch(outcome.model))
+        elif set(outcome.applied) & BROADCAST_ON_APPLY:
+            # No model moved, but a value a client *shows* did (issue #1374).
+            await self._broadcast_all(self._config_applied_frame(outcome))
+
+    def _config_applied_frame(self, outcome: ApplyOutcome) -> dict:
         """The effective values a revision moved, for the clients that show them.
 
-        Issue #1374: `vision` is reloadable, so an edited `[llm] vision` reaches the
-        running daemon and changes how it treats an image, while a connected client
-        keeps the last value it was told — it only ever learns one from the `pong`
-        or a `model_set`, and a reload is neither.
+        Issue #1374: `vision` is applied, so a `[llm] vision` written into the active
+        profile reaches the running daemon and changes how it treats an image, while a
+        connected client keeps the last value it was told — it only ever learns one from
+        the `pong` or a `model_set`, and an apply is neither.
 
         It carries the fields its reader uses and no others (issue #1384): the client
         branch reads `type` / `model` / `vision` / `applied`, so a key nothing reads
         is payload a future reader would have to be trusted to keep in step. A client
-        that starts showing another reloadable field adds it here *and* to
-        `BROADCAST_ON_RELOAD`, because the trigger is the same question as the
+        that starts showing another applied field adds it here *and* to
+        `BROADCAST_ON_APPLY`, because the trigger is the same question as the
         payload: what does a client surface show?
 
         Deliberately **not** `_apply_model_switch`'s frame, and the difference is
         the reason this is a separate type rather than a reused `model_set`:
         `previous` and `vision_source` describe a *resolution* (a switch resolved
-        the `[[llm.models]]` entry and can name where the value came from), and a
-        reload resolves nothing — `load_config` already ran the priority rule and
-        the reloader copies its result in place, so the live value *is* the
+        the `[[llm.models]]` entry and can name where the value came from), and an
+        apply resolves nothing — `parse_config` already ran the priority rule and the
+        applier copies its result in place, so the live value *is* the
         effective one. A source field here would invent a third value for a key
         whose two legal values both describe switches. Reusing `model_set` was also
         unsafe on the client side: a GUI waiting on a `/model` request resolves that
@@ -3450,7 +3426,7 @@ class EmrgServer:
                 "started_at": self.start_time.isoformat(),
                 "pid": os.getpid(),
                 "model": self.llm.config.model,
-                # The *effective* image capability, not config.toml's declaration
+                # The *effective* image capability, not the profile's declaration
                 # (rant 2026-09-17T16:53:02). It is the value the daemon acts on
                 # — resolved by the entry-key → top-level-default priority and
                 # moved by every `/model` switch and every `[llm] vision` reload —
@@ -4103,14 +4079,43 @@ class EmrgServer:
             await self._send(ws, {"type": "get_config_result", **result})
 
         elif msg_type == "set_config":
-            # `if_rev` is the caller's reading of the revision it is replacing; the command
-            # refuses a message without one rather than overwriting whatever is there.
+            # The keys the caller names, and nothing else (design §07): `{set, unset,
+            # profile}` travels, with no revision — the service refuses none and whoever
+            # writes last wins.
             result = await asyncio.to_thread(
-                config_service.command_set_config,
-                msg.get("toml", ""),
-                if_rev=msg.get("if_rev"),
+                config_service.command_set_config, msg.get("payload")
             )
             await self._send(ws, {"type": "set_config_result", **result})
+            if result.get("ok"):
+                # The `rev` in the answer is the service confirming receipt. What this
+                # daemon runs on is the text, so it is fetched again and applied now.
+                await self._apply_active_profile()
+
+        elif msg_type == "switch_profile":
+            # Which profile *this machine* runs on. Only its own row moves, so two
+            # machines pointed at different profiles keep them.
+            result = await asyncio.to_thread(
+                config_service.command_switch_profile, msg.get("name", "")
+            )
+            await self._send(ws, {"type": "switch_profile_result", **result})
+            if result.get("ok"):
+                await self._apply_active_profile()
+
+        elif msg_type == "put_profile":
+            # A whole document: "new profile", and the migration that carries a
+            # pre-service file up. The everyday settings save is `set_config`.
+            result = await asyncio.to_thread(
+                config_service.command_put_profile,
+                msg.get("name", ""),
+                msg.get("body", ""),
+            )
+            await self._send(ws, {"type": "put_profile_result", **result})
+
+        elif msg_type == "delete_profile":
+            result = await asyncio.to_thread(
+                config_service.command_delete_profile, msg.get("name", "")
+            )
+            await self._send(ws, {"type": "delete_profile_result", **result})
 
         elif msg_type == "login_start":
             result = await asyncio.to_thread(config_service.command_login_start)
@@ -4122,6 +4127,10 @@ class EmrgServer:
                 config_service.command_login_poll, msg.get("device_code", "")
             )
             await self._send(ws, {"type": "login_poll_result", **result})
+            if result.get("ok"):
+                # A login is the moment a machine stops being unconfigured, so the profile
+                # it selected is read and applied here rather than at a restart.
+                await self._apply_active_profile()
 
         elif msg_type == "logout":
             result = await asyncio.to_thread(config_service.command_logout)
@@ -5296,6 +5305,12 @@ class EmrgServer:
         allow_tools=False (Ask mode, WorkBuddy P2) sends an empty tool set —
         the LLM can only reply in plain chat, the loop exits after round 1.
         """
+        if self._unconfigured is not None:
+            # No configuration, no task (design §06). The login that fixes this travels
+            # through this same connection, and the daemon keeps serving it.
+            await self._send(ws, {"error": f"unconfigured: {self._unconfigured}"})
+            return
+
         system_prompt = self._build_system_prompt(session)
         history_messages = session.get_messages_for_llm()
 
@@ -5707,7 +5722,7 @@ class EmrgServer:
                         })
                         continue
                 # A content-filter refusal is not a configuration problem, so the
-                # generic frame's "Check config at ~/.emrg/global/config.toml" sends the
+                # generic frame's "Check the active profile" sends the
                 # host after the wrong thing. The refusal travels as its own
                 # sentence, which names what happened and which retries were
                 # already spent (rant 2026-09-28T16:58:08, requirement D).
@@ -5741,7 +5756,7 @@ class EmrgServer:
                     # The provider said why: that sentence is the whole remedy.
                     error_text = f"LLM error: {e}"
                 else:
-                    error_text = f"LLM error: {e}. Check config at ~/.emrg/global/config.toml"
+                    error_text = f"LLM error: {e}. Check the active profile's [llm] settings"
                 await self._broadcast(session.session_id, {
                     "error": error_text,
                 })
@@ -7886,7 +7901,7 @@ class EmrgServer:
     ) -> None:
         """Switch the runtime LLM model and context_window.
 
-        Not persisted — on restart, reverts to config.toml defaults.
+        Not persisted — on restart, reverts to what the active profile names.
         The model_name must be either the default model or in [[llm.models]].
         If not found in [[llm.models]], the context_window is kept as-is.
         """
@@ -8215,7 +8230,7 @@ class EmrgServer:
             "model": model_name,
             "context_window": self.llm.config.context_window,
             # The effective value, not the declaration (rant 2026-09-17T16:53:02):
-            # a client that reads config.toml's static value reads something else
+            # a client that reads the profile's static value reads something else
             # than what the daemon will do with an image.
             "vision": self.llm.config.vision,
             "vision_source": vision_source,
@@ -9859,7 +9874,14 @@ def _serve_stop_reason(exc: BaseException) -> str:
     return "crash"
 
 
-async def run_server(llm_config: LlmConfig) -> DaemonExit:
+async def run_server(
+    llm_config: LlmConfig,
+    startup_error: StartupConfigError | None = None,
+    *,
+    update_config: UpdateConfig | None = None,
+    sandbox_config: SandboxConfig | None = None,
+    mcp_config: McpConfig | None = None,
+) -> DaemonExit:
     """Run the EMRG server until interrupted; return exit metadata.
 
     Rant 2026-08-25T09:25:32 (daemon silent death): every stop path —
@@ -9876,7 +9898,13 @@ async def run_server(llm_config: LlmConfig) -> DaemonExit:
     except (ValueError, OSError, AttributeError):
         pass  # Windows: signal.signal(SIGTERM) unsupported
 
-    server = EmrgServer(llm_config)
+    server = EmrgServer(
+        llm_config,
+        startup_error=startup_error,
+        update_config=update_config,
+        sandbox_config=sandbox_config,
+        mcp_config=mcp_config,
+    )
     try:
         await server.serve()
         reason = server._stop_reason or "normal"

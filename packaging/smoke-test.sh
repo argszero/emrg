@@ -74,17 +74,13 @@ except OSError:
   DAEMON_DEGRADED=1
 fi
 
-# 2. 前置写最小 config.toml → 后台起 emrgd + 轮询 port + auth + pong（R78/R109）
+# 2. 后台起 emrgd + 轮询 port + auth + pong（R78/R109）。
+# 配置在服务端（design 2026-12-12 §01）：本机没有 config.toml 可写，未登录的 daemon
+# 照样起、照样写 token、照样答 pong，这就是这里要验的三件事。
 say "2. daemon start + port + auth + pong"
 if [ "$DAEMON_DEGRADED" -eq 1 ]; then
   ok "2. audit-degraded — port 56031 busy (real daemon running), not touching it"
 else
-cat > "$HOME/.emrg/global/config.toml" <<'EOF'
-[llm]
-base_url = "https://api.deepseek.com"
-api_key = "sk-..."
-model = "deepseek-chat"
-EOF
 # R101：Windows Git Bash 的 nohup 后台 bash 脚本会立即退出（无 POSIX 进程模型）
 # → 用 cmd //c start /b emrgd.cmd 后台启动；POSIX 保持 nohup emrgd
 # R114：输出保留到 emrgd-debug.log（不丢 /dev/null），daemon 启动失败时可诊断。

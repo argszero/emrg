@@ -1,113 +1,141 @@
-"""The daemon's client for the configuration service (issue #3277).
+"""The daemon's client for the configuration service (issue #3277, design 2026-12-12).
 
-The configuration file has four readers and three writers, and when two of them disagree
-nothing on screen says which copy counts (issue #3277). The configuration moves to the service at
-`https://app.args.fun/emrg`, and the daemon becomes the only reader and
-writer, so both clients ask the daemon. This module is the daemon's half of that
-conversation: it holds the token, speaks the design's six endpoints, and gives every
-refusal a name its caller can act on. Three of the six carry the token; the device
-login's two and the health check run before one exists, which is why they take a
-``base_url`` rather than an :class:`AuthRecord`.
+Configuration lives in one row of the service's database and nowhere else. This machine
+keeps two things: ``~/.emrg/global/auth.json`` — the token, the machine's own id, and the
+login to show on screen — and the parsed configuration the daemon holds in memory. There
+is no configuration file, no local copy to fall back on, and no second address to
+configure: :data:`DEFAULT_BASE_URL` is the one address and :data:`API_PREFIX` the one
+prefix.
+
+**One document, several profiles.** The service holds a set of named profiles per
+account; each profile's body is a whole TOML document, and a separate row records which
+profile a given machine selected. A read therefore answers *all* the profiles plus the
+active name, not one revision of one document.
 
 **Sync, not async, and the choice is load-bearing.** The two callers are a startup that
 runs before an event loop exists (`emrg/server/__main__.py`) and daemon commands that run
 on one; a single sync client serves both, and a command wraps a call in
-`asyncio.to_thread`. An async client would force the startup path to build a loop of its
-own and force every test through `asyncio.run` — this suite has no `pytest-asyncio`.
+`asyncio.to_thread`.
 
 **Every refusal has a name.** One `except` answering "the request failed" would erase the
-difference between a dead token (401), another machine's newer copy (409), text that will
-not parse (422), a body over the service's limit (413), and a network that is not there.
-Those decide what the screen says and whether a save is retried, so the difference is
-carried in :attr:`RemoteConfigError.kind` rather than flattened into a message.
+difference between a dead token (401), a path the service cannot apply (400), a profile
+that is not there (404), a body over the service's limit (413), a profile still selected
+by a machine (409), and a network that is not there. Those decide what the screen says,
+so the difference is carried in :attr:`RemoteConfigError.kind` rather than flattened into
+a message.
 
-**A 409 is a refusal, never a retry.** The service hands back its own current copy along
-with the conflict; that copy is what the caller shows. Re-sending with the server's rev
-would silently discard whatever the other machine wrote, which is the one outcome the
-`if_rev` exists to prevent.
+**No conditional write.** A write names no revision and the service refuses none: whoever
+writes last wins. Two machines editing one profile at the same moment is a loss the
+design accepts, because a machine that does not poll cannot see the other write anyway.
+A ``rev`` travels in every reply and is used for one thing only — the log line that says
+which revision was applied.
 
-**Text, not a schema.** The wire body of a configuration is TOML text, so the daemon's
-:func:`emrg.config.parse_config` and the GUI's own TOML reader both keep working unchanged.
+**Text, not a schema.** A profile's body is TOML text, so the daemon's
+:func:`emrg.config.parse_config` remains the only parser and a new configuration key
+reaches the service without a migration.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 import httpx
 
-from emrg.config import CONFIG_FILE_MODE, auth_file, read_config_text
+from emrg.config import CONFIG_FILE_MODE, auth_file, config_path, read_config_text
 from emrg.memory import NotARegularFile
 from emrg.server.atomic import atomic_write_bytes
 from emrg.tools.base import non_regular_kind
 
 logger = logging.getLogger(__name__)
 
-#: Where the service lives. One default so the host never has to type an address, and
-#: :attr:`AuthRecord.base_url` records whichever address the login actually used, so a
-#: host pointed somewhere else keeps that address.
+#: Where the service lives. One address, spelled here and nowhere else: the design keeps
+#: no ``base_url`` in ``auth.json``, so a host cannot point this machine at a second one.
 DEFAULT_BASE_URL = "https://app.args.fun"
 
-#: The prefix every endpoint sits under.
+#: The prefix every endpoint sits under, before the service's own ``/emrg`` mount.
 API_PREFIX = "/emrg/api"
-
-#: How often the service is asked whether the configuration moved (§09).
-#:
-#: It is a poll rather than a long-poll because an idle instance must not hold a
-#: connection open for hours, and the number is the design's own.
-POLL_INTERVAL_SECONDS = 30.0
 
 #: One request's bound. A save that has not answered in ten seconds is a network that is
 #: not answering; the caller says so instead of blocking the thread on it.
 REQUEST_TIMEOUT_SECONDS = 10.0
 
-#: The service refuses a configuration over 200 KB (§05). Stated on this side too, so a
-#: save that would certainly be refused can say so before it is sent — the host learns
-#: the answer in the same second they asked, not after a round trip.
+#: The service refuses a profile over 200 KB. Stated on this side too, so a whole-document
+#: write that would certainly be refused says so before it is sent.
 MAX_CONFIG_BYTES = 200 * 1024
+
+#: Which machine is asking. Sent only by the endpoints that answer "which profile does
+#: *this* machine use" — the read, the switch, and the delete that must refuse while some
+#: machine still selects the profile.
+MACHINE_HEADER = "X-Emrg-Machine"
+
+#: The profile an account gets when it has none — the service creates it on first login.
+DEFAULT_PROFILE = "default"
 
 
 @dataclass(frozen=True)
 class AuthRecord:
-    """The key file's content: which service, and who is logged in.
+    """The key file's content: who is logged in, and which machine this is.
 
-    ``user_id`` is a string because the service's JSON number is not this side's to
-    interpret: it is an identifier, never arithmetic, and comparing it as text is what
-    keeps ``7`` and ``"7"`` from being two different people.
+    ``machine_id`` is generated once, at the first login on this machine, and then kept
+    across logins so the selection made here survives a logout. ``login`` is carried for
+    the screen only: it is what the interface can say before the service has answered.
     """
 
-    base_url: str
     token: str
+    machine_id: str = ""
     login: str = ""
-    user_id: str = ""
 
 
 @dataclass(frozen=True)
-class ConfigRevision:
-    """One revision of the configuration as the service holds it.
+class Profile:
+    """One named configuration as the service holds it: a whole TOML document plus its ``rev``."""
 
-    ``rev`` is the whole of the concurrency control: a save names the revision it read,
-    and the service refuses a save whose revision is no longer current. ``updated_at`` is
-    the service's clock, carried for the screen rather than for any decision here.
+    name: str
+    body: str = ""
+    rev: int = 0
+
+
+@dataclass(frozen=True)
+class ConfigSnapshot:
+    """One read of the account: every profile, and the name this machine selected.
+
+    ``active`` is a *name*, not a profile: the service answers it as ``{name, rev}`` and
+    the body travels in :attr:`profiles`. :meth:`active_profile` is the join, and it
+    answers ``None`` both when nothing is selected and when the selected name is not in
+    the list — two states the caller handles the same way (ask the host to pick one) and
+    cannot act on differently.
     """
 
-    rev: int
-    toml: str
-    updated_at: str = ""
+    profiles: tuple[Profile, ...] = ()
+    active: Optional[str] = None
+
+    def profile(self, name: str) -> Optional[Profile]:
+        """The profile called ``name``, or ``None``."""
+        for entry in self.profiles:
+            if entry.name == name:
+                return entry
+        return None
+
+    @property
+    def active_profile(self) -> Optional[Profile]:
+        """The profile this machine selected, or ``None`` when it selected none."""
+        if self.active is None:
+            return None
+        return self.profile(self.active)
 
 
 @dataclass(frozen=True)
 class ServiceHealth:
-    """The service's answer about whether it can serve (§05).
+    """The service's answer about whether it can serve.
 
     ``ready: false`` is a ``200``, not a refusal: a service with no GitHub client id still
     boots and names the fields it lacks here, so a caller shows this rather than catching
-    it. ``missing`` is a tuple so the record stays comparable by value, which is what the
-    readings of it rest on.
+    it. ``missing`` is a tuple so the record stays comparable by value.
     """
 
     ready: bool
@@ -126,28 +154,33 @@ class RemoteConfigError(Exception):
         The key file exists and cannot be read as a record. Also a login, but worth
         naming differently — a corrupt file is a defect, not a fresh install.
     ``unauthorized``
-        The service refused the token (401). The token was revoked or has expired.
-    ``conflict``
-        Someone else wrote first (409). :attr:`current` carries the service's copy.
+        The service refused the token (401). It was revoked or has expired.
+    ``bad_request``
+        The service refused the change itself (400): a path the profile has not, or a
+        value of the wrong TOML type.
+    ``not_found``
+        No such profile (404).
+    ``in_use``
+        The profile is some machine's active one, so deleting it would leave that machine
+        with no configuration (409).
+    ``no_active_profile``
+        This machine has selected none. The answer is the picker, not a default.
     ``too_large``
         Over :data:`MAX_CONFIG_BYTES`, refused locally (413 from the service is the same
         kind, because the caller's answer does not differ).
     ``bad_toml``
-        The service could not parse the text (422).
+        The service could not parse a whole-document write (400).
     ``timeout`` / ``unreachable``
         The request did not answer, or no connection could be made. Different kinds
         because a timeout may be worth retrying and a refusal to connect usually is not.
     ``bad_response``
         A reply this side cannot use: not JSON, or a success missing a field.
     ``pending`` / ``slow_down`` / ``expired`` / ``denied`` / ``not_enabled``
-        The device login's answers (§05), which are steps of one flow rather than
-        failures. ``retry_after`` carries the service's interval where it gave one.
-    ``bad_request``
-        A command's own message was unusable — ``set_config`` with no integer ``if_rev``,
-        ``login_poll`` with no ``device_code``. Not the service's answer: nothing was sent.
+        The device login's answers, which are steps of one flow rather than failures.
+        ``retry_after`` carries the service's interval where it gave one.
     ``unreadable``
-        The local configuration file exists and cannot be read (a directory or a FIFO in
-        its place). Named rather than raised, because the command still has to answer.
+        A local file this call had to read exists and cannot be read (a directory or a
+        FIFO in its place). Named rather than raised, because the command still answers.
     ``unwritable``
         The key file could not be written after the service accepted the login.
     """
@@ -158,13 +191,11 @@ class RemoteConfigError(Exception):
         *,
         status: Optional[int] = None,
         detail: str = "",
-        current: Optional[ConfigRevision] = None,
         retry_after: Optional[float] = None,
     ) -> None:
         self.kind = kind
         self.status = status
         self.detail = detail
-        self.current = current
         self.retry_after = retry_after
         parts = [kind]
         if status is not None:
@@ -176,30 +207,21 @@ class RemoteConfigError(Exception):
     def as_dict(self) -> dict[str, Any]:
         """The shape a protocol command can send without leaking the traceback.
 
-        A client needs the kind to choose its words, the status to show, and — on a
-        conflict — the revision it should now be showing. It never needs ``detail``,
-        which quotes response text and is for the daemon's log.
+        A client needs the kind to choose its words, the status to show, and — for the
+        login flow — the interval to wait. It never needs ``detail``, which quotes
+        response text and is for the daemon's log.
         """
         out: dict[str, Any] = {"ok": False, "kind": self.kind, "status": self.status}
         if self.retry_after is not None:
-            # The login flow's ``pending`` and ``slow_down`` answers carry a length of
-            # time, and it is the service's, not a constant on this side. A client showing
-            # a countdown has nowhere else to get it.
             out["retry_after"] = self.retry_after
-        if self.current is not None:
-            out["rev"] = self.current.rev
-            out["toml"] = self.current.toml
-            out["updated_at"] = self.current.updated_at
         return out
 
 
 def _refuse_non_regular(path: Path) -> None:
     """Refuse a key file that is not a regular file, naming its kind.
 
-    The same rule the config readers follow (`emrg.config._refuse_non_regular`), stated
-    with this file's own message rather than called, because the sentence a caller reads
-    should name the subject they can open: a FIFO here blocks at the open until a peer
-    appears, and the login would wait for ever instead of answering.
+    A FIFO here blocks at the open until a peer appears, and the login would wait for
+    ever instead of answering.
     """
     kind = non_regular_kind(path)
     if kind:
@@ -216,6 +238,10 @@ def read_auth(path: Optional[Path] = None) -> Optional[AuthRecord]:
     exists and will not parse raises ``bad_token_file`` instead of also answering
     ``None``: the two states call for the same next step but for different words, and the
     one that hides a corrupt file behind "not logged in" is the one nobody investigates.
+
+    ``machine_id`` is *not* required here. A reader that only wants to know who is logged
+    in — the settings page's greeting — must keep working while the id is missing; the
+    endpoints that need it say so themselves (:meth:`RemoteConfig._machine_headers`).
     """
     target = auth_file() if path is None else Path(path)
     try:
@@ -233,39 +259,31 @@ def read_auth(path: Optional[Path] = None) -> Optional[AuthRecord]:
         raise RemoteConfigError(
             "bad_token_file", detail=f"{target} holds {type(data).__name__}, not an object"
         )
-    base_url = data.get("base_url")
     token = data.get("token")
-    if not isinstance(base_url, str) or not base_url.strip():
-        raise RemoteConfigError("bad_token_file", detail=f"{target} names no service address")
     if not isinstance(token, str) or not token.strip():
         raise RemoteConfigError("bad_token_file", detail=f"{target} holds no token")
     return AuthRecord(
-        base_url=base_url.strip(),
-        token=token,
+        token=token.strip(),
+        machine_id=str(data.get("machine_id") or ""),
         login=str(data.get("login") or ""),
-        user_id=str(data.get("user_id") or ""),
     )
 
 
 def write_auth(record: AuthRecord, path: Optional[Path] = None) -> Path:
     """Write the key file at :data:`emrg.config.CONFIG_FILE_MODE`, atomically.
 
-    The mode is the config file's constant rather than a second ``0o600``: both files hold
-    a secret on this machine, and two spellings of one rule drift into two answers the day
-    one of them moves.
-
-    The write goes through :func:`emrg.server.atomic.atomic_write_bytes` — the tree's one
-    atomic text writer, whose ``os.chmod`` happens on the temporary file before the
-    ``os.replace``, so the key is never on disk at a wider mode and a reader never sees a
-    half-written record.
+    The mode is the configuration file's constant rather than a second ``0o600``: the key
+    is a secret on this machine, and two spellings of one rule drift into two answers the
+    day one of them moves. The write goes through
+    :func:`emrg.server.atomic.atomic_write_bytes`, whose ``os.chmod`` happens on the
+    temporary file before the ``os.replace``.
     """
     target = auth_file() if path is None else Path(path)
     payload = json.dumps(
         {
-            "base_url": record.base_url,
             "token": record.token,
+            "machine_id": record.machine_id,
             "login": record.login,
-            "user_id": record.user_id,
         },
         ensure_ascii=False,
         indent=2,
@@ -275,12 +293,7 @@ def write_auth(record: AuthRecord, path: Optional[Path] = None) -> Path:
 
 
 def clear_auth(path: Optional[Path] = None) -> bool:
-    """Remove the key file; ``False`` when there was none to remove.
-
-    Logout is this call and nothing more on this side: the service's own session is
-    revoked first by :meth:`RemoteConfig.logout`, and a machine that still holds a token
-    it cannot use is a worse answer than one that holds none.
-    """
+    """Remove the key file; ``False`` when there was none to remove."""
     target = auth_file() if path is None else Path(path)
     try:
         target.unlink()
@@ -289,8 +302,8 @@ def clear_auth(path: Optional[Path] = None) -> bool:
         return False
 
 
-def _url(base_url: str, path: str) -> str:
-    return base_url.rstrip("/") + API_PREFIX + path
+def _url(path: str) -> str:
+    return DEFAULT_BASE_URL.rstrip("/") + API_PREFIX + path
 
 
 def _json_object(response: httpx.Response, *, what: str) -> dict:
@@ -310,17 +323,41 @@ def _json_object(response: httpx.Response, *, what: str) -> dict:
     return body
 
 
-def _revision_of(body: dict, *, status: int, what: str) -> ConfigRevision:
-    """Read ``{rev, toml, updated_at}``, or refuse rather than half-use it."""
-    rev = body.get("rev")
-    toml_text = body.get("toml")
-    # `True` is an `int` in Python, and a service answering `"rev": true` would otherwise
-    # pass as revision 1 — a conflict check built on a boolean is a check that never fires.
-    if not isinstance(rev, int) or isinstance(rev, bool):
-        raise RemoteConfigError("bad_response", status=status, detail=f"{what}: no integer rev")
-    if not isinstance(toml_text, str):
-        raise RemoteConfigError("bad_response", status=status, detail=f"{what}: no toml text")
-    return ConfigRevision(rev=rev, toml=toml_text, updated_at=str(body.get("updated_at") or ""))
+def _integer(body: Mapping[str, Any], key: str, *, status: int, what: str) -> int:
+    """One required integer out of a reply.
+
+    ``True`` is an ``int`` in Python, so ``isinstance(rev, int)`` alone would let a
+    service answering ``"rev": true`` through as revision 1.
+    """
+    raw = body.get(key)
+    if not isinstance(raw, int) or isinstance(raw, bool):
+        raise RemoteConfigError(
+            "bad_response", status=status, detail=f"{what}: no integer {key}"
+        )
+    return raw
+
+
+def _profile_of(entry: Any, *, status: int, what: str) -> Profile:
+    """Read one ``{name, body, rev}`` row, or refuse rather than half-use it."""
+    if not isinstance(entry, dict):
+        raise RemoteConfigError(
+            "bad_response",
+            status=status,
+            detail=f"{what}: a profile is {type(entry).__name__}, not an object",
+        )
+    name = entry.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise RemoteConfigError(
+            "bad_response", status=status, detail=f"{what}: a profile names nothing"
+        )
+    body = entry.get("body")
+    if not isinstance(body, str):
+        raise RemoteConfigError(
+            "bad_response", status=status, detail=f"{what}: {name} carries no body"
+        )
+    return Profile(
+        name=name.strip(), body=body, rev=_integer(entry, "rev", status=status, what=what)
+    )
 
 
 def _send(
@@ -346,13 +383,37 @@ def _send(
             http.close()
 
 
+#: A value a profile may carry at one path: a TOML leaf, or an array of leaves.
+_TOML_LEAVES = (str, int, float, bool)
+
+
+def _is_leaf(value: Any) -> bool:
+    """Whether ``value`` is something the service can write at one path.
+
+    An array is a leaf here on purpose: ``[[llm.models]]`` is one field from the form's
+    side (the model list), so editing one row re-sends the whole array. Nested objects are
+    not — the design's write path names a path and a leaf, and a nested write would be two
+    paths fighting over one table.
+    """
+    if isinstance(value, _TOML_LEAVES):
+        return True
+    if isinstance(value, (list, tuple)):
+        return all(isinstance(item, _TOML_LEAVES) for item in value)
+    return False
+
+
+def _path_ok(path: Any) -> bool:
+    """Whether ``path`` reads as a dotted TOML key path."""
+    if not isinstance(path, str) or not path:
+        return False
+    return all(segment and not segment.strip() != segment for segment in path.split("."))
+
+
 class RemoteConfig:
     """The daemon's conversation with the service, as one logged-in identity.
 
-    Holds no state the service owns: the revision it last saw belongs to the caller that
-    applies configuration, so this object can be constructed per request without losing
-    anything. The token is what it carries, and the token is read once by
-    :func:`read_auth` and passed in.
+    Holds no state the service owns: a ``rev`` it reads belongs to the caller that applies
+    configuration, so this object can be constructed per request.
     """
 
     def __init__(
@@ -366,95 +427,202 @@ class RemoteConfig:
         self._client = client
         self._timeout = timeout
 
-    def fetch(self) -> ConfigRevision:
-        """``GET /emrg/api/config`` — the configuration as the service holds it."""
-        response = _send(
-            "GET",
-            _url(self.auth.base_url, "/config"),
+    def _token_headers(self) -> dict[str, str]:
+        return {"authorization": f"Bearer {self.auth.token}"}
+
+    def _machine_headers(self) -> dict[str, str]:
+        """The token, plus which machine is asking.
+
+        The id is required here rather than in :func:`read_auth` because it is exactly the
+        endpoints that cannot answer without it which refuse: a key file written before
+        the field existed is a login to redo, and the message says so.
+        """
+        if not self.auth.machine_id:
+            raise RemoteConfigError(
+                "bad_token_file",
+                detail=(
+                    "the key file names no machine_id — log in again so this machine can "
+                    "be given one"
+                ),
+            )
+        return {**self._token_headers(), MACHINE_HEADER: self.auth.machine_id}
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        machine: bool,
+        json_body: Optional[dict] = None,
+    ) -> httpx.Response:
+        return _send(
+            method,
+            _url(path),
             client=self._client,
             timeout=self._timeout,
-            headers={"authorization": f"Bearer {self.auth.token}"},
+            headers=self._machine_headers() if machine else self._token_headers(),
+            json_body=json_body,
         )
+
+    def _refuse_auth(self, response: httpx.Response) -> None:
+        """Turn the two answers every endpoint shares into named refusals."""
         if response.status_code == 401:
             raise RemoteConfigError(
                 "unauthorized",
                 status=401,
                 detail="the service refused this token — log in again",
             )
+
+    def fetch(self) -> ConfigSnapshot:
+        """``GET /emrg/api/config`` — every profile, and the one this machine selected."""
+        response = self._request("GET", "/config", machine=True)
+        self._refuse_auth(response)
         if response.status_code != 200:
             raise RemoteConfigError(
                 "bad_response", status=response.status_code, detail=response.text[:200]
             )
-        return _revision_of(
-            _json_object(response, what="GET /config"), status=200, what="GET /config"
-        )
-
-    def save(self, toml_text: str, *, if_rev: int) -> int:
-        """``PUT /emrg/api/config`` — write one revision, and answer the new ``rev``.
-
-        ``if_rev`` is the revision the caller read. A service that answers 409 is telling
-        the caller that another machine wrote first, and its current copy travels back on
-        the error rather than being applied here.
-        """
-        size = len(toml_text.encode("utf-8"))
-        if size > MAX_CONFIG_BYTES:
+        what = "GET /config"
+        body = _json_object(response, what=what)
+        raw = body.get("profiles")
+        if not isinstance(raw, list):
             raise RemoteConfigError(
-                "too_large", detail=f"{size} bytes > {MAX_CONFIG_BYTES} — refused before sending"
+                "bad_response",
+                status=200,
+                detail=f"{what}: profiles is {type(raw).__name__}, not a list",
             )
-        response = _send(
-            "PUT",
-            _url(self.auth.base_url, "/config"),
-            client=self._client,
-            timeout=self._timeout,
-            headers={"authorization": f"Bearer {self.auth.token}"},
-            json_body={"toml": toml_text, "if_rev": if_rev},
-        )
-        if response.status_code == 200:
-            body = _json_object(response, what="PUT /config")
-            rev = body.get("rev")
-            if not isinstance(rev, int) or isinstance(rev, bool):
+        profiles = tuple(_profile_of(item, status=200, what=what) for item in raw)
+        active = body.get("active")
+        if active is None:
+            active_name: Optional[str] = None
+        elif isinstance(active, dict):
+            name = active.get("name")
+            if not isinstance(name, str) or not name.strip():
                 raise RemoteConfigError(
-                    "bad_response", status=200, detail="PUT /config: no integer rev"
+                    "bad_response", status=200, detail=f"{what}: active names no profile"
                 )
-            return rev
-        if response.status_code == 401:
+            active_name = name.strip()
+        else:
             raise RemoteConfigError(
-                "unauthorized",
-                status=401,
-                detail="the service refused this token — log in again",
+                "bad_response",
+                status=200,
+                detail=f"{what}: active is {type(active).__name__}, not an object",
             )
-        if response.status_code == 409:
-            current: Optional[ConfigRevision] = None
-            try:
-                current = _revision_of(
-                    _json_object(response, what="PUT /config (409)"),
-                    status=409,
-                    what="PUT /config (409)",
-                )
-            except RemoteConfigError:
-                # A 409 whose body this side cannot read is still a refusal. Losing the
-                # server's copy costs the caller a re-read; treating the reply as a
-                # success would cost it the other machine's write.
-                current = None
-            raise RemoteConfigError("conflict", status=409, current=current)
+        return ConfigSnapshot(profiles=profiles, active=active_name)
+
+    def patch_profile(
+        self,
+        name: str,
+        *,
+        set_paths: Optional[Mapping[str, Any]] = None,
+        unset: Optional[list[str]] = None,
+    ) -> int:
+        """``PATCH /emrg/api/config/profile/{name}`` — change the keys named, and no others.
+
+        This is the everyday write, and the one property it must keep is that a key the
+        caller did not name does not travel: not the service's comments, not its key
+        order, not a key another machine just wrote.
+        """
+        payload = {"set": dict(set_paths or {}), "unset": list(unset or [])}
+        response = self._request(
+            "PATCH", f"/config/profile/{name}", machine=False, json_body=payload
+        )
+        self._refuse_auth(response)
+        if response.status_code == 200:
+            return _integer(
+                _json_object(response, what="PATCH profile"),
+                "rev",
+                status=200,
+                what="PATCH profile",
+            )
+        if response.status_code == 404:
+            raise RemoteConfigError("not_found", status=404, detail=f"no profile {name!r}")
         if response.status_code == 413:
             raise RemoteConfigError("too_large", status=413, detail=response.text[:200])
-        if response.status_code == 422:
-            raise RemoteConfigError("bad_toml", status=422, detail=response.text[:200])
+        if response.status_code == 400:
+            raise RemoteConfigError("bad_request", status=400, detail=response.text[:200])
+        raise RemoteConfigError(
+            "bad_response", status=response.status_code, detail=response.text[:200]
+        )
+
+    def put_profile(self, name: str, body: str) -> int:
+        """``PUT /emrg/api/config/profile/{name}`` — write the whole document.
+
+        Two uses and no third: creating a profile, and the one-time migration that carries
+        a pre-service ``config.toml`` up. Everyday edits go through
+        :meth:`patch_profile` so that nothing untouched is rewritten.
+        """
+        size = len(body.encode("utf-8"))
+        if size > MAX_CONFIG_BYTES:
+            raise RemoteConfigError(
+                "too_large",
+                detail=f"{size} bytes > {MAX_CONFIG_BYTES} — refused before sending",
+            )
+        response = self._request(
+            "PUT", f"/config/profile/{name}", machine=False, json_body={"body": body}
+        )
+        self._refuse_auth(response)
+        if response.status_code == 200:
+            return _integer(
+                _json_object(response, what="PUT profile"),
+                "rev",
+                status=200,
+                what="PUT profile",
+            )
+        if response.status_code == 413:
+            raise RemoteConfigError("too_large", status=413, detail=response.text[:200])
+        if response.status_code == 400:
+            raise RemoteConfigError("bad_toml", status=400, detail=response.text[:200])
+        raise RemoteConfigError(
+            "bad_response", status=response.status_code, detail=response.text[:200]
+        )
+
+    def set_active(self, name: str) -> int:
+        """``PUT /emrg/api/config/active`` — this machine selects ``name``.
+
+        The selection is per machine, not per account: two machines may point at one
+        profile, or at two, and changing one changes nothing for the other.
+        """
+        response = self._request(
+            "PUT", "/config/active", machine=True, json_body={"name": name}
+        )
+        self._refuse_auth(response)
+        if response.status_code == 200:
+            return _integer(
+                _json_object(response, what="PUT active"),
+                "rev",
+                status=200,
+                what="PUT active",
+            )
+        if response.status_code == 404:
+            raise RemoteConfigError("not_found", status=404, detail=f"no profile {name!r}")
+        raise RemoteConfigError(
+            "bad_response", status=response.status_code, detail=response.text[:200]
+        )
+
+    def delete_profile(self, name: str) -> None:
+        """``DELETE /emrg/api/config/profile/{name}`` — drop one profile.
+
+        A profile some machine selects is refused by the service (409) rather than
+        deleted: that machine would be left with no configuration at all, and the design's
+        answer to "which profile does this machine use" has no way to say "a deleted one".
+        """
+        response = self._request("DELETE", f"/config/profile/{name}", machine=True)
+        self._refuse_auth(response)
+        if response.status_code == 200:
+            return
+        if response.status_code == 404:
+            raise RemoteConfigError("not_found", status=404, detail=f"no profile {name!r}")
+        if response.status_code == 409:
+            raise RemoteConfigError(
+                "in_use", status=409, detail=response.text[:200]
+            )
         raise RemoteConfigError(
             "bad_response", status=response.status_code, detail=response.text[:200]
         )
 
     def logout(self) -> None:
         """``POST /emrg/api/auth/logout`` — revoke this token on the service."""
-        response = _send(
-            "POST",
-            _url(self.auth.base_url, "/auth/logout"),
-            client=self._client,
-            timeout=self._timeout,
-            headers={"authorization": f"Bearer {self.auth.token}"},
-            json_body=None,
-        )
+        response = self._request("POST", "/auth/logout", machine=False)
         if response.status_code == 401:
             raise RemoteConfigError("unauthorized", status=401, detail="already logged out")
         if response.status_code != 200:
@@ -464,20 +632,19 @@ class RemoteConfig:
 
 
 def request_device_code(
-    base_url: str = DEFAULT_BASE_URL,
     *,
     client: Optional[httpx.Client] = None,
     timeout: float = REQUEST_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
-    """``POST /emrg/api/auth/github/device/code`` — the code to show the host.
+    """``POST /emrg/api/auth/device/code`` — the code to show the host.
 
-    Answers the four fields the screen needs. ``503`` is the service saying it has no
-    GitHub client id configured, which is the server operator's problem and is named
-    ``not_enabled`` so the screen can say that rather than "login failed".
+    ``503`` is the service saying it has no GitHub client id configured, which is the
+    server operator's problem and is named ``not_enabled`` so the screen can say that
+    rather than "login failed".
     """
     response = _send(
         "POST",
-        _url(base_url, "/auth/github/device/code"),
+        _url("/auth/device/code"),
         client=client,
         timeout=timeout,
         json_body={},
@@ -492,7 +659,9 @@ def request_device_code(
     device_code = body.get("device_code")
     user_code = body.get("user_code")
     verification_uri = body.get("verification_uri")
-    if not all(isinstance(v, str) and v.strip() for v in (device_code, user_code, verification_uri)):
+    if not all(
+        isinstance(v, str) and v.strip() for v in (device_code, user_code, verification_uri)
+    ):
         # A 200 with nothing to show is not a success: with no code displayed there is no
         # next step, and a screen waiting on one would wait for ever.
         raise RemoteConfigError(
@@ -508,24 +677,19 @@ def request_device_code(
 
 
 def poll_device_token(
-    base_url: str,
     device_code: str,
     *,
     client: Optional[httpx.Client] = None,
     timeout: float = REQUEST_TIMEOUT_SECONDS,
-) -> AuthRecord:
-    """``POST /emrg/api/auth/github/device/token`` — one step of the login.
+) -> str:
+    """``POST /emrg/api/auth/device/token`` — one step of the login, answering the token.
 
-    One question and one answer, never a loop: the interval belongs to the service and
-    the timer to the caller (a command answers one poll, so the screen can cancel it).
-
-    Answers an :class:`AuthRecord` on success — the very object :func:`write_auth` takes,
-    so there is no intermediate shape to keep in step. Every other answer is a
-    :class:`RemoteConfigError` whose kind is the flow's next step.
+    One question and one answer, never a loop: the interval belongs to the service and the
+    timer to the caller (a command answers one poll, so the screen can cancel it).
     """
     response = _send(
         "POST",
-        _url(base_url, "/auth/github/device/token"),
+        _url("/auth/device/token"),
         client=client,
         timeout=timeout,
         json_body={"device_code": device_code},
@@ -537,13 +701,8 @@ def poll_device_token(
             raise RemoteConfigError(
                 "bad_response", status=200, detail="device/token answered without a token"
             )
-        return AuthRecord(
-            base_url=base_url,
-            token=token,
-            login=str(body.get("login") or ""),
-            user_id=str(body.get("user_id") or ""),
-        )
-    if response.status_code == 202:
+        return token.strip()
+    if response.status_code in (200, 202):
         raise RemoteConfigError(
             "pending",
             status=202,
@@ -556,7 +715,9 @@ def poll_device_token(
             retry_after=_optional_positive(_json_or_empty(response).get("interval")),
         )
     if response.status_code == 410:
-        raise RemoteConfigError("expired", status=410, detail="the code expired — ask for a new one")
+        raise RemoteConfigError(
+            "expired", status=410, detail="the code expired — ask for a new one"
+        )
     if response.status_code == 403:
         raise RemoteConfigError("denied", status=403, detail="the authorization was refused")
     raise RemoteConfigError(
@@ -565,27 +726,21 @@ def poll_device_token(
 
 
 def service_health(
-    base_url: str = DEFAULT_BASE_URL,
     *,
     client: Optional[httpx.Client] = None,
     timeout: float = REQUEST_TIMEOUT_SECONDS,
 ) -> ServiceHealth:
     """``GET /emrg/api/health`` — whether the service can serve, before anyone logs in.
 
-    The design answers ``200`` either way: global configuration is missing, and a missing
-    GitHub client id reports itself as ``ready: false`` with the fields it lacks instead of
-    stopping the process (§05). So this is rendered, never caught.
+    The design answers ``200`` either way: a missing GitHub client id reports itself as
+    ``ready: false`` with the fields it lacks instead of stopping the process. So this is
+    rendered, never caught.
 
-    No token is sent, and that is the point. The state the call exists for — a fresh
+    No token is sent, and that is the point: the state the call exists for — a fresh
     install with no key file, a host asking whether the address is even right — has none
-    to send, and an answer that depended on who asked would be silent exactly then.
+    to send.
     """
-    response = _send(
-        "GET",
-        _url(base_url, "/health"),
-        client=client,
-        timeout=timeout,
-    )
+    response = _send("GET", _url("/health"), client=client, timeout=timeout)
     if response.status_code != 200:
         raise RemoteConfigError(
             "bad_response", status=response.status_code, detail=response.text[:200]
@@ -593,9 +748,7 @@ def service_health(
     body = _json_object(response, what="GET /health")
     ready = body.get("ready")
     # A missing ``ready`` read as ready is the check answering nothing: only a real
-    # boolean says the service looked at itself. ``ready: 1`` belongs here for the same
-    # reason ``rev: true`` does elsewhere — an ``int`` that passes ``isinstance`` and
-    # means the opposite of what the reader takes from it.
+    # boolean says the service looked at itself.
     if not isinstance(ready, bool):
         raise RemoteConfigError(
             "bad_response", status=200, detail="GET /health: no boolean ready"
@@ -611,7 +764,9 @@ def service_health(
             status=200,
             detail=f"GET /health: missing is {type(missing).__name__}, not a list",
         )
-    return ServiceHealth(ready=ready, missing=lacked, version=str(body.get("version") or ""))
+    return ServiceHealth(
+        ready=ready, missing=lacked, version=str(body.get("version") or "")
+    )
 
 
 def _json_or_empty(response: httpx.Response) -> dict:
@@ -639,34 +794,46 @@ def _optional_positive(raw: Any) -> Optional[float]:
 
 # ------------------------------------------------------------------ the protocol commands
 #
-# Issue #3277 item 2: five commands on the daemon, shaped like `github_status` and
-# `github_connect` in `daemon.py` — one message in, one `*_result` frame out.
+# Five commands on the daemon, shaped like `github_status` and `github_connect` in
+# `daemon.py` — one message in, one `*_result` frame out.
 #
 # Each is a plain function that **returns the frame's body** and never raises, so the
 # daemon's side is a `to_thread` and a `_send`, and this whole layer is testable against
-# `httpx.MockTransport` with no daemon, no socket and no service. The thread is not
-# decoration: every one of these is a socket read with a ten-second bound, and this
-# daemon's event loop serves every session on the machine.
+# `httpx.MockTransport` with no daemon, no socket and no service.
 #
-# **The token never travels.** A frame says who is logged in, never the key itself. The key
-# file is the one place the token lives; a frame goes to whichever client asked, and the
-# words "which client" have no answer here.
-#
-# Every refusal is a :class:`RemoteConfigError` rendered through
-# :meth:`RemoteConfigError.as_dict` — the shape a client can act on. The response text and
-# the traceback stay in the daemon's log.
+# **The token never travels.** A frame says who is logged in, never the key itself.
+
+
+def _snapshot_frame(snapshot: ConfigSnapshot, *, login: str, applied: Any = None) -> dict:
+    """One read, in the shape a client renders.
+
+    ``toml`` and ``rev`` describe the **active** profile, because that is the document the
+    settings page edits and the daemon runs on. ``profiles`` carries names and revisions
+    only: shipping every profile's body would send every configuration the account owns on
+    every settings page open.
+    """
+    active = snapshot.active_profile
+    frame: dict[str, Any] = {
+        "ok": True,
+        "logged_in": True,
+        "login": login,
+        "profiles": [{"name": p.name, "rev": p.rev} for p in snapshot.profiles],
+        "active": snapshot.active,
+        "rev": active.rev if active is not None else 0,
+        "toml": active.body if active is not None else "",
+    }
+    if applied is not None:
+        frame["applied"] = applied
+    return frame
 
 
 def command_get_config(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
-    """``get_config`` — the configuration as the daemon would read it, and its source.
+    """``get_config`` — every profile this account owns, and the one this machine runs on.
 
-    Two sources and one answer, and ``source`` says which the host is looking at:
-    ``service`` when a key file exists (the service is then authoritative, and ``rev`` is
-    the revision a save must name), and ``file`` otherwise — the self-hosted instance,
-    which is why the local file stays a source at all.
-
-    A ``file`` answer carries **no** ``rev``. Zero would be a revision no save could ever
-    match, and a screen rendering it would offer a save that cannot work.
+    A machine with no key file is not a failure: the answer says ``logged_in: False``, and
+    the settings page shows the login. A key file the service will not accept *is* a
+    failure, and it is named, because "log in" and "your token is dead" are different
+    instructions.
     """
     try:
         auth = read_auth()
@@ -675,91 +842,223 @@ def command_get_config(*, client: Optional[httpx.Client] = None) -> dict[str, An
     except (OSError, ValueError) as exc:
         # A key file that exists and cannot be read: a directory or a FIFO at that path
         # (`NotARegularFile` is an `OSError`), one this user may not open, or bytes that
-        # are not UTF-8 (`UnicodeDecodeError` is a `ValueError`). The reader raises the
-        # class the failure has; this layer promises a frame, so it answers one.
+        # are not UTF-8 (`UnicodeDecodeError` is a `ValueError`).
         return RemoteConfigError("bad_token_file", detail=str(exc)).as_dict()
     if auth is None:
-        try:
-            text = read_config_text()
-        except (NotARegularFile, OSError) as exc:
-            return RemoteConfigError("unreadable", detail=str(exc)).as_dict()
-        return {"ok": True, "source": "file", "toml": text, "updated_at": ""}
+        return {
+            "ok": True,
+            "logged_in": False,
+            "login": "",
+            "profiles": [],
+            "active": None,
+            "rev": 0,
+            "toml": "",
+        }
     try:
-        revision = RemoteConfig(auth, client=client).fetch()
-    except RemoteConfigError as exc:
-        return exc.as_dict()
-    return {
-        "ok": True,
-        "source": "service",
-        "rev": revision.rev,
-        "toml": revision.toml,
-        "updated_at": revision.updated_at,
-    }
-
-
-def command_set_config(
-    toml_text: Any, *, if_rev: Any, client: Optional[httpx.Client] = None
-) -> dict[str, Any]:
-    """``set_config`` — write one revision to the service, and answer the new ``rev``.
-
-    ``if_rev`` is required and must be an ``int``. A save naming no revision is an
-    unconditional overwrite, which is the one outcome the service's concurrency control
-    exists to prevent — so a missing or non-integer value is refused as ``bad_request``
-    rather than defaulted. The caller's next step differs, and it is "send one".
-
-    Without a key file this refuses as ``not_logged_in``. The file is still a *source*
-    (:func:`command_get_config`), but writing it from here needs a TOML serializer this
-    tree does not have; the settings page's save path and what a self-hosted instance saves
-    to are one decision, and they arrive with that page.
-    """
-    if not isinstance(toml_text, str):
-        return RemoteConfigError(
-            "bad_request",
-            detail=f"set_config needs toml text, not {type(toml_text).__name__}",
-        ).as_dict()
-    if not isinstance(if_rev, int) or isinstance(if_rev, bool):
-        return RemoteConfigError(
-            "bad_request", detail=f"set_config needs an integer if_rev, got {if_rev!r}"
-        ).as_dict()
-    try:
-        auth = read_auth()
-        if auth is None:
-            raise RemoteConfigError(
-                "not_logged_in", detail="no key file — this machine has not logged in"
-            )
-        rev = RemoteConfig(auth, client=client).save(toml_text, if_rev=if_rev)
+        snapshot = _with_client(RemoteConfig(auth, client=client)).fetch()
     except RemoteConfigError as exc:
         return exc.as_dict()
     except (OSError, ValueError) as exc:
-        # The same family `get_config` absorbs, for the same reason: this function's
-        # contract is a frame body, and a key file a host can create by accident must not
-        # turn a save into a traceback in the daemon's log.
         return RemoteConfigError("bad_token_file", detail=str(exc)).as_dict()
-    return {"ok": True, "rev": rev}
+    return _snapshot_frame(snapshot, login=auth.login)
 
 
-def command_login_start(
-    *, base_url: str = DEFAULT_BASE_URL, client: Optional[httpx.Client] = None
-) -> dict[str, Any]:
-    """``login_start`` — the code to show the host, and how long it lives (design §05)."""
+def _with_client(service: RemoteConfig) -> RemoteConfig:
+    """The service object as constructed — a seam tests read, not a transformation."""
+    return service
+
+
+def _logged_in(*, client: Optional[httpx.Client]) -> tuple[Optional[AuthRecord], Optional[dict]]:
+    """The key file, or the refusal frame that says why there is none."""
     try:
-        code = request_device_code(base_url, client=client)
+        auth = read_auth()
+    except RemoteConfigError as exc:
+        return None, exc.as_dict()
+    except (OSError, ValueError) as exc:
+        return None, RemoteConfigError("bad_token_file", detail=str(exc)).as_dict()
+    if auth is None:
+        return None, RemoteConfigError(
+            "not_logged_in", detail="no key file — this machine has not logged in"
+        ).as_dict()
+    return auth, None
+
+
+def command_set_config(
+    payload: Any, *, client: Optional[httpx.Client] = None
+) -> dict[str, Any]:
+    """``set_config`` — change the keys the form names, and nothing else.
+
+    ``payload`` is ``{set: {path: leaf}, unset: [path], profile?: name}``. A path that
+    appears in neither map is a key this call knows nothing about, and that is the whole
+    point of the shape: the service's comments, its key order, the keys this client's
+    version does not recognise, and the keys another machine just wrote all survive.
+
+    ``profile`` defaults to this machine's active profile. Naming it is what the settings
+    page does, because it read the name from :func:`command_get_config` a moment earlier.
+    """
+    if not isinstance(payload, dict):
+        return RemoteConfigError(
+            "bad_request", detail=f"set_config needs an object, not {type(payload).__name__}"
+        ).as_dict()
+    set_paths = payload.get("set") or {}
+    unset = payload.get("unset") or []
+    profile = payload.get("profile") or ""
+    if not isinstance(set_paths, dict):
+        return RemoteConfigError(
+            "bad_request", detail="set_config: `set` must be an object of path → value"
+        ).as_dict()
+    if not isinstance(unset, list):
+        return RemoteConfigError(
+            "bad_request", detail="set_config: `unset` must be a list of paths"
+        ).as_dict()
+    if not isinstance(profile, str):
+        return RemoteConfigError(
+            "bad_request", detail="set_config: `profile` must be a name"
+        ).as_dict()
+    for path, value in set_paths.items():
+        if not _path_ok(path):
+            return RemoteConfigError(
+                "bad_request", detail=f"set_config: {path!r} is not a TOML key path"
+            ).as_dict()
+        if not _is_leaf(value):
+            return RemoteConfigError(
+                "bad_request",
+                detail=(
+                    f"set_config: {path} is {type(value).__name__}; a write carries a TOML "
+                    f"leaf (string, number, boolean) or an array of them"
+                ),
+            ).as_dict()
+    for path in unset:
+        if not _path_ok(path):
+            return RemoteConfigError(
+                "bad_request", detail=f"set_config: {path!r} is not a TOML key path"
+            ).as_dict()
+    if not set_paths and not unset:
+        return RemoteConfigError(
+            "bad_request", detail="set_config names no key to change"
+        ).as_dict()
+    auth, refusal = _logged_in(client=client)
+    if refusal is not None:
+        return refusal
+    try:
+        service = RemoteConfig(auth, client=client)
+        target = profile.strip()
+        if not target:
+            snapshot = service.fetch()
+            if snapshot.active is None:
+                raise RemoteConfigError(
+                    "no_active_profile",
+                    detail="this machine has selected no profile to edit",
+                )
+            target = snapshot.active
+        rev = service.patch_profile(
+            target, set_paths=set_paths, unset=[str(p) for p in unset]
+        )
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    except (OSError, ValueError) as exc:
+        return RemoteConfigError("bad_token_file", detail=str(exc)).as_dict()
+    return {"ok": True, "profile": target, "rev": rev}
+
+
+def command_switch_profile(name: Any, *, client: Optional[httpx.Client] = None) -> dict[str, Any]:
+    """``switch_profile`` — this machine runs on ``name`` from now on.
+
+    Only this machine's row moves. Another machine pointed at the profile it already had
+    keeps it, which is what makes "A uses work, B uses home" hold.
+    """
+    if not isinstance(name, str) or not name.strip():
+        return RemoteConfigError(
+            "bad_request", detail="switch_profile needs a profile name"
+        ).as_dict()
+    auth, refusal = _logged_in(client=client)
+    if refusal is not None:
+        return refusal
+    try:
+        RemoteConfig(auth, client=client).set_active(name.strip())
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    except (OSError, ValueError) as exc:
+        return RemoteConfigError("bad_token_file", detail=str(exc)).as_dict()
+    return {"ok": True, "active": name.strip()}
+
+
+def command_put_profile(
+    name: Any, body: Any, *, client: Optional[httpx.Client] = None
+) -> dict[str, Any]:
+    """``put_profile`` — write a whole document, creating the profile if it is new.
+
+    The everyday settings save does not come here (:func:`command_set_config` does); this
+    is "new profile", and the migration that carries a pre-service file up.
+    """
+    if not isinstance(name, str) or not name.strip():
+        return RemoteConfigError("bad_request", detail="put_profile needs a name").as_dict()
+    if not isinstance(body, str):
+        return RemoteConfigError(
+            "bad_request", detail=f"put_profile needs TOML text, not {type(body).__name__}"
+        ).as_dict()
+    auth, refusal = _logged_in(client=client)
+    if refusal is not None:
+        return refusal
+    try:
+        rev = RemoteConfig(auth, client=client).put_profile(name.strip(), body)
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    except (OSError, ValueError) as exc:
+        return RemoteConfigError("bad_token_file", detail=str(exc)).as_dict()
+    return {"ok": True, "name": name.strip(), "rev": rev}
+
+
+def command_delete_profile(
+    name: Any, *, client: Optional[httpx.Client] = None
+) -> dict[str, Any]:
+    """``delete_profile`` — drop one profile, unless a machine still selects it."""
+    if not isinstance(name, str) or not name.strip():
+        return RemoteConfigError("bad_request", detail="delete_profile needs a name").as_dict()
+    auth, refusal = _logged_in(client=client)
+    if refusal is not None:
+        return refusal
+    try:
+        RemoteConfig(auth, client=client).delete_profile(name.strip())
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    except (OSError, ValueError) as exc:
+        return RemoteConfigError("bad_token_file", detail=str(exc)).as_dict()
+    return {"ok": True, "deleted": name.strip()}
+
+
+def command_login_start(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
+    """``login_start`` — the code to show the host, and how long it lives."""
+    try:
+        code = request_device_code(client=client)
     except RemoteConfigError as exc:
         return exc.as_dict()
     return {"ok": True, **code}
 
 
+def _machine_id_for_login() -> str:
+    """The id this machine keeps, or a fresh one.
+
+    Reusing it is what makes a logout a *logout* rather than a new machine: the account's
+    other machines are untouched either way, but this one comes back to the profile it
+    selected instead of being asked to choose again.
+    """
+    try:
+        existing = read_auth()
+    except (RemoteConfigError, OSError, ValueError):
+        existing = None
+    if existing is not None and existing.machine_id:
+        return existing.machine_id
+    return str(uuid.uuid4())
+
+
 def command_login_poll(
-    device_code: Any,
-    *,
-    base_url: str = DEFAULT_BASE_URL,
-    client: Optional[httpx.Client] = None,
+    device_code: Any, *, client: Optional[httpx.Client] = None
 ) -> dict[str, Any]:
-    """``login_poll`` — one step of the login, and the key file when it completes.
+    """``login_poll`` — one step of the login, then the migration a first login owes.
 
     One poll, never a loop. The timer belongs to the client, which is also the only side
-    that can cancel it, so ``pending`` is an answer here rather than something to wait on —
-    and it carries the service's own interval, in seconds, for the client's countdown.
+    that can cancel it, so ``pending`` is an answer here rather than something to wait on.
 
     The frame answers *who* logged in. The token goes to the key file and stays there.
     """
@@ -768,18 +1067,31 @@ def command_login_poll(
             "bad_request", detail="login_poll needs the device_code login_start answered"
         ).as_dict()
     try:
-        record = poll_device_token(base_url, device_code.strip(), client=client)
+        token = poll_device_token(device_code.strip(), client=client)
     except RemoteConfigError as exc:
         return exc.as_dict()
+    record = AuthRecord(
+        token=token, machine_id=_machine_id_for_login(), login=""
+    )
     try:
         write_auth(record)
     except (NotARegularFile, OSError) as exc:
         return RemoteConfigError("unwritable", detail=str(exc)).as_dict()
+    # The login flow answers the account name; a failure to read it back is not a login
+    # failure, so the greeting is simply empty this once.
+    try:
+        auth = read_auth()
+        snapshot = RemoteConfig(auth, client=client).fetch() if auth else None
+        login = ""
+    except (RemoteConfigError, OSError, ValueError):
+        snapshot = None
+        login = ""
+    migration = migrate_local_config(client=client)
     return {
         "ok": True,
-        "login": record.login,
-        "user_id": record.user_id,
-        "base_url": record.base_url,
+        "login": login,
+        "machine_id": record.machine_id,
+        "migration": migration,
     }
 
 
@@ -787,16 +1099,15 @@ def command_logout(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
     """``logout`` — revoke the token on the service, then forget it here.
 
     That order is the command. A service this machine cannot reach leaves the key file
-    where it is and the refusal in the frame, so the host can retry; forgetting first would
-    strand a live token on the service that nothing here can revoke.
+    where it is and the refusal in the frame, so the host can retry; forgetting first
+    would strand a live token on the service that nothing here can revoke.
 
     Two answers clear the local key even though the service said no:
 
     * ``unauthorized`` — the token is already dead there, which is the state logout was
-      trying to reach. Keeping it would make every later ``get_config`` fail the same way.
+      trying to reach. Keeping it would make every later read fail the same way.
     * ``bad_token_file`` — the key file cannot be read. Logout is the way out of a broken
-      login too; a corrupt file that blocked it would leave the host with no path back to
-      ``login_start`` except the filesystem.
+      login too.
     """
     try:
         auth = read_auth()
@@ -806,9 +1117,6 @@ def command_logout(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
         clear_auth()
         return {"ok": True, "was_logged_in": False, "cleared_unreadable_key": True}
     except (OSError, ValueError) as exc:
-        # Unreadable rather than merely unparsable, and logout is still the way out of a
-        # broken login: remove what can be removed. A directory is not a key file, so a
-        # path this call cannot remove is answered instead of reported as cleared.
         try:
             clear_auth()
         except OSError:
@@ -825,3 +1133,63 @@ def command_logout(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
         if exc.kind != "unauthorized":
             return exc.as_dict()
     return {"ok": True, "was_logged_in": clear_auth(), "cleared_unreadable_key": False}
+
+
+# ------------------------------------------------------------------------ the migration
+
+
+def migrate_local_config(
+    *, client: Optional[httpx.Client] = None, path: Optional[Path] = None
+) -> Optional[dict[str, Any]]:
+    """Carry a pre-service ``config.toml`` up, once, and only when it round-trips.
+
+    The design's four steps (§08): read the local text, write it as the ``default``
+    profile, read the account back, compare the two byte for byte, and delete the local
+    file **only** if they are equal. A mismatch keeps the file and says so — guessing
+    which side is right is the one thing this cannot do, because the local file is all
+    this machine has left of the configuration it used to run on.
+
+    Answers ``None`` when there is nothing to migrate, so a caller can call it on every
+    login and on every startup without a flag of its own.
+    """
+    target = config_path() if path is None else Path(path)
+    try:
+        if not target.exists():
+            return None
+        text = read_config_text(target)
+    except (NotARegularFile, OSError, ValueError) as exc:
+        return RemoteConfigError("unreadable", detail=str(exc)).as_dict()
+    if not text.strip():
+        # An empty template carries no configuration to keep: deleting it is the whole
+        # migration, and uploading it would give the account an empty `default` profile.
+        try:
+            target.unlink()
+        except OSError as exc:
+            return RemoteConfigError("unreadable", detail=str(exc)).as_dict()
+        return {"ok": True, "migrated": False, "removed_empty_file": True}
+    auth, refusal = _logged_in(client=client)
+    if refusal is not None:
+        # Not logged in yet: the file stays, and the next login tries again.
+        return None
+    try:
+        service = RemoteConfig(auth, client=client)
+        service.put_profile(DEFAULT_PROFILE, text)
+        snapshot = service.fetch()
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    except (OSError, ValueError) as exc:
+        return RemoteConfigError("bad_token_file", detail=str(exc)).as_dict()
+    stored = snapshot.profile(DEFAULT_PROFILE)
+    if stored is None or stored.body != text:
+        return RemoteConfigError(
+            "migration_mismatch",
+            detail=(
+                f"{target} and the service's {DEFAULT_PROFILE} profile differ — the local "
+                f"file is kept"
+            ),
+        ).as_dict()
+    try:
+        target.unlink()
+    except OSError as exc:
+        return RemoteConfigError("unreadable", detail=str(exc)).as_dict()
+    return {"ok": True, "migrated": True, "profile": DEFAULT_PROFILE}

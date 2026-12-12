@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from emrg.config import PLACEHOLDER_API_KEY, LlmConfig, config_path
+from emrg.config import PLACEHOLDER_API_KEY, LlmConfig
 from emrg.server.llm import (
     CONTENT_FILTER_ERROR,
     CONTENT_FILTER_FINISH,
@@ -88,7 +88,7 @@ def test_headers_user_agent(client):
 def test_headers_refuse_the_first_run_placeholder():
     """The sentinel means "no key", so no request is built from it.
 
-    The message has to be actionable on its own: it names the file the host edits and the
+    The message has to be actionable on its own: it names where the host sets the key and the
     value it is complaining about, which is the half a provider's 401 cannot say.
     """
     probe = LlmClient(LlmConfig(base_url="https://api.example.com/v1", api_key=PLACEHOLDER_API_KEY))
@@ -98,9 +98,12 @@ def test_headers_refuse_the_first_run_placeholder():
     message = str(excinfo.value)
     assert "no API key is configured" in message
     assert PLACEHOLDER_API_KEY in message
-    assert str(config_path()) in message, (
-        "the refusal must name the file the host has to edit — that is what it buys over the "
-        f"provider's own error: {message!r}"
+    # The configuration lives on the service (design 2026-12-12 §01), so the actionable half is
+    # where the host edits it — the active profile, through the settings page — and not a path on
+    # this machine, which holds no key anybody reads.
+    assert "active profile" in message and "configuration service" in message, (
+        "the refusal must say where the key is set — that is what it buys over the provider's "
+        f"own error: {message!r}"
     )
 
 

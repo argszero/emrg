@@ -337,6 +337,7 @@ def test_the_startup_helper_records_the_path_when_nothing_was_added(monkeypatch,
 
 def test_the_launcher_entry_normalizes_the_path(monkeypatch):
     """`emrgd` execs `python -m emrg.server` — the GUI and the terminal, one entry."""
+    from emrg.config import EmrgConfig
     from emrg.server import __main__ as server_main
 
     calls: list[bool] = []
@@ -347,7 +348,12 @@ def test_the_launcher_entry_normalizes_the_path(monkeypatch):
     # Stubbed for the same reason as the logging hooks above: the real call moves a
     # key in the host's tasks.yml, and a test opens no host file.
     monkeypatch.setattr(server_main, "migrate_task_config_keys", lambda *a, **k: 0)
-    monkeypatch.setattr("emrg.config.load_config", lambda: types.SimpleNamespace(llm=object()))
+    # The entry reads this machine's active profile from the configuration service (design
+    # 2026-12-12 §01); stubbed so the test opens no key file and reaches no network.
+    monkeypatch.setattr(
+        "emrg.server.config_apply.load_config_for_startup",
+        lambda **kw: EmrgConfig(),
+    )
 
     class _Exit:
         exit_code = 0
@@ -355,7 +361,7 @@ def test_the_launcher_entry_normalizes_the_path(monkeypatch):
         def write_record(self) -> None:
             pass
 
-    async def _fake_run_server(_llm):
+    async def _fake_run_server(_llm, startup_error=None, **_sections):
         return _Exit()
 
     monkeypatch.setattr(server_main, "run_server", _fake_run_server)
@@ -370,11 +376,15 @@ def test_the_launcher_entry_normalizes_the_path(monkeypatch):
 def test_the_foreground_entry_normalizes_the_path(monkeypatch):
     """`emrg server` runs the daemon in-process and must reach the same directories."""
     from emrg import __main__ as cli_main
+    from emrg.config import EmrgConfig
 
     calls: list[bool] = []
     monkeypatch.setattr("emrg.tool_path.ensure_tool_dirs", lambda: calls.append(True))
-    monkeypatch.setattr("emrg.config.load_config", lambda: types.SimpleNamespace(llm=object()))
-    monkeypatch.setattr("emrg.server.daemon.run_server", lambda _llm: None)
+    # A real configuration object, not a namespace holding `llm` alone: the foreground
+    # entry hands the daemon every section the profile carries, so a stub that models
+    # only the one section would pass here and fail on the first host that ran it.
+    monkeypatch.setattr("emrg.config.load_config", lambda: EmrgConfig())
+    monkeypatch.setattr("emrg.server.daemon.run_server", lambda _llm, **kw: None)
     monkeypatch.setattr(cli_main, "asyncio", types.SimpleNamespace(run=lambda _coro: None))
 
     cli_main._run_daemon()

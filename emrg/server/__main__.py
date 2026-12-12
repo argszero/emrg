@@ -171,7 +171,8 @@ def _redirect_std_streams() -> None:
 
 
 def main() -> None:
-    from emrg.server.config_reload import load_config_for_startup
+    from emrg.config import EmrgConfig
+    from emrg.server.config_apply import StartupConfigError, load_config_for_startup
 
     # The root's migration runs **here**, and first, because this is the process every
     # launch path ends in: the GUI spawns `python -m emrg.server`, the TUI client spawns
@@ -228,7 +229,19 @@ def main() -> None:
     # reaches `emrgd.log` (the channel that report *does* read) and the exit record,
     # whatever the crash log keeps as the low-level sink.
     try:
-        config = load_config_for_startup()
+        # One read, at startup, and no timer after it (design §06). A machine that has
+        # not logged in, whose selection is empty, or whose service does not answer is
+        # **unconfigured** — and that is a state this daemon serves in, not a crash: the
+        # login travels through this same process, so exiting here would leave the host
+        # with no way to configure anything. It refuses every task instead of running one
+        # on defaults nobody chose.
+        startup_error: StartupConfigError | None = None
+        try:
+            config = load_config_for_startup()
+        except StartupConfigError as exc:
+            startup_error = exc
+            config = EmrgConfig()
+            logging.getLogger("emrg.server").warning("%s — this daemon runs no task", exc)
         # The agent register's move from its pre-rename name runs here and only here
         # (#2521): this is the one process that owns the file, and it runs before the
         # server object below asks `emrg.config.register_for_reading()` which file to
@@ -257,7 +270,19 @@ def main() -> None:
             logging.getLogger("emrg.server").info(
                 "rant ledger: moved %d row(s) from `project` to `agent`", migrated_rants
             )
-        result = asyncio.run(run_server(config.llm))
+        # Every section the profile carries is handed over, not just `[llm]`: the machine
+        # deletes its pre-service config file in the one-time migration, so a daemon that
+        # went looking for `[sandbox]`, `[update]` or `[mcp]` on disk would build its
+        # registry, its upgrade manager and its MCP connections on defaults from then on.
+        result = asyncio.run(
+            run_server(
+                config.llm,
+                startup_error=startup_error,
+                update_config=config.update,
+                sandbox_config=config.sandbox,
+                mcp_config=config.mcp,
+            )
+        )
     except KeyboardInterrupt:
         # SIGINT delivered at the event-loop poll point escapes the main
         # coroutine — record it here so no stop path is ever silent.

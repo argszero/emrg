@@ -766,73 +766,73 @@ def test_start_daemon_captures_the_child_stderr_instead_of_discarding_it():
 # ── a startup failure before the event loop reaches the channel the report reads ──
 
 
-def test_a_config_failure_at_startup_reaches_emrgd_log(monkeypatch, caplog):
-    """The defect the host hit on 2026-09-27, from the outside.
+def test_an_unconfigured_startup_reaches_emrgd_log(monkeypatch, caplog):
+    """A start with no configuration is a *warned* start — not a silent one, and not a crash.
 
-    A stray line appended to `~/.emrg/global/config.toml` made `load_config()` raise out of
-    `main()`. At that moment `_configure_logging()` had run but nothing had *logged*,
-    and `_redirect_std_streams()` had already re-pointed this child's own stderr at
-    `emrgd-crash.log` — so both channels `_startup_failure_detail` reads came back
-    empty and the host was told the child was silent, while the traceback sat in a
-    file no failure report reads.
+    Design 2026-12-12 §06 puts the configuration on the service and makes all three ways of
+    having none (no login, no profile chosen, service unreachable) states this daemon serves
+    in: the login travels through this same process, so exiting here would leave the host with
+    no way to configure anything.
 
-    `load_config()` is inside the guard now, so the failure is a CRITICAL record with
-    its traceback in `emrgd.log` — the channel the client's log-delta reader already
-    prints — and a `crash` exit record, which the path never wrote before.
+    The 2026-09-27 defect is what this holds shut from the other side: a startup decision that
+    reaches no channel at all. The warning record below *is* the channel the client's failure
+    report reads, so the host is told "not configured" instead of "the child was silent".
 
-    Nothing here starts, stops or restarts a daemon: `main()` is called with its four
-    side effects stubbed (`ensure_tool_dirs`, `_configure_logging`,
-    `_redirect_std_streams`, and `DaemonExit` itself), so no host file is opened and
-    the exit record is never written.
+    Nothing here starts, stops or restarts a daemon: `run_server` is a stub returning an exit,
+    and the three file-touching migrations are stubbed so no host file moves.
     """
-    import tomllib
-
     from emrg.server import __main__ as server_main
+    from emrg.server.config_apply import StartupConfigError
 
     monkeypatch.setattr(server_main, "ensure_tool_dirs", lambda: [])
     # Stubbed because their real bodies open the host's `~/.emrg/logs/emrgd.log` and
-    # `~/.emrg/logs/emrgd-crash.log`: the *log call* is what this test is about, and
-    # `caplog` captures it without either file existing.
+    # `~/.emrg/logs/emrgd-crash.log`: the *log call* is this test's subject, and `caplog`
+    # captures it without either file existing.
     monkeypatch.setattr(server_main, "_configure_logging", lambda: None)
     monkeypatch.setattr(server_main, "_redirect_std_streams", lambda: None)
+    # The real calls move the host's register, task table and rant ledger; the subject here is
+    # the log line, so they are stubbed for the reason the neighbouring tests stub them.
+    monkeypatch.setattr(server_main, "migrate_legacy_registry", lambda: None)
+    monkeypatch.setattr(server_main, "migrate_task_config_keys", lambda *a, **k: 0)
+    monkeypatch.setattr(server_main, "migrate_rant_agent_field", lambda *a, **k: 0)
 
-    def _corrupt_config():
-        raise tomllib.TOMLDecodeError(
-            "Expected '=' after a key in a key/value pair (at line 48, column 6)"
+    def _no_login(**kwargs):
+        raise StartupConfigError(
+            "https://app.args.fun", "not_logged_in", None, "this machine has not logged in"
         )
 
-    monkeypatch.setattr("emrg.config.load_config", _corrupt_config)
+    monkeypatch.setattr("emrg.server.config_apply.load_config_for_startup", _no_login)
 
-    exits: list[tuple[str, int, str | None]] = []
+    seen: list[object] = []
 
     class _Exit:
-        def __init__(self, reason: str, exit_code: int, traceback_text: str | None) -> None:
-            exits.append((reason, exit_code, traceback_text))
-            self.exit_code = exit_code
+        exit_code = 0
 
         def write_record(self) -> None:
             pass
 
+    async def _run_server(_llm, startup_error=None, **_sections):
+        seen.append(startup_error)
+        return _Exit()
+
+    monkeypatch.setattr(server_main, "run_server", _run_server)
     monkeypatch.setattr(server_main, "DaemonExit", _Exit)
 
-    with caplog.at_level(logging.CRITICAL, logger="emrg.server"):
+    with caplog.at_level(logging.WARNING, logger="emrg.server"):
         with pytest.raises(SystemExit) as exit_info:
             server_main.main()
 
-    assert exit_info.value.code == 1, "a config error is still a failed start"
-    assert exits and exits[0][0] == "crash", exits
-    assert "TOMLDecodeError" in (exits[0][2] or ""), (
-        "the exit record is the durable half; it must carry the traceback, not just "
-        f"the reason: {exits[0]!r}"
+    assert exit_info.value.code == 0, (
+        "an unconfigured start is not a failed start: the host has to be able to log in"
     )
-    critical = [r for r in caplog.records if r.levelno == logging.CRITICAL]
-    assert critical, (
-        "nothing reached emrgd.log, so the client's failure report — which reads that "
-        "log's delta and the child's stderr — would still call this start silent"
+    assert seen and isinstance(seen[0], StartupConfigError), (
+        "the daemon was handed no reason, so its screen cannot name the next step: "
+        f"{seen!r}"
     )
-    assert any(r.exc_info for r in critical), (
-        "the record must carry the traceback: 'it crashed' without the TOML error's "
-        "line and column is the message the host already could not act on"
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("not_logged_in" in m or "no configuration to start on" in m for m in warnings), (
+        "nothing reached emrgd.log, so the client's failure report — which reads that log's "
+        f"delta — would still show this start as silent: {warnings}"
     )
 
 

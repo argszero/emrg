@@ -3776,9 +3776,9 @@ def test_shutdown_all_logs_reason_and_cleanup_steps(tmp_path, caplog):
     assert "cancelled skills-ttl loop" in text
     assert "cancelled upgrade-tick loop" in text
     assert "cancelled port-keepalive loop" in text
-    # Every background loop is torn down by name; the config hot-reload loop
-    # (rant 2026-09-17T16:52:57) is a sibling of the three above.
-    assert "cancelled config-reload loop" in text
+    # The config hot-reload loop is gone with the file it watched (design 2026-12-12 §06):
+    # the daemon reads its profile once at startup and again after a save, so there is no
+    # fourth loop to cancel and nothing here should expect one.
     assert "stopped scheduler" in text
     assert "closed llm client" in text
     assert "removed port file" in text
@@ -4444,7 +4444,7 @@ def test_a_refusal_without_a_reason_keeps_the_config_pointer(tmp_path, monkeypat
 
     errors = [f for f in frames if "error" in f]
     assert len(errors) == 1, frames
-    assert "Check config at ~/.emrg/global/config.toml" in errors[0]["error"], (
+    assert "Check the active profile's [llm] settings" in errors[0]["error"], (
         f"a refusal that named no cause lost its one pointer: {errors[0]['error']!r}"
     )
 
@@ -6434,7 +6434,7 @@ def test_get_config_dispatch_answers_a_result_frame(monkeypatch):
     assert reply["source"] == "file"
 
 
-def test_set_config_dispatch_passes_the_revision_the_client_named(monkeypatch):
+def test_set_config_dispatch_passes_the_keys_the_client_named(monkeypatch):
     import asyncio
 
     from emrg.server import remote_config as config_service
@@ -6443,20 +6443,18 @@ def test_set_config_dispatch_passes_the_revision_the_client_named(monkeypatch):
     writer = _FakeWriter()
     seen: dict = {}
 
-    def fake_set_config(toml_text, *, if_rev):
-        seen["toml"] = toml_text
-        seen["if_rev"] = if_rev
+    def fake_set_config(payload):
+        seen["payload"] = payload
         return {"ok": True, "rev": 5}
 
     monkeypatch.setattr(config_service, "command_set_config", fake_set_config)
 
-    asyncio.run(
-        server._process_message(
-            {"type": "set_config", "toml": "a = 1\n", "if_rev": 4}, writer
-        )
-    )
+    payload = {"profile": "default", "set": {"llm.model": "a"}, "unset": ["llm.temperature"]}
+    asyncio.run(server._process_message({"type": "set_config", "payload": payload}, writer))
 
     reply = json.loads(writer._frames[0])
     assert reply["type"] == "set_config_result"
     assert reply["rev"] == 5
-    assert seen == {"toml": "a = 1\n", "if_rev": 4}
+    # The keys travel as sent, and no revision rides along: nothing on the service refuses a
+    # write for being stale (design §07), so a save carries no version at all.
+    assert seen["payload"] == payload

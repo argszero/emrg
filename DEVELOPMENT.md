@@ -62,9 +62,15 @@ curl -sSL https://raw.githubusercontent.com/argszero/emrg/master/install.sh | ba
 
 ## 🔧 Advanced Configuration
 
-> The GUI rewrites config on save and drops comments — advanced users can edit `~/.emrg/global/config.toml` directly (no manual editing needed for first-time setup; the GUI wizard handles it).
+Configuration lives on the service, not on this machine. Every key below is a field of the
+**profile** the daemon read at startup (`emrg/server/remote_config.py`); the host edits it in
+the GUI or the TUI, each control sending only the key it moved, and this machine keeps nothing
+but `~/.emrg/global/auth.json` — the token and the machine id. A `~/.emrg/global/config.toml`
+left over from a pre-service install is read exactly once, by the migration: after login it is
+uploaded as the `default` profile, fetched back, compared byte for byte with the file, and
+deleted only when the two are equal.
 
-`~/.emrg/global/config.toml` template example (the GUI generates equivalent content on save):
+The template below is a profile body:
 
 ```toml
 [llm]
@@ -101,40 +107,43 @@ vision = true
 theme = "auto"
 ```
 
-**Live reload — no restart needed.** The daemon watches `~/.emrg/global/config.toml`: every couple of seconds it **reads the file and hashes it**, parses it only when the hash moved, and applies the edit **in place** to the running process. Every key in `[llm]` moves for subsequent requests:
+**When a change is applied.** The daemon reads its profile **once at startup**, and again
+after a write from this machine — a settings save, a profile switch, a login. There is no
+timer, no fingerprint and no poll, so a change another machine makes is invisible here until
+the next start. Your own write returns a `rev` that only says the service stored it; what the
+daemon runs on is the text that comes back, which is why the write is followed by a fetch.
 
-- The tick reads the bytes rather than comparing `(mtime, size)`. That pair was the first design and the `windows-2025` leg falsified it: two writes milliseconds apart share a timestamp there, so an edit that also keeps the file's size leaves the comparison identical and the edit is **silently never applied** — the very complaint this feature removes. The cost is one small read plus a sha256 per tick, paid on every platform (coarse timestamps are a property of the mount, not of the OS) — worth knowing if `~/.emrg` lives on a network filesystem.
+`[llm]` fields are assigned in place onto the object the client already reads, so they reach
+the next request and never rewrite a stream in flight; `model` travels the `/model` path (usage
+anchors invalidated, `context_window` re-resolved) and every connected client is told
+(`config_applied`). `[update]` moves the same way, onto the object the upgrade manager holds.
+A profile that no longer parses is **not applied**: the previous configuration stays in force
+and one warning names the error.
 
-- `model` travels the same path `/model` uses — the usage anchors are invalidated and `context_window` re-resolved from the matching `[[llm.models]]` entry — and every connected client is told (`model_set`).
-- **`vision` is resolved, and the resolved value is what is reported.** It comes from one place — the matching entry's own key, else the top-level `[llm] vision` — and both the `model_set` frame and the `ping`/`pong` status frame carry the value the daemon will act on, so a client shows the effective capability rather than this file's declaration (the TUI prints it beside the model name in the status bar: `[gpt-4o img]` / `[deepseek-chat no-img]`). The declaration and the effective value are different things the moment a switch happens, which is why the file alone cannot answer "can I paste an image?".
-- A `[[llm.models]]` entry is matched by its `name` **or** its `model`, so `/model <name>` and `/model <api-id>` name the same entry — one matcher (`config.find_model_entry`) answers every lookup a switch makes, so the entry's `context_window`, its API id and its `vision` can never come from three different rows. Before that was one function, the `context_window` lookup matched `name` only: switching by the API id matched nothing and silently kept the previous model's window.
-- **A revision that moves a value the client *displays* is broadcast** (`config_applied`, issue #1374). A connected client never re-asks — the only frames carrying the effective `vision` are the `pong` and `model_set`, and a reload is neither (the TUI's `ping`s are event-driven: startup, reconnect, rewind) — so before this, `vision = true` edited here left every client showing the previous answer until it happened to reconnect. Both directions move, and the `false` one is the dangerous half: a client that keeps showing `img` while the daemon refuses images is exactly the failure the segment exists to prevent. The frame carries the fields its reader uses (`model`, `vision`) plus the keys that moved, and no others: `context_window` was in the set while nothing displayed it (issue #1384) — the frame's reader reads `type`/`model`/`vision`/`applied` and the segment has no window field — so a window-only edit is now evidenced by the reload log line alone, the collector every daemon-local reloadable field has. A client surface that starts showing another field adds it here and to `BROADCAST_ON_RELOAD`; the tests beside the frame pin that membership in both directions. It deliberately carries **no** `vision_source`, because that key names how a `/model` **switch** resolved the value and a reload resolves nothing — the daemon already holds the resolved value. It is its own frame type rather than a reused `model_set` so that a broadcast the client did not ask for can never answer a `/model` request a GUI is waiting on.
-- `base_url`, `api_key`, `max_tokens`, `temperature`, `max_tool_rounds`, `context_window`, `auto_compact_threshold`, `models`, `vision`, `stream_options`, `context_refresh_interval_ms` are assigned for the next request; a stream already in flight is never rewritten.
-- A half-written or wrongly-typed file is **rejected whole**: the previous good configuration stays in force, one warning is logged, and the file is re-read on your next save.
+A configuration change never restarts the daemon — only a **source** change does.
 
-**A `config.toml` edit never restarts the daemon.** The client used to compare this file's mtime against the running server's start time and SIGTERM→SIGKILL it when the file looked newer — which killed the running scheduler handlers (a live evolution cycle among them) and dropped every connected client, to apply an edit the daemon now applies itself. That branch is gone; a **source** change is the only thing that still restarts the daemon. Both sections are live: `[llm]` as described above, and `[update]` (`enabled`, `delay_minutes`) — the daemon's upgrade manager holds the same object the reloader writes to, so a change lands on its next 5-minute check. The upgrade *interval* stays hard-coded and is not a field of that section.
-
-Verify from the daemon log (`~/.emrg/logs/emrgd.log`): every accepted edit logs one line naming the keys that moved —
+Verify from the daemon log (`~/.emrg/logs/emrgd.log`): every accepted profile logs one line
+naming the keys that moved, and every refusal logs the reason —
 
 ```
-config.toml reloaded: changed=max_tokens,temperature
-config.toml reloaded: [update] changed=enabled
-config.toml reloaded: model→gpt-4o (via the /model path)
-config.toml change rejected (previous config kept): TOMLDecodeError: ...
-config.toml change rejected (previous config kept): [update] delay_minutes is str, expected int
+profile default rev 12 applied: changed=max_tokens,temperature
+profile default rev 13 applied: model→gpt-4o (via the /model path)
+profile default rev 14 rejected: TOMLDecodeError: ...
+no profile selected — this daemon runs no task
+no configuration from the service (not_logged_in: this machine has not logged in)
 ```
 
-**Update checking** (`[update]` section): `enabled = true|false` (default true) enables the periodic GitHub release check, and `delay_minutes` (default 1440) is how long after a release is published it becomes eligible (set `1` for immediate). Both keys are **hot-reloaded** like `[llm]`: edit the file and the reloader assigns the new values within a couple of seconds, so the next upgrade check reads them — no daemon restart. That check runs every 5 minutes, and the interval is **not** configurable. The program only *triggers*: it never downloads an installer package, it starts an agent session (`emrg-upgrade`) that installs the equivalent of the release from the local evolution repo.
+**Update checking** (`[update]` section): `enabled = true|false` (default true) enables the periodic GitHub release check, and `delay_minutes` (default 1440) is how long after a release is published it becomes eligible (set `1` for immediate). Both keys move like `[llm]`: the daemon assigns them from the profile it last read, so the next upgrade check five minutes later reads the new values — no daemon restart, and no timer spent watching for them. That check runs every 5 minutes, and the interval is **not** configurable. The program only *triggers*: it never downloads an installer package, it starts an agent session (`emrg-upgrade`) that installs the equivalent of the release from the local evolution repo.
 
-**Terminal theme** (`[client] theme`): the TUI used to name terminal-palette colours (`cyan`, `green`, `magenta`, `red`, `dim`) directly, so the terminal decided what they were and the accents were only readable on a dark background (rant 2026-10-14T14:48:32, issue #2246). `theme` is `auto` (the default), `dark` or `light`; anything else is read as `auto` — a colour is not worth refusing to start a client over. On `auto` the client asks the terminal which background it has: `COLORFGBG` when it is set (free, and only a palette index), else an OSC 11 query with a bounded timeout so a terminal that never answers cannot hang the client — and when neither says, today's dark appearance is kept. On a light background the accents are replaced by a contrast-checked palette and `yellow`/`white` — which cannot reach the ratio without changing meaning — are dropped to the terminal's own foreground rather than reinterpreted. The key is read by the client, not the daemon, so it is not hot-reloaded: a change takes effect when the next client starts.
+**Terminal theme** (`[client] theme`): the TUI used to name terminal-palette colours (`cyan`, `green`, `magenta`, `red`, `dim`) directly, so the terminal decided what they were and the accents were only readable on a dark background (rant 2026-10-14T14:48:32, issue #2246). `theme` is `auto` (the default), `dark` or `light`; anything else is read as `auto` — a colour is not worth refusing to start a client over. On `auto` the client asks the terminal which background it has: `COLORFGBG` when it is set (free, and only a palette index), else an OSC 11 query with a bounded timeout so a terminal that never answers cannot hang the client — and when neither says, today's dark appearance is kept. On a light background the accents are replaced by a contrast-checked palette and `yellow`/`white` — which cannot reach the ratio without changing meaning — are dropped to the terminal's own foreground rather than reinterpreted. The key is read by the client, not the daemon, so it arrives with the profile the client was handed: a change takes effect when the next client starts.
 
 **Which shell tool runs** (`[sandbox]` section): the **dialect is decided by the platform**, and the daemon mounts that dialect's executor. On Windows the daemon registers a **`pwsh`** tool; everywhere else it registers **`bash`**. Exactly one shell tool is ever registered, and the platform's is the only one that exists — Windows has no `bash` tool row at all (Git for Windows ships `bash.exe` under `…\Git\bin` while the installer puts `…\Git\cmd` on `PATH`, so "bash is on PATH on Windows" is not a fact to rely on). The system prompt is rendered from the tool that was actually registered, so it never advertises a dialect the platform does not run.
 
-The executor's confinement is the **OS process boundary** (macOS Seatbelt, Linux bubblewrap, Windows ACL-restricted tokens): a write outside the session's working directory is refused by the kernel whatever language or subprocess attempts it, instead of by a parser that could not read a `python3 -c`. There is **no switch**: `bash_tool_v2` and `EMRG_BASH_TOOL_V2` selected the long-standing tool, whose confinement was a static scan of the command text, and P7 deleted that tool — a `config.toml` that still carries the key keeps working, and the key is ignored.
+The executor's confinement is the **OS process boundary** (macOS Seatbelt, Linux bubblewrap, Windows ACL-restricted tokens): a write outside the session's working directory is refused by the kernel whatever language or subprocess attempts it, instead of by a parser that could not read a `python3 -c`. There is **no switch**: `bash_tool_v2` and `EMRG_BASH_TOOL_V2` selected the long-standing tool, whose confinement was a static scan of the command text, and P7 deleted that tool — a profile that still carries the key keeps working, and the key is ignored.
 
 `pwsh_path` (default empty) names the PowerShell executable the Windows roster uses. Empty means the resolution chain decides, in the blueprint's order: the `ProgramFiles` PowerShell 7 install directory, then each `PATH` entry (a Microsoft Store install is an app-execution alias on `PATH`), then Windows PowerShell **5.1** at `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` — which every Windows host has, so "PowerShell is missing" is not a reachable state there. A value you set is used verbatim.
 
-Unlike `[llm]` and `[update]`, `pwsh_path` is **read once at startup** and is *not* hot-reloaded: it decides which executable the registry's tool is built with, and the registry is constructed once. Change one and restart the daemon. Every shell tool receives the session's working directory as its authorization root, injected by the daemon rather than chosen by the model (`workdir`/`workspace` in a tool call cannot widen it).
+Unlike `[llm]` and `[update]`, `pwsh_path` is **read once at startup** and never re-applied: it decides which executable the registry's tool is built with, and the registry is constructed once. Change one and restart the daemon. Every shell tool receives the session's working directory as its authorization root, injected by the daemon rather than chosen by the model (`workdir`/`workspace` in a tool call cannot widen it).
 
 ```toml
 [sandbox]
