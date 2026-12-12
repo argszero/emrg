@@ -403,7 +403,7 @@ vision = false
   /**
    * The configuration, and the source it came from — the daemon's answer whenever it can give one.
    *
-   * The daemon is the only reader `docs/config-service.html` names, and its `get_config` names the
+   * The daemon is the only reader, and its `get_config` names the
    * source itself: `service` on a machine that has logged in, `file` otherwise. So this reads the
    * file by itself only when no daemon can answer **and** there is no login — the fresh install,
    * where the file is all there is. A logged-in machine whose daemon is down is told so instead,
@@ -1561,7 +1561,7 @@ vision = false
     });
 
     ipcMain.handle("emrg:getSettings", async () => {
-      // issue #3277: the daemon is the only reader (`docs/config-service.html`). It answers the
+      // issue #3277: the daemon is the only reader. It answers the
       // configuration it would run on and names the source it took — the service for a machine
       // that has logged in, the file otherwise — so the page shows the copy that counts.
       const read = await settingsRead();

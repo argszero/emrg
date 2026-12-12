@@ -1,8 +1,8 @@
 """The daemon's client for the configuration service (issue #3277).
 
 The configuration file has four readers and three writers, and when two of them disagree
-nothing on screen says which copy counts. `docs/config-service.html` moves that
-configuration to `https://app.args.fun/emrg` and makes the daemon the only reader and
+nothing on screen says which copy counts (issue #3277). The configuration moves to the service at
+`https://app.args.fun/emrg`, and the daemon becomes the only reader and
 writer, so both clients ask the daemon. This module is the daemon's half of that
 conversation: it holds the token, speaks the design's six endpoints, and gives every
 refusal a name its caller can act on. Three of the six carry the token; the device
@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 #: host pointed somewhere else keeps that address.
 DEFAULT_BASE_URL = "https://app.args.fun"
 
-#: The prefix every endpoint sits under (`docs/config-service.html` §05).
+#: The prefix every endpoint sits under.
 API_PREFIX = "/emrg/api"
 
 #: How often the service is asked whether the configuration moved (§09).
