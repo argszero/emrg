@@ -12,6 +12,8 @@
  *      从那个地址算出来——页面报的地址、自称的文件，一次都不采信；
  *   4. preload 不给页面任何东西：没有 contextBridge、没有 exposeInMainWorld（注释里提到这些
  *      名字不算调用，所以先剥注释再断言）。
+ *   5. 批注模式默认关，而且只有一个来源（宿主 2026-12-12T13:55）：页面打开先拿来读，浮框由
+ *      文件编辑器那一栏的开关决定，主进程按视图送下去——页面自己既不改它，也没有节点让它改。
  *
  * 它同时钉住那个打不开的预览面板已经不在了：一套没有入口的功能，不该靠「没人调用」保持安静。
  */
@@ -204,4 +206,43 @@ test("the preview panel nobody could open is gone", () => {
   ]) {
     assert.ok(APP_PRELOAD.indexOf(api) < 0, `preload.js 还暴露着 ${api}`);
   }
+});
+
+test("批注模式默认关：页面载入不再自己把浮框打开（宿主 2026-12-12T13:55）", () => {
+  const code = codeOnly(PAGE_PRELOAD);
+  assert.match(code, /let annoOn = false/, "默认值必须是关");
+  // 载入过程中一次 show() 都不许有。以前它在 main() 里无条件调一次，于是每个本地页面一打开
+  // 就是批注模式，得先关掉才有地方读页面。
+  const mainAt = code.indexOf("function main()");
+  const modeAt = code.indexOf("let annoOn = false", mainAt);
+  assert.ok(mainAt >= 0 && modeAt > mainAt, "找不到模式开关在 main() 里的位置");
+  assert.doesNotMatch(
+    code.slice(mainAt, modeAt),
+    /^\s*show\(\);$/m,
+    "载入时不得自己 show()",
+  );
+  // 开关只有这一个来源：主进程按视图送进来
+  assert.match(code, /ipcRenderer\.on\("emrg:annoMode"/);
+  assert.match(code, /const setAnnoOn = \(next\) => \{/);
+  // 关着的时候选字就是选字：这一层不改 DOM，也没有浮框可叫回来
+  const selectAt = code.indexOf('document.addEventListener("mouseup"');
+  assert.ok(selectAt >= 0, "找不到选字处理处");
+  assert.match(code.slice(selectAt, selectAt + 400), /if \(!annoOn\) return;/, "选字那条路要读这个开关");
+});
+
+test("开关走完整条路：渲染层发出，主进程只认自己的窗口，再按视图送下去", () => {
+  assert.match(
+    APP_PRELOAD,
+    /setAnnoMode: \(on\) => ipcRenderer\.send\("emrg:annoMode", !!on\)/,
+    "渲染层要有一条发得出去的路",
+  );
+  // 开关是主进程的状态，不是页面的
+  assert.match(MAIN, /let browserAnnoOn = false/);
+  assert.match(MAIN, /ipcMain\.on\("emrg:annoMode"/);
+  // 页面那边没有任何一条能改它的路：发送者必须是窗口自己的渲染层
+  assert.match(MAIN, /event\.sender !== win\.webContents\) return;/);
+  // 每次载入补送一次，否则翻一页批注就悄悄没了，而界面上没有任何东西说为什么
+  const view = functionBody(MAIN, "ensureBrowserView");
+  assert.match(view, /did-finish-load/);
+  assert.match(view, /send\("emrg:annoMode", browserAnnoOn\)/);
 });

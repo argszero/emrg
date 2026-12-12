@@ -1527,6 +1527,116 @@ body.col-resizing * {
   pointer-events: none;
 }
 
+/* Annotation mode's dock (host 2026-12-12T13:55). It sits at the bottom of the text rather than
+   under the words: a card placed at a screen coordinate would have to be clamped back into view
+   on every scroll and every resize, and the quote and line range it carries already say which
+   words it is about. */
+.editor-anno-dock {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 18%);
+}
+
+.editor-anno-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.editor-anno-quote {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.editor-anno-quote q {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+
+.editor-anno-lines {
+  flex: none;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.editor-anno-body {
+  min-height: 48px;
+  max-height: 120px;
+  resize: vertical;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-1);
+  font: inherit;
+}
+
+.editor-anno-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.editor-anno-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 90px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.editor-anno-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--fs-small);
+}
+
+.editor-anno-row-body {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+
+.editor-anno-remove {
+  flex: none;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+/* The stretches already written about. A mark on the text rather than a background on the
+   selection layer, so it stays where it was put while the caret moves elsewhere. */
+.editor-body .emrg-anno-mark {
+  background: var(--accent-soft);
+  border-bottom: 2px solid var(--accent);
+}
+
 /* The address bar: the one row browser mode adds. The tab strip, the breadcrumb and the
    status corner stay as they are in both modes. */
 .editor-browser-bar {
@@ -1548,6 +1658,24 @@ body.col-resizing * {
   color: var(--text-1);
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: var(--fs-small);
+}
+
+/* Back and forward (host 2026-12-12T14:30). One glyph each, drawn at the address bar's own
+   size; a disabled one stays in place and goes quiet, because a button that vanished when the
+   history ran out would shift everything after it. */
+.editor-nav {
+  min-width: 20px;
+  padding: 0 4px;
+  color: var(--text-2);
+  font-size: var(--fs-secondary);
+  line-height: 1;
+}
+
+.editor-nav:disabled {
+  color: var(--text-3);
+  opacity: 0.5;
+  background: transparent;
+  cursor: default;
 }
 
 /* The editor itself fills what the minimap leaves. `.cm-scroller` is CodeMirror's own

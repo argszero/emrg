@@ -477,3 +477,84 @@ describe("CodeEditor 的折叠与缩进参考线（issue #3200）", () => {
     expect(surface().querySelector(".cm-selectionLayer")).not.toBeNull();
   });
 });
+
+/**
+ * What the editor owes annotation (host 2026-12-12T13:55).
+ *
+ * Two things and no more: it says what is selected in the document's own numbers, and it paints
+ * the stretches it is told about. Whether a selection is an annotation is the panel's rule —
+ * a surface that decided it here would be a second place that rule could differ.
+ */
+describe("批注：选区上报与标记（宿主 2026-12-12T13:55）", () => {
+  it("选中的一段按文档自己的数字报上去：起止偏移、两端的行、原文", () => {
+    const onSelect = vi.fn();
+    const { editor } = mountEditor({ text: "alpha\nbeta", onSelect });
+    act(() => {
+      editor().dispatch({ selection: { anchor: 0, head: 5 } });
+    });
+    expect(onSelect).toHaveBeenCalledWith({
+      from: 0,
+      to: 5,
+      text: "alpha",
+      lineFrom: 1,
+      lineTo: 1,
+    });
+  });
+
+  it("跨行的选区报的是两端各自的行号，不是选中多少个字", () => {
+    const onSelect = vi.fn();
+    const { editor } = mountEditor({ text: "alpha\nbeta\ngamma", onSelect });
+    act(() => {
+      editor().dispatch({ selection: { anchor: 2, head: 9 } });
+    });
+    expect(onSelect).toHaveBeenCalledWith({
+      from: 2,
+      to: 9,
+      text: "pha\nbet",
+      lineFrom: 1,
+      lineTo: 2,
+    });
+  });
+
+  it("没有选区的时候报 null：面板要知道「现在没有」，而不是继续用上一次那段", () => {
+    const onSelect = vi.fn();
+    const { editor } = mountEditor({ text: "alpha\nbeta", onSelect });
+    act(() => {
+      editor().dispatch({ selection: { anchor: 0, head: 5 } });
+    });
+    act(() => {
+      editor().dispatch({ selection: { anchor: 3 } });
+    });
+    expect(onSelect).toHaveBeenLastCalledWith(null);
+  });
+
+  it("被标记的那几段画在文字上，光标走开也还在", () => {
+    const { surface, editor } = mountEditor({
+      text: "alpha\nbeta",
+      marks: [{ from: 0, to: 5 }],
+    });
+    expect(surface().querySelector(".emrg-anno-mark")?.textContent).toBe("alpha");
+    act(() => {
+      editor().dispatch({ selection: { anchor: 8 } });
+    });
+    expect(surface().querySelector(".emrg-anno-mark")?.textContent).toBe("alpha");
+  });
+
+  it("给的标记换了画出来的也换，收成空就把它们全撤掉", () => {
+    const shared = {
+      text: "alpha\nbeta",
+      language: PLAIN_TEXT,
+      readOnly: false,
+      wrap: false,
+    };
+    const view = render(<CodeEditor {...shared} marks={[{ from: 0, to: 5 }]} />);
+    const mark = (): Element | null => view.container.querySelector(".emrg-anno-mark");
+    expect(mark()?.textContent).toBe("alpha");
+
+    view.rerender(<CodeEditor {...shared} marks={[{ from: 6, to: 10 }]} />);
+    expect(mark()?.textContent).toBe("beta");
+
+    view.rerender(<CodeEditor {...shared} marks={[]} />);
+    expect(mark()).toBeNull();
+  });
+});

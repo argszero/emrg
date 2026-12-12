@@ -3,6 +3,8 @@ import {
   Compartment,
   EditorSelection,
   EditorState,
+  StateEffect,
+  StateField,
   type Extension,
   type Range,
 } from "@codemirror/state";
@@ -119,6 +121,16 @@ export interface CodeEditorProps {
   indent?: IndentUnit;
   /** `Mod-=` / `Mod+-` / `Mod+0`. `0` means "back to the default size". */
   onZoom?: (direction: -1 | 0 | 1) => void;
+  /**
+   * What the person selected, whenever it changes; `null` when the selection collapsed.
+   *
+   * The editor reports and the panel decides: whether a selection is an annotation is a question
+   * about a mode the panel owns, and a surface that answered it itself would be a second place
+   * that rule could differ.
+   */
+  onSelect?: (report: EditorSelectionReport | null) => void;
+  /** Stretches to paint as already annotated, in this document's offsets. */
+  marks?: readonly EditorMarkRange[];
   testId?: string;
 }
 
@@ -139,6 +151,59 @@ export interface CodeEditorHandle {
   /** Focus the editable surface, for a keyboard-first flow out of a dialog. */
   focus(): void;
 }
+
+/**
+ * One selection as the panel reads it: the document's own offsets, the two lines it spans, and
+ * the words themselves — enough for a card to say what it is about, and for an annotation to be
+ * painted back at exactly the stretch it was made on.
+ *
+ * No screen coordinates. The card is drawn in the panel's dock rather than under the words, so a
+ * position nobody paints at would be a number the panel could only ignore; every figure here is
+ * counted in the document, which is what survives a scroll, a resize and an edit.
+ */
+export interface EditorSelectionReport {
+  /** Offsets in the document this editor holds — the same numbers a mark is painted at. */
+  from: number;
+  to: number;
+  /** The selected text, as the person sees it. */
+  text: string;
+  /** 1-based; the first and last line the selection touches. */
+  lineFrom: number;
+  lineTo: number;
+}
+
+/** One stretch of the document to paint as already annotated. */
+export interface EditorMarkRange {
+  from: number;
+  to: number;
+}
+
+/**
+ * Replace the painted marks.
+ *
+ * An effect rather than a reconfigured extension: the ranges arrive as a prop, and a prop has to
+ * reach state the view owns or a tab that gained an annotation would paint it only after a
+ * remount — which is the one event the marks exist to survive.
+ */
+const setMarkEffect = StateEffect.define<readonly EditorMarkRange[]>();
+
+const markField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    for (const effect of tr.effects) {
+      if (!effect.is(setMarkEffect)) continue;
+      const ranges = effect.value
+        .filter((r) => Number.isFinite(r.from) && Number.isFinite(r.to) && r.to > r.from)
+        .map((r) => Decoration.mark({ class: "emrg-anno-mark" }).range(r.from, r.to))
+        .sort((a, b) => a.from - b.from);
+      return Decoration.set(ranges, true);
+    }
+    // A mark is a pair of offsets, and an offset means something only against the document it was
+    // counted in: an edit moves it, and one left where it was would point at other words.
+    return tr.docChanged ? value.map(tr.changes) : value;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
 
 /**
  * The colouring, as classes rather than inline styles, so `cockpit.css` owns the palette
@@ -383,6 +448,8 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
     fontSize,
     indent = { kind: "spaces", width: 2 },
     onZoom,
+    onSelect,
+    marks,
     testId,
   },
   ref,
@@ -396,6 +463,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
   const onCursorRef = useRef(onCursor);
   const onScrollTopRef = useRef(onScrollTop);
   const onZoomRef = useRef(onZoom);
+  const onSelectRef = useRef(onSelect);
   // True while this view is the one changing the document, so the `text` prop coming back
   // as an echo does not replace the buffer under the caret.
   const emitting = useRef(false);
@@ -405,6 +473,32 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
   onCursorRef.current = onCursor;
   onScrollTopRef.current = onScrollTop;
   onZoomRef.current = onZoom;
+  onSelectRef.current = onSelect;
+
+  /**
+   * Tell the panel what is selected, in this document's own numbers.
+   *
+   * Reporting `null` for a collapsed selection, and nothing for a selection the panel does not
+   * want to hear about, are two different answers. A collapse says "there is no selection now";
+   * a panel that dropped its card on one would throw away the note being typed the moment the
+   * caret moved, so whether to keep the card is the panel's decision, not this one's.
+   */
+  const reportSelection = (state: EditorState): void => {
+    const report = onSelectRef.current;
+    if (!report) return;
+    const selected = state.selection.main;
+    if (selected.empty) {
+      report(null);
+      return;
+    }
+    report({
+      from: selected.from,
+      to: selected.to,
+      text: state.doc.sliceString(selected.from, selected.to),
+      lineFrom: state.doc.lineAt(selected.from).number,
+      lineTo: state.doc.lineAt(selected.to).number,
+    });
+  };
 
   useImperativeHandle(
     ref,
@@ -468,6 +562,10 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
             codeFolding(),
             history(),
             drawSelection(),
+            // The stretches the panel has already been told about. A field rather than a
+            // reconfigure, because the ranges arrive as a prop and a prop reaches the view
+            // through a dispatch — see `markField`.
+            markField,
             dropCursor(),
             EditorState.allowMultipleSelections.of(true),
             indentCompartment.of(indentExtensions(indent)),
@@ -558,6 +656,9 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
             if (update.selectionSet || update.docChanged) {
               const head = update.state.selection.main.head;
               onCursorRef.current?.(cursorPositionAt(update.state.doc, head));
+              // The same condition as the caret line: an annotation is made on a selection, and
+              // a selection changes exactly when the caret read above does.
+              reportSelection(update.state);
             }
           }),
         ],
@@ -633,6 +734,14 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
       ),
     });
   }, [uiLang]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({ effects: setMarkEffect.of(marks ?? []) });
+    // The array's identity, not its contents: the panel memoises the list, so this runs when a
+    // mark is added or removed rather than on every keystroke that re-renders the column.
+  }, [marks]);
 
   useEffect(() => {
     const view = viewRef.current;

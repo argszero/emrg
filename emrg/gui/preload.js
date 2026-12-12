@@ -86,6 +86,15 @@ const api = {
   // 之后，界面里没有任何一处可以点。
   browserReload: (payload) => ipcRenderer.invoke("emrg:browserReload", payload),
   browserBounds: (payload) => ipcRenderer.invoke("emrg:browserBounds", payload),
+  // 前进后退（宿主 2026-12-12T14:30）。历史是视图自己的：这里只递一个方向，另外把「现在在
+  // 哪一页、能不能退/进」接上来，好让两个按钮该亮的亮、该灰的灰。
+  browserBack: () => ipcRenderer.invoke("emrg:browserBack"),
+  browserForward: () => ipcRenderer.invoke("emrg:browserForward"),
+  onBrowserNav: (listener) => {
+    const wrapped = (_event, state) => listener(state);
+    ipcRenderer.on("emrg:browserNav", wrapped);
+    return () => ipcRenderer.removeListener("emrg:browserNav", wrapped);
+  },
   // `{ sessionId }` 决定 daemon 读哪个会话的技能树 —— 缺了参数，主进程只能当"没有会话"，
   // 于是每个会话看到的都是同一个根（issue #2569 判据 2）。
   listSkills: (p) => ipcRenderer.invoke("emrg:listSkills", p),
@@ -152,6 +161,9 @@ const api = {
     ipcRenderer.on("emrg:pageAnnotation", listener);
     return () => ipcRenderer.removeListener("emrg:pageAnnotation", listener);
   },
+  // 批注模式的开与关（宿主 2026-12-12T13:55）：开关画在文件编辑器那一栏，页面里的浮框跟着它。
+  // 单向、无回执——这是一次「现在是开着还是关着」的通知，不是一次需要答案的请求。
+  setAnnoMode: (on) => ipcRenderer.send("emrg:annoMode", !!on),
 };
 
 contextBridge.exposeInMainWorld("emrg", api);
