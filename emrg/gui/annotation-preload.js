@@ -312,7 +312,6 @@ function main() {
   const hide = () => {
     ui.host.style.display = "none";
   };
-  show();
 
   /** Take one annotation's own drawing back out of the page. */
   const dropPaint = (item) => {
@@ -417,6 +416,23 @@ function main() {
   ui.textMode.addEventListener("click", () => setMode("text"));
   ui.regionMode.addEventListener("click", () => setMode("region"));
   setMode("text");
+
+  // 批注模式默认关（宿主 2026-12-12T13:55）。一个页面打开首先是拿来读的，浮框一出现就得先关掉
+  // 才有地方看；而「选中文字」在关着的时候也只是选中文字。开关在文件编辑器那一栏，主进程按视图
+  // 送进来——页面自己改不了这件事，也没有节点让它改。
+  let annoOn = false;
+  const setAnnoOn = (next) => {
+    annoOn = !!next;
+    if (annoOn) {
+      show();
+      return;
+    }
+    // 浮框收起来，里面没发出去的批注还在；画框那层也撤掉，否则页面上的链接一个都点不动。
+    hide();
+    setMode("text");
+  };
+  setAnnoOn(false);
+  ipcRenderer.on("emrg:annoMode", (_event, on) => setAnnoOn(on));
 
   /** The page's own words inside the box, flattened — what the model reads instead of a picture. */
   const textInBox = (vp) => {
@@ -636,6 +652,8 @@ function main() {
 
   // ── Selecting text is the other gesture that makes an annotation ─────
   document.addEventListener("mouseup", (event) => {
+    // 批注关着的时候，选字就是选字：这一层不装监听器、不改 DOM，也没有浮框可叫回来。
+    if (!annoOn) return;
     // A drag in region mode is drawing a box, not selecting words. The overlay above the page
     // already keeps the drag from reaching the text; this is the same rule stated once more where
     // the handler that would break it lives.

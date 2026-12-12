@@ -1535,6 +1535,12 @@ export function Shell() {
                 loadFile={loadFile}
                 saveFile={saveFile}
                 statFile={statFile}
+                // Annotations made on the text in the editor leave through the composer, the
+                // same door the transcript's batch and a page's batch use (host 2026-12-12T13:55).
+                onAnnotateSend={(text) => {
+                  composerSendSeq.current += 1;
+                  setComposerSend({ id: composerSendSeq.current, text });
+                }}
               />
             </aside>
           </>

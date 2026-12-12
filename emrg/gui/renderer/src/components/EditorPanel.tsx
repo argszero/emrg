@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { useI18n } from "../lib/i18n";
+import { composeMessage, sourceLine, type ComposeItem } from "../lib/annotation";
 import {
   EMPTY_EDITOR,
   NO_FILE_OPEN,
@@ -44,14 +45,18 @@ import {
   type DiskStamp,
   type ReadOnlyReason,
 } from "../lib/editorDoc";
-import { CodeEditor, type CodeEditorHandle } from "./CodeEditor";
+import {
+  CodeEditor,
+  type CodeEditorHandle,
+  type EditorSelectionReport,
+} from "./CodeEditor";
 import { ContextMenu } from "./ContextMenu";
 import type { EditorState as CodeMirrorState } from "@codemirror/state";
 
 /**
  * The toolbar's glyphs, drawn rather than written (rant 2026-11-27T17:55:15).
  *
- * Six words — Save, Reload, Discard, Wrap, Minimap, Browser — filled the row the path needs,
+ * A row of words — Save, Reload, Discard, Wrap, Minimap, Browser, Annotate — filled the row the path needs,
  * and the path is the only thing up there a reader cannot guess. Each control is now a 24×24
  * stroke drawing in the shape the rail and the status band already use, with its word moved
  * into `aria-label` and `title`: read out when someone asks for it, no width when nobody
@@ -63,6 +68,7 @@ const TOOL_PATHS = {
   wrap: ["M3 6h18", "M3 12h12a3 3 0 0 1 0 6H9", "M11 15l-3 3 3 3"],
   minimap: ["M4 5h16v14H4z", "M15 5v14", "M7 9h5M7 12h5M7 16h3"],
   browser: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M3 12h18", "M12 3a14 14 0 0 1 0 18", "M12 3a14 14 0 0 0 0 18"],
+  annotate: ["M4 20h4L20 8l-4-4L4 16z", "M14 6l4 4", "M4 20l4-4"],
 } as const;
 
 const toolIcon = (paths: readonly string[]) => (
@@ -138,6 +144,14 @@ export interface EditorPanelProps {
   loadFile?: LoadFile;
   saveFile?: SaveFile;
   statFile?: StatFile;
+  /**
+   * A batch of annotations made in this panel, composed as one message.
+   *
+   * It travels to the composer rather than being sent from here: queueing, the user record and
+   * the session all belong to that one path, which is the same door the transcript's batch and
+   * a page's batch already leave through.
+   */
+  onAnnotateSend?: (text: string) => void;
   /** Open the memory dialog; the door is the Memory tab's whole content. */
 
 }
@@ -150,6 +164,19 @@ interface Snapshot {
   reason?: string | null;
   /** The 1-based line this snapshot starts at. `1` for a whole-file read. */
   startLine: number;
+}
+
+/** The lines a spot covers, in the spelling the message carries: `L12`, or `L12-L40`. */
+function linesLabel(spot: { lineFrom: number; lineTo: number }): string {
+  return spot.lineFrom === spot.lineTo
+    ? `L${spot.lineFrom}`
+    : `L${spot.lineFrom}-L${spot.lineTo}`;
+}
+
+/** A quoted stretch flattened onto one line and cut to what a card can show. */
+function clipText(text: string, limit = 80): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
 }
 
 /** The last path segment, for a tab's label. */
@@ -196,14 +223,35 @@ interface BrowserBridge {
     width: number;
     height: number;
   }) => Promise<unknown>;
+  /** Turn the page's own annotation panel on or off. One-way: no answer to wait for. */
+  setAnnoMode?: (on: boolean) => void;
 }
 
 function browserBridge(): BrowserBridge | undefined {
   return (window as unknown as { emrg?: BrowserBridge }).emrg;
 }
 
+/** One stretch of the open file, in that file's own offsets and lines. */
+interface EditorAnnoSpot {
+  path: string;
+  /** Offsets in the page the editor holds, which is what a mark is painted at. */
+  from: number;
+  to: number;
+  /** The words themselves, quoted in the message. */
+  text: string;
+  /** 1-based, counted from the top of the file rather than of the page it was read in. */
+  lineFrom: number;
+  lineTo: number;
+}
+
+/** One annotation waiting to go out: where it points, what was written, and its own id. */
+interface EditorAnno extends EditorAnnoSpot {
+  id: number;
+  body: string;
+}
+
 export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(function EditorPanel(
-  { sid = null, loadFile, saveFile, statFile },
+  { sid = null, loadFile, saveFile, statFile, onAnnotateSend },
   ref,
 ) {
   const { t, lang } = useI18n();
@@ -245,6 +293,17 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   // in the policy module's own vocabulary.
   const [address, setAddress] = useState("");
   const [browserError, setBrowserError] = useState<string | null>(null);
+  // Annotation mode (host 2026-12-12T13:55). Off until the switch in the head says otherwise:
+  // a file opens to be read, and a card that appeared the first time words were selected would
+  // turn every drag into a draft.
+  const [annoOn, setAnnoOn] = useState(false);
+  // The selection a note would be about, and the note being typed about it.
+  const [annoDraft, setAnnoDraft] = useState<EditorAnnoSpot | null>(null);
+  const [annoBody, setAnnoBody] = useState("");
+  // What has been written and not sent yet. One message carries all of it, so a person can mark
+  // three stretches and say one thing about the file.
+  const [annoItems, setAnnoItems] = useState<EditorAnno[]>([]);
+  const annoSeq = useRef(0);
   // The cell the native view is placed over. The view is painted above the DOM, so the only
   // thing that knows where the cell is, is the element the layout put there.
   const browserCell = useRef<HTMLDivElement | null>(null);
@@ -319,6 +378,91 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   // to be read, so only a page gets a mode.
   const browserOn = activeFile !== null && browserPath === activeFile.path;
   const canBrowse = activeFile !== null && isHtmlPath(activeFile.path);
+
+  // ── annotation mode (host 2026-12-12T13:55) ──────────────────────────────────
+  //
+  // One switch, two surfaces: with a page in the tab it turns the page's own panel on, otherwise
+  // it makes a selection in the text into a note. Both leave as one message through the
+  // composer, the same door the transcript's batch and a page's batch already use.
+
+  /** A selection as the batch will quote it, in the file's lines rather than the page's. */
+  const spotOf = (report: EditorSelectionReport): EditorAnnoSpot | null => {
+    if (!activeFile) return null;
+    // A big file is read a window at a time, and a note saying "line 3" about a page starting at
+    // line 4000 would send the reader to the wrong place. The offset the mark is painted at is
+    // still the page's, because that is the document this editor is holding.
+    const startLine = docs[activeFile.path]?.startLine ?? 1;
+    return {
+      path: activeFile.path,
+      from: report.from,
+      to: report.to,
+      text: report.text,
+      lineFrom: report.lineFrom + startLine - 1,
+      lineTo: report.lineTo + startLine - 1,
+    };
+  };
+
+  /**
+   * What the editor reports as selected.
+   *
+   * A collapse is ignored rather than obeyed: the caret moves the moment the person clicks into
+   * the note they are typing, and dropping the card there would throw the words away. A new
+   * non-empty selection replaces the card, which is the one act that means "this instead".
+   */
+  const onEditorSelect = (report: EditorSelectionReport | null): void => {
+    if (!annoOn || browserOn || !report) return;
+    const spot = spotOf(report);
+    if (!spot) return;
+    setAnnoDraft((prev) =>
+      prev && prev.path === spot.path && prev.from === spot.from && prev.to === spot.to
+        ? prev
+        : spot,
+    );
+  };
+
+  /** Keep the note being written. Refused while it is blank, because an empty item sends nothing
+   *  and the batch would then look like it lost a row. */
+  const addAnno = (): void => {
+    const spot = annoDraft;
+    const body = annoBody.trim();
+    if (!spot || !body) return;
+    annoSeq.current += 1;
+    setAnnoItems((prev) => [...prev, { ...spot, id: annoSeq.current, body }]);
+    setAnnoBody("");
+  };
+
+  /** The whole batch out, as one message. */
+  const sendAnnos = (): void => {
+    if (annoItems.length === 0 || !onAnnotateSend) return;
+    const rows: ComposeItem[] = annoItems.map((item) => ({
+      body: item.body,
+      exact: item.text,
+      source: sourceLine(item.path, linesLabel(item)),
+    }));
+    const composed = composeMessage(rows);
+    if (!composed) return;
+    onAnnotateSend(composed);
+    // Sent is not kept: the message is the record, and a mark left behind would say "still to be
+    // said" about something already said.
+    setAnnoItems([]);
+    setAnnoDraft(null);
+    setAnnoBody("");
+  };
+
+  const annoMarks = useMemo(
+    () =>
+      annoItems
+        .filter((item) => item.path === activeFile?.path)
+        .map((item) => ({ from: item.from, to: item.to })),
+    [annoItems, activeFile?.path],
+  );
+
+  // The page's own panel follows this switch. Sent on a change of either half, because
+  // "annotation is on but no page is showing" and "a page is showing but annotation is off" are
+  // both a panel the page should not draw.
+  useEffect(() => {
+    browserBridge()?.setAnnoMode?.(annoOn && browserOn);
+  }, [annoOn, browserOn]);
   const readOnlyWhy: ReadOnlyReason | null = activeContent
     ? readOnlyReason({
         binary: activeContent.binary,
@@ -993,6 +1137,30 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
             </button>
           </div>
           <div className="editor-toggles">
+            {/* The one switch that changes what a drag means (host 2026-12-12T13:55). It leads
+                the row because it is not a display preference like the two after it: off, a
+                selection is a selection; on, it is the start of a note. With a page in the tab
+                it turns that page's own panel on instead — one switch, because a person does
+                not think of the two surfaces as two modes. */}
+            <button
+              type="button"
+              className={`editor-toggle${annoOn ? " on" : ""}`}
+              data-testid="editor-toggle-annotate"
+              aria-pressed={annoOn}
+              aria-label={t("editor.annotate")}
+              title={t("editor.annotate")}
+              onClick={() => {
+                const next = !annoOn;
+                setAnnoOn(next);
+                if (next) return;
+                // Turning it off drops what was being written and nothing else: an item already
+                // kept is still there to send when the switch comes back on.
+                setAnnoDraft(null);
+                setAnnoBody("");
+              }}
+            >
+              {toolIcon(TOOL_PATHS.annotate)}
+            </button>
             <button
               type="button"
               className={`editor-toggle${display.wrap ? " on" : ""}`}
@@ -1198,6 +1366,103 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
           {browserOn ? (
             <div className="editor-browser" data-testid="editor-browser" ref={browserCell} />
           ) : null}
+          {/* Annotation mode's own surface. Docked rather than floating under the words: a card
+              placed at a screen coordinate would have to be clamped back into view on every
+              scroll and every resize, and the line range and quote it carries already say which
+              words it is about. */}
+          {annoOn && !browserOn && (annoDraft || annoItems.length > 0) ? (
+            <div className="editor-anno-dock" data-testid="editor-anno-dock">
+              {annoDraft ? (
+                <div className="editor-anno-card" data-testid="editor-anno-card">
+                  <div className="editor-anno-quote">
+                    <span className="editor-anno-lines" data-testid="editor-anno-lines">
+                      {linesLabel(annoDraft)}
+                    </span>
+                    <q>{clipText(annoDraft.text)}</q>
+                  </div>
+                  <textarea
+                    className="editor-anno-body"
+                    data-testid="editor-anno-body"
+                    value={annoBody}
+                    placeholder={t("editor.annoPlaceholder")}
+                    aria-label={t("editor.annoPlaceholder")}
+                    onChange={(e) => setAnnoBody(e.target.value)}
+                    onKeyDown={(e) => {
+                      // Enter writes a line; the batch's key is the platform's submit chord, so a
+                      // note can be more than one line without leaving the card.
+                      if (e.key !== "Enter" || (!e.metaKey && !e.ctrlKey)) return;
+                      e.preventDefault();
+                      addAnno();
+                    }}
+                  />
+                  <div className="editor-anno-actions">
+                    <button
+                      type="button"
+                      className="editor-ask-btn"
+                      data-testid="editor-anno-cancel"
+                      onClick={() => {
+                        setAnnoDraft(null);
+                        setAnnoBody("");
+                      }}
+                    >
+                      {t("editor.cancel")}
+                    </button>
+                    <button
+                      type="button"
+                      className="editor-ask-btn primary"
+                      data-testid="editor-anno-add"
+                      disabled={annoBody.trim().length === 0}
+                      onClick={addAnno}
+                    >
+                      {t("editor.annoAdd")}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              {annoItems.length > 0 ? (
+                <div className="editor-anno-strip" data-testid="editor-anno-strip">
+                  <ul className="editor-anno-list">
+                    {annoItems.map((item) => (
+                      <li className="editor-anno-row" data-testid="editor-anno-row" key={item.id}>
+                        <span className="editor-anno-lines">{linesLabel(item)}</span>
+                        <span className="editor-anno-row-body">{clipText(item.body)}</span>
+                        <button
+                          type="button"
+                          className="editor-anno-remove"
+                          data-testid="editor-anno-remove"
+                          aria-label={t("editor.annoRemove")}
+                          title={t("editor.annoRemove")}
+                          onClick={() =>
+                            setAnnoItems((prev) => prev.filter((row) => row.id !== item.id))
+                          }
+                        >
+                          ×
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="editor-anno-actions">
+                    <button
+                      type="button"
+                      className="editor-ask-btn"
+                      data-testid="editor-anno-clear"
+                      onClick={() => setAnnoItems([])}
+                    >
+                      {t("editor.annoClear")}
+                    </button>
+                    <button
+                      type="button"
+                      className="editor-ask-btn primary"
+                      data-testid="editor-anno-send"
+                      onClick={sendAnnos}
+                    >
+                      {t("editor.annoSend")}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           <CodeEditor
             ref={editorApi}
             // One key per path. A tab switch therefore remounts the editor, and the mount
@@ -1214,6 +1479,11 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
             fontSize={display.fontSize}
             onZoom={zoom}
             onCursor={setCursor}
+            // The editor reports and this panel decides: whether a selection is an annotation is
+            // a question about a mode the panel owns, and a surface that answered it itself would
+            // be a second place the rule could differ.
+            onSelect={onEditorSelect}
+            marks={annoMarks}
             onChange={(next) =>
               setBuffers((prev) => ({
                 ...prev,

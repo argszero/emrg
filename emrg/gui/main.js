@@ -159,6 +159,9 @@ function main() {
   let browserUrl = null;        // 当前页面地址（同一个地址、文件也没变，就不重新 load）
   let browserMtimeMs = null;    // 那个地址是本地文件时，load 它那一刻的 mtime（issue #3229）
   let browserBox = null;        // renderer 量出的那一格（CSS px）
+  // 批注模式（宿主 2026-12-12T13:55）：默认关。开关在文件编辑器那一栏，主进程只记这个状态、
+  // 按视图送下去——页面既改不了它，也不该自己决定要不要被批注。
+  let browserAnnoOn = false;
 
   // ── 窗口 ────────────────────────────────────────────────
 
@@ -1171,6 +1174,17 @@ vision = false
       }
       if (win && !win.isDestroyed()) {
         win.webContents.send("emrg:pageAnnotation", { file, items });
+      }
+    });
+
+    // 批注模式的开关（宿主 2026-12-12T13:55）。只有应用自己的渲染层能改它：发送者必须是窗口
+    // 自己的 webContents，页面那边连一条能发上来的路都没有。改完按视图送下去，视图还没建就等于
+    // 先记着——建视图时 `did-finish-load` 会补这一次。
+    ipcMain.on("emrg:annoMode", (event, on) => {
+      if (!win || win.isDestroyed() || event.sender !== win.webContents) return;
+      browserAnnoOn = !!on;
+      if (browserView && !browserView.webContents.isDestroyed()) {
+        browserView.webContents.send("emrg:annoMode", browserAnnoOn);
       }
     });
 
@@ -2209,6 +2223,13 @@ vision = false
       },
     });
     applyBrowserPolicy(browserSession, view.webContents);
+    // 每次载入都要重新说一遍：preload 是随文档跑的，新文档的第一件事就是把自己置成关，而编辑器
+    // 那一栏的开关还亮着。不补这一句，翻一次页批注就悄悄没了，界面上没有任何东西说为什么。
+    view.webContents.on("did-finish-load", () => {
+      if (!view.webContents.isDestroyed()) {
+        view.webContents.send("emrg:annoMode", browserAnnoOn);
+      }
+    });
     browserView = view;
     return view;
   }

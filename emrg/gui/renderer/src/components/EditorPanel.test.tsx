@@ -52,6 +52,8 @@ interface PanelOptions {
   statFile?: (
     path: string,
   ) => Promise<{ exists: boolean; mtime: number | null; size: number | null } | null>;
+  /** Where a batch of annotations leaves for, when a test wants to read the message. */
+  onAnnotateSend?: (text: string) => void;
 }
 
 function renderPanel(options: PanelOptions = {}) {
@@ -89,6 +91,7 @@ function renderPanel(options: PanelOptions = {}) {
         loadFile={loadFile}
         saveFile={saveFile}
         statFile={statFile}
+        onAnnotateSend={options.onAnnotateSend}
       />
     </I18nProvider>,
   );
@@ -1086,5 +1089,128 @@ describe("HTML tab 的浏览器模式（issue #3214）", () => {
     calls.reload.mockResolvedValueOnce({ ok: false, error: "invalid" });
     fireEvent.click(screen.getByTestId("editor-browser-reload"));
     await waitFor(() => expect(screen.getByTestId("editor-browser-error")).toBeInTheDocument());
+  });
+});
+
+/**
+ * Annotation on the text (host 2026-12-12T13:55).
+ *
+ * The host asked for three things, and they are the tests below: the panel does not start in
+ * annotation mode, an icon in the head switches it, and a text file is annotated the same way a
+ * page is. What is measured is this layer's half — the editor reports a selection, the panel
+ * decides what it means, and the batch leaves through the composer's door like every other one.
+ */
+describe("文本文件的批注（宿主 2026-12-12T13:55）", () => {
+  /** Select a stretch the way a drag does: one transaction on the live view. */
+  function select(from: number, to: number): void {
+    act(() => {
+      editor().dispatch({ selection: { anchor: from, head: to } });
+    });
+  }
+
+  it("开关在工具栏上，默认是关的：选字只是选字，不弹卡片", async () => {
+    const { open } = renderPanel();
+    open("/p/emrg/a.txt");
+    await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
+
+    const toggle = screen.getByTestId("editor-toggle-annotate");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    select(0, 5);
+    expect(screen.queryByTestId("editor-anno-dock")).toBeNull();
+  });
+
+  it("打开之后选中一段，卡片写着是哪几行、哪几个字", async () => {
+    const { open } = renderPanel();
+    open("/p/emrg/a.txt");
+    await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
+
+    fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
+    expect(screen.getByTestId("editor-toggle-annotate")).toHaveAttribute("aria-pressed", "true");
+
+    select(0, 5);
+    expect(screen.getByTestId("editor-anno-lines")).toHaveTextContent("L1");
+    expect(screen.getByTestId("editor-anno-card")).toHaveTextContent("alpha");
+  });
+
+  it("写下的话进待发列表，整批一条消息发出：文件、行号、原文、写的话都在里面", async () => {
+    const sent = vi.fn();
+    const { open } = renderPanel({ onAnnotateSend: sent });
+    open("/p/emrg/a.txt");
+    await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
+
+    fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
+    select(0, 5);
+    fireEvent.change(screen.getByTestId("editor-anno-body"), {
+      target: { value: "rename this" },
+    });
+    fireEvent.click(screen.getByTestId("editor-anno-add"));
+
+    // 记下之后这一段就带着标记，等的不再是那张卡片
+    expect(surface().querySelector(".emrg-anno-mark")?.textContent).toBe("alpha");
+    expect(screen.getByTestId("editor-anno-row")).toHaveTextContent("rename this");
+
+    fireEvent.click(screen.getByTestId("editor-anno-send"));
+    expect(sent).toHaveBeenCalledTimes(1);
+    const text = sent.mock.calls[0][0] as string;
+    expect(text).toContain("/p/emrg/a.txt");
+    expect(text).toContain("L1");
+    expect(text).toContain("alpha");
+    expect(text).toContain("rename this");
+    // 发出去就没有待发的：消息才是那条记录，留着标记等于说「还没说」
+    expect(screen.queryByTestId("editor-anno-strip")).toBeNull();
+    expect(surface().querySelector(".emrg-anno-mark")).toBeNull();
+  });
+
+  it("关掉开关只是收起正在写的，已经记下的条目留着，重新打开还在", async () => {
+    const { open } = renderPanel();
+    open("/p/emrg/a.txt");
+    await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
+
+    fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
+    select(0, 5);
+    fireEvent.change(screen.getByTestId("editor-anno-body"), { target: { value: "one note" } });
+    fireEvent.click(screen.getByTestId("editor-anno-add"));
+    select(6, 10);
+    fireEvent.change(screen.getByTestId("editor-anno-body"), { target: { value: "draft" } });
+    expect(screen.getByTestId("editor-anno-card")).toHaveTextContent("beta");
+
+    fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
+    expect(screen.queryByTestId("editor-anno-dock")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
+    expect(screen.getByTestId("editor-anno-row")).toHaveTextContent("one note");
+    // 没记下的那句草稿没有留：开关关掉是丢掉正在写的那一条，不是把他写过的都留下
+    expect(screen.queryByTestId("editor-anno-card")).toBeNull();
+  });
+
+  it("页面模式里同一个开关管的是页面的浮框：开与关都告诉主进程", async () => {
+    const modes: boolean[] = [];
+    (window as unknown as { emrg?: unknown }).emrg = {
+      showBrowser: vi.fn(async (_payload: { path: string }) => ({ ok: true })),
+      hideBrowser: vi.fn(async (_payload?: undefined) => ({ ok: true })),
+      browserBounds: vi.fn(
+        async (_payload: { x: number; y: number; width: number; height: number }) => ({ ok: true }),
+      ),
+      setAnnoMode: vi.fn((on: boolean) => {
+        modes.push(on);
+      }),
+    };
+    try {
+      const { open } = renderPanel();
+      open("/p/emrg/index.html");
+      await waitFor(() => expect(screen.getByTestId("editor-toggle-browser")).toBeInTheDocument());
+      fireEvent.click(screen.getByTestId("editor-toggle-browser"));
+      await waitFor(() => expect(screen.getByTestId("editor-browser")).toBeInTheDocument());
+      // 页面出来了，批注还是关的：浮框不该自己打开
+      expect(modes[modes.length - 1]).toBe(false);
+
+      fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
+      await waitFor(() => expect(modes[modes.length - 1]).toBe(true));
+
+      fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
+      await waitFor(() => expect(modes[modes.length - 1]).toBe(false));
+    } finally {
+      delete (window as unknown as { emrg?: unknown }).emrg;
+    }
   });
 });

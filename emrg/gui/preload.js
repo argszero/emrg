@@ -152,6 +152,9 @@ const api = {
     ipcRenderer.on("emrg:pageAnnotation", listener);
     return () => ipcRenderer.removeListener("emrg:pageAnnotation", listener);
   },
+  // 批注模式的开与关（宿主 2026-12-12T13:55）：开关画在文件编辑器那一栏，页面里的浮框跟着它。
+  // 单向、无回执——这是一次「现在是开着还是关着」的通知，不是一次需要答案的请求。
+  setAnnoMode: (on) => ipcRenderer.send("emrg:annoMode", !!on),
 };
 
 contextBridge.exposeInMainWorld("emrg", api);
