@@ -52,7 +52,6 @@ WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 #: this list where names become paths.
 PROTECTED_FILES = (
     "~/.emrg/global/auth.json",
-    "~/.emrg/global/config.toml",
     "~/.emrg/global/emrgd.token",
     "~/.emrg/global/tasks.yml",
     "~/.emrg/global/rants.jsonl",
@@ -80,8 +79,8 @@ def same_file(a: str, b: str) -> bool:
 
     ``os.path.samefile`` compares ``st_dev``/``st_ino`` — the file-id pair on
     Windows — which is the only answer that survives a spelling a volume folds.
-    On a volume that folds case (macOS's APFS default, and NTFS) ``config.toml``
-    and ``CONFIG.TOML`` are **one file with two spellings**, while
+    On a volume that folds case (macOS's APFS default, and NTFS) ``tasks.yml``
+    and ``TASKS.YML`` are **one file with two spellings**, while
     ``os.path.realpath`` returns whichever spelling it was handed: a comparison
     of canonical *strings* answers "different file" for one file (#2551).
 

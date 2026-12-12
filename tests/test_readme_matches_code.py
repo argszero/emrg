@@ -307,7 +307,7 @@ def _under_the_global_root(path: Path) -> str | None:
 def home_paths_the_code_derives() -> dict[str, str]:
     """Every home-level path a document may name, each spelled as its producer spells it.
 
-    The protected five come from the fence's own derivation rather than from a list here,
+    The protected files come from the fence's own derivation rather than from a list here,
     so a document that says where the daemon's state lives is compared with the files the
     fence refuses. Each of them sits directly in the daemon's state directory, which is
     why the fence's list plus that directory's own name is the whole spelling.

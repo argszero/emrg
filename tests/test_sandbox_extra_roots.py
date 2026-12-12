@@ -441,7 +441,7 @@ def test_the_fence_refuses_a_protected_file_even_when_a_root_covers_it(outside):
     ws, _ = outside
     policy = _ws_policy(ws, extra=(canonical_path(os.path.expanduser("~/.emrg")),))
 
-    refusal = file_refusal(os.path.expanduser("~/.emrg/global/config.toml"), policy)
+    refusal = file_refusal(os.path.expanduser("~/.emrg/global/tasks.yml"), policy)
 
     assert refusal and "protected daemon file" in refusal
 

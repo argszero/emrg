@@ -758,7 +758,7 @@ target resolves inside one of three roots:
   the workspace it is given (issue #1093).
 
 Every other absolute path is refused, and the daemon's own state files are
-refused inside any root (`~/.emrg/global/config.toml` is *protected*; a write to
+refused inside any root (`~/.emrg/global/tasks.yml` is *protected*; a write to
 `~/.emrg` itself is refused outright, because it can erase the daemon's data).
 
 Measured 2026-09-16 against `master`: inside the workspace **ALLOW**,
