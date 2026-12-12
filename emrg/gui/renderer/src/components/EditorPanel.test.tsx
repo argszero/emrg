@@ -1214,3 +1214,99 @@ describe("文本文件的批注（宿主 2026-12-12T13:55）", () => {
     }
   });
 });
+
+/**
+ * Back and forward in the browser bar (host 2026-12-12T14:30).
+ *
+ * The host's rule is the real browser's: the two keys are its history, and the bar follows the
+ * page. What this layer owes is the drawing — a button that is grey while there is nowhere to
+ * go, a click that sends one direction and nothing else, and an address bar that says where the
+ * page actually is rather than where someone last typed.
+ */
+describe("浏览器栏的前进后退（宿主 2026-12-12T14:30）", () => {
+  type NavState = { url: string | null; canGoBack: boolean; canGoForward: boolean };
+
+  /** A bridge whose navigation reports the test pushes by hand, the way the main process
+   *  pushes them after every navigation the view makes. */
+  function installNavBridge() {
+    const back = vi.fn(async () => ({ ok: true }));
+    const forward = vi.fn(async () => ({ ok: true }));
+    let push: ((state: NavState) => void) | null = null;
+    (window as unknown as { emrg?: unknown }).emrg = {
+      showBrowser: vi.fn(async (_payload: { path: string }) => ({ ok: true })),
+      hideBrowser: vi.fn(async (_payload?: undefined) => ({ ok: true })),
+      browserBounds: vi.fn(
+        async (_payload: { x: number; y: number; width: number; height: number }) => ({ ok: true }),
+      ),
+      browserBack: back,
+      browserForward: forward,
+      onBrowserNav: (listener: (state: NavState) => void) => {
+        push = listener;
+        return () => {
+          push = null;
+        };
+      },
+    };
+    return {
+      back,
+      forward,
+      report: (state: NavState) => act(() => push?.(state)),
+    };
+  }
+
+  const button = (id: string): HTMLButtonElement =>
+    screen.getByTestId(id) as HTMLButtonElement;
+
+  async function openPage(): Promise<void> {
+    const { open } = renderPanel();
+    open("/p/emrg/index.html");
+    await waitFor(() => expect(screen.getByTestId("editor-toggle-browser")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("editor-toggle-browser"));
+    await waitFor(() => expect(screen.getByTestId("editor-browser-bar")).toBeInTheDocument());
+  }
+
+  it("还没有历史时两个键是灰的：点了也不去问主进程", async () => {
+    const bridge = installNavBridge();
+    try {
+      await openPage();
+      expect(button("editor-browser-back").disabled).toBe(true);
+      expect(button("editor-browser-forward").disabled).toBe(true);
+      fireEvent.click(button("editor-browser-back"));
+      expect(bridge.back).not.toHaveBeenCalled();
+    } finally {
+      delete (window as unknown as { emrg?: unknown }).emrg;
+    }
+  });
+
+  it("历史说能退，键就亮，按下去只递一个方向", async () => {
+    const bridge = installNavBridge();
+    try {
+      await openPage();
+      bridge.report({ url: "file:///p/emrg/index.html", canGoBack: true, canGoForward: false });
+      await waitFor(() => expect(button("editor-browser-back").disabled).toBe(false));
+      expect(button("editor-browser-forward").disabled).toBe(true);
+
+      fireEvent.click(button("editor-browser-back"));
+      await waitFor(() => expect(bridge.back).toHaveBeenCalledTimes(1));
+      expect(bridge.forward).not.toHaveBeenCalled();
+    } finally {
+      delete (window as unknown as { emrg?: unknown }).emrg;
+    }
+  });
+
+  it("页面自己换了地址，地址栏跟着换：打字留下的那一行不是现在这一页", async () => {
+    const bridge = installNavBridge();
+    try {
+      await openPage();
+      bridge.report({ url: "file:///p/emrg/other.html", canGoBack: true, canGoForward: true });
+      await waitFor(() =>
+        expect((screen.getByTestId("editor-address") as HTMLInputElement).value).toBe(
+          "file:///p/emrg/other.html",
+        ),
+      );
+      expect(button("editor-browser-forward").disabled).toBe(false);
+    } finally {
+      delete (window as unknown as { emrg?: unknown }).emrg;
+    }
+  });
+});

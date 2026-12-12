@@ -209,11 +209,11 @@ describe("词典完整性守卫（防漂移）", () => {
   // 中英各加六条 → 608 + 6 = 614。数由这道守卫量出来的那个值为准。
   // 宿主 2026-12-03T16:11:38 报的缺陷：批注面板改成浮动层，✕ 要一个可读的名字，
   // 中英各加一条 → 623 + 1 = 624。
-  it("zh/en 各 632 个 key 且完全对齐", () => {
+  it("zh/en 各 634 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(632);
-    expect(enKeys.length).toBe(632);
+    expect(zhKeys.length).toBe(634);
+    expect(enKeys.length).toBe(634);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);

@@ -68,6 +68,9 @@ const EXPECTED_INVOKE_METHODS = [
   "browserBounds",
   // issue #3229：重读当前地址——磁盘上改过的本地页面要有办法再读一次
   "browserReload",
+  // 宿主 2026-12-12T14:30：真实浏览器的前进后退。历史是视图自己的，所以渲染层只递方向。
+  "browserBack",
+  "browserForward",
   "listSkills",
   "listAgents",
   "listAgentSessions",
@@ -127,6 +130,9 @@ const EXPECTED_EVENT_SUBSCRIPTIONS = {
   // 宿主 2026-12-03T20:55：浏览器模式里本地页面上的批注浮框（应用图层压不住一个
   // contentView 子视图，所以它画在那个文档内部），main 把这批纯文本转给应用渲染层。
   onPageAnnotation: "emrg:pageAnnotation",
+  // 宿主 2026-12-12T14:30：视图每次导航后把「现在在哪、能不能退/进」推上来，两个按钮据此
+  // 或亮或灰。页面自己的链接也会触发它，这也是地址栏跟着走的原因。
+  onBrowserNav: "emrg:browserNav",
 };
 
 /**

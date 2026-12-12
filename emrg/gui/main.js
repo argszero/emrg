@@ -162,6 +162,8 @@ function main() {
   // 批注模式（宿主 2026-12-12T13:55）：默认关。开关在文件编辑器那一栏，主进程只记这个状态、
   // 按视图送下去——页面既改不了它，也不该自己决定要不要被批注。
   let browserAnnoOn = false;
+  // 前进后退（宿主 2026-12-12T14:30）。历史是视图自己的，所以这两个动作也归这里：界面递一个
+  // 方向，能走多远由视图回答，界面只知道「现在能不能退、能不能进」。
 
   // ── 窗口 ────────────────────────────────────────────────
 
@@ -1200,6 +1202,10 @@ vision = false
     // issue #3229：第五个通道。前四个都改不了屏幕上的页面，于是「磁盘上改了、浏览器里还是旧的」
     // 在界面上无处可点。
     ipcMain.handle("emrg:browserReload", async (_e, { target } = {}) => reloadBrowser(target));
+    // 前进后退（宿主 2026-12-12T14:30）：真实浏览器里这两个键动的是它自己的历史，所以这里
+    // 递的只是一个方向，剩下由视图回答。
+    ipcMain.handle("emrg:browserBack", async () => stepBrowser(-1));
+    ipcMain.handle("emrg:browserForward", async () => stepBrowser(1));
     ipcMain.handle("emrg:browserBounds", async (_e, box = {}) => {
       browserBox = box;
       updateBrowserBounds();
@@ -2230,8 +2236,57 @@ vision = false
         view.webContents.send("emrg:annoMode", browserAnnoOn);
       }
     });
+    // 页面自己也会换地址：点链接、前进后退、`location.href`。所以「现在是哪一页」不能只在
+    // `loadURL` 那一处记——不跟着走，重载会重载上一次输入的那个地址，页面批注算出来的文件
+    // 也是错的那一份。`did-navigate-in-page` 是同一个地址里的锚点跳转，历史也跟着动。
+    const trackNav = () => {
+      if (view.webContents.isDestroyed()) return;
+      browserUrl = view.webContents.getURL() || null;
+      browserMtimeMs = fileMtimeMs(browserUrl);
+      pushNavState();
+    };
+    view.webContents.on("did-navigate", trackNav);
+    view.webContents.on("did-navigate-in-page", trackNav);
     browserView = view;
     return view;
+  }
+
+  /**
+   * 把「现在在哪、能不能退、能不能进」告诉界面（宿主 2026-12-12T14:30）。
+   *
+   * 这三个答案只有视图自己知道，所以问它，不在这里另存一份历史——两份历史必然有一份是旧的，
+   * 而旧的这一份会让一个真能点的按钮变成灰的。
+   */
+  function pushNavState() {
+    if (!win || win.isDestroyed()) return;
+    const contents =
+      browserView && !browserView.webContents.isDestroyed() ? browserView.webContents : null;
+    win.webContents.send("emrg:browserNav", {
+      url: contents ? contents.getURL() || null : null,
+      canGoBack: contents ? contents.canGoBack() : false,
+      canGoForward: contents ? contents.canGoForward() : false,
+    });
+  }
+
+  /**
+   * 前进或后退一格。
+   *
+   * 走视图自己的历史，而不是把上一个地址重新 `loadURL` 一遍：重新载入会丢掉滚动位置、表单里
+   * 填了一半的字和页面自己写下的状态，而真实浏览器的「后退」找回的是那一页本身。走到头什么
+   * 也不做——按钮那一侧已经灰了，这是同一句话在服务端的一半。
+   */
+  function stepBrowser(direction) {
+    const contents =
+      browserView && !browserView.webContents.isDestroyed() ? browserView.webContents : null;
+    if (!contents) return { ok: false, error: "nothing_loaded" };
+    if (direction < 0) {
+      if (!contents.canGoBack()) return { ok: false, error: "no_history" };
+      contents.goBack();
+      return { ok: true };
+    }
+    if (!contents.canGoForward()) return { ok: false, error: "no_history" };
+    contents.goForward();
+    return { ok: true };
   }
 
   /** 把视图挂进窗口（只挂一次）。 */
@@ -2279,6 +2334,8 @@ vision = false
       await view.webContents.loadURL(target);
       browserUrl = target;
       browserMtimeMs = mtimeMs;
+      // 一次成功的载入也是一次历史变化：新地址进了历史，前一页才可以后退回去。
+      pushNavState();
       return { ok: true, url: target };
     } catch (e) {
       logger.warn(`[gui] browser load failed: ${e.message}`);

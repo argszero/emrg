@@ -1660,6 +1660,24 @@ body.col-resizing * {
   font-size: var(--fs-small);
 }
 
+/* Back and forward (host 2026-12-12T14:30). One glyph each, drawn at the address bar's own
+   size; a disabled one stays in place and goes quiet, because a button that vanished when the
+   history ran out would shift everything after it. */
+.editor-nav {
+  min-width: 20px;
+  padding: 0 4px;
+  color: var(--text-2);
+  font-size: var(--fs-secondary);
+  line-height: 1;
+}
+
+.editor-nav:disabled {
+  color: var(--text-3);
+  opacity: 0.5;
+  background: transparent;
+  cursor: default;
+}
+
 /* The editor itself fills what the minimap leaves. `.cm-scroller` is CodeMirror's own
    scroll container, and it is the element that must be allowed to shrink — a flex child
    defaults to its content's height, which would push the status corner off the panel. */

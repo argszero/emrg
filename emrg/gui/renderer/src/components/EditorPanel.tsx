@@ -223,12 +223,31 @@ interface BrowserBridge {
     width: number;
     height: number;
   }) => Promise<unknown>;
+  /** Back and forward through the view's own history. Only a direction travels: how far the
+   *  history goes is the view's to know. */
+  browserBack?: () => Promise<{ ok: boolean; error?: string } | null>;
+  browserForward?: () => Promise<{ ok: boolean; error?: string } | null>;
+  /** The view's own answer to "where am I, and can I go back or forward", pushed after every
+   *  navigation — including the ones the page made, which this window never asked for. */
+  onBrowserNav?: (listener: (state: BrowserNavState) => void) => () => void;
   /** Turn the page's own annotation panel on or off. One-way: no answer to wait for. */
   setAnnoMode?: (on: boolean) => void;
 }
 
 function browserBridge(): BrowserBridge | undefined {
   return (window as unknown as { emrg?: BrowserBridge }).emrg;
+}
+
+/**
+ * Where the page is and which way the history runs, as the main process reports it.
+ *
+ * The renderer keeps no history of its own: it holds one answer, replaced on every navigation.
+ * A second list here would be a second thing that can disagree with the page on screen.
+ */
+interface BrowserNavState {
+  url: string | null;
+  canGoBack: boolean;
+  canGoForward: boolean;
 }
 
 /** One stretch of the open file, in that file's own offsets and lines. */
@@ -293,6 +312,10 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   // in the policy module's own vocabulary.
   const [address, setAddress] = useState("");
   const [browserError, setBrowserError] = useState<string | null>(null);
+  // Where the page is and which way its history runs (host 2026-12-12T14:30). `null` until the
+  // main process has said something: two buttons drawn as live before anyone knows there is
+  // history behind them would be the interface guessing.
+  const [navState, setNavState] = useState<BrowserNavState | null>(null);
   // Annotation mode (host 2026-12-12T13:55). Off until the switch in the head says otherwise:
   // a file opens to be read, and a card that appeared the first time words were selected would
   // turn every drag into a draft.
@@ -891,6 +914,34 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     };
   }, [browserOn, activeFile?.path]);
 
+  // The view's own report of where it is. It arrives after the page navigates itself too — a
+  // link, a form, a back — which is the case an address bar that only knew what was typed into
+  // it would get wrong.
+  useEffect(() => {
+    if (!browserOn) {
+      setNavState(null);
+      return;
+    }
+    const off = browserBridge()?.onBrowserNav?.((state) => {
+      setNavState(state);
+      if (typeof state?.url === "string" && state.url) setAddress(state.url);
+    });
+    return off;
+  }, [browserOn]);
+
+  /** Back or forward one step, through the view's own history. */
+  const browserStep = useCallback(async (direction: -1 | 1): Promise<void> => {
+    const api = browserBridge();
+    const pending = direction < 0 ? api?.browserBack?.() : api?.browserForward?.();
+    if (!pending) return;
+    const answer = await pending;
+    // `no_history` is not a failure to report: the button that would ask for it is grey, so the
+    // sentence would describe a click nobody could make.
+    if (answer?.ok === false && answer.error !== "no_history") {
+      setBrowserError(answer.error ?? "invalid");
+    }
+  }, []);
+
   /** The address bar's Enter: the text goes through the policy module via the bridge, and a
    *  refusal comes back as the reason the bar shows under itself. */
   const goToAddress = useCallback(async (): Promise<void> => {
@@ -1210,6 +1261,32 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
           the same in both modes. */}
       {activeFile && browserOn ? (
         <div className="editor-browser-bar" data-testid="editor-browser-bar">
+          {/* Two keys every browser has, and the reason this bar is a browser's bar rather
+              than a path with a Go button (host 2026-12-12T14:30). Disabled rather than
+              hidden: a row that grew two buttons when a history appeared would move under the
+              pointer of whoever was about to press Go. */}
+          <button
+            type="button"
+            className="editor-toggle editor-nav"
+            data-testid="editor-browser-back"
+            title={t("editor.back")}
+            aria-label={t("editor.back")}
+            disabled={navState?.canGoBack !== true}
+            onClick={() => void browserStep(-1)}
+          >
+            ←
+          </button>
+          <button
+            type="button"
+            className="editor-toggle editor-nav"
+            data-testid="editor-browser-forward"
+            title={t("editor.forward")}
+            aria-label={t("editor.forward")}
+            disabled={navState?.canGoForward !== true}
+            onClick={() => void browserStep(1)}
+          >
+            →
+          </button>
           <input
             className="editor-address"
             data-testid="editor-address"
