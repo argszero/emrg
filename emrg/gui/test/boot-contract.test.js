@@ -418,8 +418,8 @@ test("#3172: 「重启生效」用的是安装树自己的解释器，不是宿�
 });
 
 test("settings save: a service read is sent as set_config and writes no local file", async () => {
-  // `docs/config-service.html`'s acceptance line for the settings page is that a remote-mode save
-  // counts zero local writes. Two halves make that true and only one of them is in
+  // The acceptance line for the settings page is that a remote-mode save counts zero local
+  // writes. Two halves make that true and only one of them is in
   // `settings_store.js`: the module says `target: "service"`, and THIS handler must obey it. A
   // handler that answered the plan and then called `writeConfigText` as well would keep the
   // service's copy and the file in step for exactly as long as it took the daemon to poll.

@@ -6,8 +6,8 @@
  * on its own schedule and a logged-in machine's authoritative copy lived on the configuration
  * service. Nothing on screen said which copy counted.
  *
- * These tests pin the routing decision and the refusal property. `docs/config-service.html`'s
- * acceptance line for the settings page is that a remote-mode save counts **zero** local writes,
+ * These tests pin the routing decision and the refusal property. The acceptance line for the
+ * settings page is that a remote-mode save counts **zero** local writes,
  * so the module holds no file handle at all and the destination comes back as a word the caller
  * acts on. The handler-level half — that the caller then obeys it — is in
  * `boot-contract.test.js`, where the real `emrg:saveSettings` arrow runs with a write spy.

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EMRG 配置存到服务端 —— 详细设计</title>
+<title>EMRG 配置服务 —— 需求文档</title>
 <style>
   :root{
     --ink:#191b20; --muted:#5f6570; --rule:#e4e6ea; --head:#d5d8de;
@@ -47,185 +47,22 @@
 </head>
 <body>
 <doc-page margin="0.75in">
-<h1>EMRG 配置存到服务端 —— 详细设计</h1>
-<p class="meta"><span>2026-11-30</span><span>范围：只搬 <code>config.toml</code></span><span>状态：设计待评审，代码未改</span></p>
+<h1>EMRG 配置服务 —— 需求文档</h1>
+<p class="meta"><span>2026-12-12</span><span>只复述需求</span></p>
 
 <div class="lead">
-<p><strong>结论：<code>~/.emrg/config.toml</code> 的内容搬到 <code>https://app.args.fun/emrg</code>，用 GitHub 账号认人；守护进程每次启动从服务端取配置，本机不再有这份文件。</strong></p>
-<p>这一版只搬 <code>config.toml</code> 一份。任务表、技能、会话一概不动。搬完之后，本机只剩一个钥匙文件 <code>~/.emrg/global/auth.json</code>（0600），它不是配置。</p>
+<p>EMRG 的配置不再存在本机。原来 <code>config.toml</code> 定义的每一项，改为通过服务端的接口获取。</p>
 </div>
 
-<h2><span class="n">01</span>这一步交付什么</h2>
-<table>
-  <thead><tr><th>产物</th><th>落在哪</th><th>这一版的完成形态</th></tr></thead>
-  <tbody>
-    <tr><td>配置服务</td><td><code>apps/emrg</code>（已有官网 app 的同一个 crate）</td><td>六条接口上线，三条 curl 走通登录、读、写</td></tr>
-    <tr><td>守护进程取配置</td><td><code>emrg/server/remote_config.py</code>（新）+ 启动路径</td><td>登录后能用服务端配置跑通一轮工具循环，本机没有 <code>config.toml</code></td></tr>
-    <tr><td>客户端改读写</td><td>GUI 设置页、TUI 一句文案</td><td>读写都经守护进程，本机始终不出现 <code>config.toml</code></td></tr>
-    <tr><td>迁移</td><td>第一次登录时的一次性动作</td><td>回读逐字节一致才删旧文件；不一致什么都不删</td></tr>
-  </tbody>
-</table>
-
-<h2><span class="n">02</span>现在配置是怎么读写的</h2>
-<table>
-  <thead><tr><th>谁</th><th>做什么</th><th>出处</th></tr></thead>
-  <tbody>
-    <tr><td>守护进程启动</td><td>读一次文件</td><td><code>emrg/server/__main__.py:231</code> → <code>load_config()</code></td></tr>
-    <tr><td>守护进程构造</td><td>另读 <code>[update]</code> 与 <code>[sandbox]</code> 两段</td><td><code>emrg/server/daemon.py:1135</code>、<code>:1141</code></td></tr>
-    <tr><td>守护进程运行中</td><td>每 2 秒看文件变没变，变了就地应用</td><td><code>emrg/server/config_reload.py:66</code>（<code>POLL_INTERVAL_SECONDS = 2.0</code>），循环在 <code>emrg/server/daemon.py:1605</code></td></tr>
-    <tr><td>GUI 设置页</td><td>直接读文件</td><td><code>emrg/gui/main.js:1545</code>（<code>emrg:getSettings</code>）</td></tr>
-    <tr><td>GUI 设置页</td><td>直接写文件</td><td><code>emrg/gui/main.js:1583</code>（<code>emrg:saveSettings</code>）</td></tr>
-    <tr><td>首次安装</td><td>写模板，权限 0600</td><td><code>emrg/config.py:616</code> <code>ensure_config</code>，模式常量 <code>:557</code>（<code>CONFIG_FILE_MODE = 0o600</code>）</td></tr>
-    <tr><td>TUI</td><td>不读文件，模型清单走协议命令 <code>list_models</code></td><td><code>emrg/client/app.py:2345</code> 只写死了一句路径文案</td></tr>
-  </tbody>
-</table>
-<p>四个读者、三个写者，都认同一个本机文件。搬家要动的就是这张表——每搬一个读者，就少一处「界面写了一份、守护进程读的是另一份」的机会。</p>
-
-<h2><span class="n">03</span>目标形态</h2>
-<pre><code>设置页点「用 GitHub 登录」
-  → 守护进程向服务端要设备码
-  → 浏览器授权
-  → 服务端发会话令牌
-  → 令牌存本机（chmod 0600）
-  → 守护进程拿令牌取配置
-  → 设置页的读写都经守护进程</code></pre>
-<p><strong>取配置的是守护进程，不是客户端。</strong>两个理由。<code>MANIFESTO</code> 的架构条款把服务端定为本体、客户端只是界面，配置属于本体；一次取到，TUI 和 GUI 看到的是同一份。</p>
-
-<h2><span class="n">04</span>服务端放进官网那个 app，不另起一个</h2>
-<p>官网已经在 <code>apps/emrg</code>（<code>https://app.args.fun/emrg</code>，四个页面）。后端放进同一个 crate：页面留在原来的路径，接口挂在 <code>/emrg/api/…</code>。</p>
-<p>这个仓里既有页面又有接口的 app 都是这么做的：</p>
-<table>
-  <thead><tr><th>app</th><th>页面</th><th>接口</th><th>状态</th></tr></thead>
-  <tbody>
-    <tr><td>ownertag</td><td><code>/ownertag/t/{code}</code>、<code>/ownertag/privacy</code>、<code>/ownertag/support</code></td><td><code>/ownertag/api/…</code> 11 条</td><td>一个 <code>AppState</code></td></tr>
-    <tr><td>yimian</td><td><code>/yimian/privacy</code>、<code>/yimian/support</code></td><td><code>/yimian/api/…</code> 19 条</td><td>一个</td></tr>
-    <tr><td>lamppost</td><td><code>/lamppost/privacy</code>、<code>/lamppost/support</code></td><td><code>/lamppost/api/…</code> 10 条</td><td>一个</td></tr>
-    <tr><td>loudhailer</td><td>审核页</td><td><code>/loudhailer/api/…</code> 12 条</td><td>一个</td></tr>
-  </tbody>
-</table>
-<p class="note">出处：ownertag 的路由一处在 <code>apps/ownertag/src/lib.rs:91</code>–<code>:119</code>，页面渲染在同目录 <code>page.rs</code>；yimian 与 lamppost 的 <code>/privacy</code>、<code>/support</code> 各在 <code>apps/yimian/src/lib.rs:160</code>、<code>apps/lamppost/src/lib.rs:130</code> 附近。都会话 <code>ios-app-task</code> 的记忆里那句 <code>/yimian/privacy</code> 线上逐句核对过。</p>
-
-<p>平台规矩照旧，这次不改 app 数量：</p>
-<table>
-  <thead><tr><th>规矩</th><th>这次怎么落</th><th>出处</th></tr></thead>
-  <tbody>
-    <tr><td>一个容器一个进程</td><td>不加 app</td><td><code>crates/server/src/registry.rs:1</code>–<code>:6</code></td></tr>
-    <tr><td>代码独立</td><td>仍不依赖别的 app；只引共用的 <code>app-kit</code></td><td><code>crates/app-kit/src/lib.rs:1</code>–<code>:7</code></td></tr>
-    <tr><td>数据各自独立</td><td><code>$APPS_DATA_DIR/emrg/</code>，小文件 + JSONL，不用数据库</td><td><code>README.md:45</code></td></tr>
-    <tr><td>只在 GitHub 出镜像</td><td>tag <code>v*</code> → Actions → <code>docker compose pull &amp;&amp; up -d</code>，服务器不 build</td><td><code>README.md:91</code>–<code>:94</code></td></tr>
-    <tr><td>接口写在 <code>/api/…</code> 下</td><td>前缀由 <code>nest("/emrg")</code> 给，页面与接口同一个前缀</td><td>2026-11-11 实测记录</td></tr>
-    <tr><td>一个进程共享地址空间</td><td>请求体上限写进代码，不写进 README</td><td><code>apps/yimian/src/lib.rs:164</code></td></tr>
-  </tbody>
-</table>
-
-<h3>registry.rs：代码一行不动，注释两行要改</h3>
-<p><code>crates/server/src/registry.rs:40</code> 是 <code>let emrg = app_emrg::mount();</code>。这一行之所以不用改，是因为这个仓的规矩是：<strong>缺配置不拦启动，报在自己的 <code>/api/health</code> 上</strong>——有配置的 <code>yimian</code>、<code>lamppost</code>、<code>loudhailer</code> 的 <code>mount()</code> 都仍然返回 <code>Router</code>（<code>apps/yimian/src/lib.rs:88</code>、<code>apps/lamppost/src/lib.rs:78</code>、<code>apps/loudhailer/src/lib.rs:96</code>），只有 <code>depression</code>、<code>wish</code>、<code>ownertag</code>、<code>polymath</code> 四个返回 <code>AppResult&lt;Router&gt;</code>（它们缺的是启动就必须有的东西）。</p>
-<p>所以 <code>app_emrg::mount()</code> 保持 <code>-&gt; Router</code>，照 yimian 的写法多一个 <code>mount_with(cfg)</code> 给测试用：配置从环境变量读，缺 GitHub client id 只让 <code>/api/health</code> 报 <code>ready: false</code>，进程照常起来。</p>
-<p class="warn">要改的是 <code>:38</code>–<code>:40</code> 那两行注释，它现在写着「四个页面、无状态、无配置、无数据目录」。这句话从这次起是假的，必须和代码同时改；留着的注释是下一轮读者的错误前提。</p>
-
-<h2><span class="n">05</span>接口</h2>
-<p>所有路径都带 <code>/emrg</code> 前缀，下面是完整地址。</p>
-<table>
-  <thead><tr><th>方法 路径</th><th>请求</th><th>成功</th><th>失败</th></tr></thead>
-  <tbody>
-    <tr><td><code>POST /emrg/api/auth/github/device/code</code></td><td>空</td><td><code>{device_code, user_code, verification_uri, expires_in, interval}</code></td><td>503 服务端没配 client id</td></tr>
-    <tr><td><code>POST /emrg/api/auth/github/device/token</code></td><td><code>{device_code}</code></td><td><code>{token, login, user_id}</code></td><td>202 还没授权 · 429 放慢（带 <code>interval</code>）· 410 码过期 · 403 被拒</td></tr>
-    <tr><td><code>GET /emrg/api/config</code></td><td><code>Authorization: Bearer &lt;token&gt;</code></td><td><code>{rev, toml, updated_at}</code></td><td>401 令牌无效或已作废</td></tr>
-    <tr><td><code>PUT /emrg/api/config</code></td><td><code>{toml, if_rev}</code></td><td><code>{rev}</code></td><td>409 带服务端当前 <code>rev</code> · 422 TOML 解析不了 · 413 超过上限 · 401</td></tr>
-    <tr><td><code>POST /emrg/api/auth/logout</code></td><td>Bearer</td><td><code>{ok:true}</code></td><td>401</td></tr>
-    <tr><td><code>GET /emrg/api/health</code></td><td>空</td><td><code>{ready:true, …}</code></td><td>200 但 <code>{ready:false, missing:[…]}</code></td></tr>
-  </tbody>
-</table>
-<p>设备码那两件的形状照 aitokenpool 已经上线、客户端已经在用的同一组接口：<code>POST /api/auth/github/device/code</code> 与 <code>POST /api/auth/github/device/token</code>（<code>emrg/gui/atp_login.js:109</code>、<code>:143</code>，基址 <code>https://aitokenpool.args.fun</code>）。搬运时客户端那套轮询代码可以照搬，只换基址与前缀。</p>
-<p><strong>传输用 TOML 文本，不拆成 JSON。</strong>守护进程的 <code>load_config()</code> 和 GUI 的 <code>config-fields</code> / <code>smol-toml</code> 合并逻辑都不用改，搬家要面对的差异面最小。</p>
-<p>请求体上限取 200 KB，用 axum 的 <code>DefaultBodyLimit</code> 挂在路由上。这里比 yimian 的 8 KB 宽得多，因为 yimian 那条限的是评论正文，这条限的是整份配置（多模型时带十几个 <code>[[llm.models]]</code> 条目）。上限的意义是「一个进程共享地址空间」，不是省流量。</p>
-
-<h2><span class="n">06</span>服务端存什么</h2>
-<table>
-  <thead><tr><th>文件</th><th>内容</th><th>权限</th></tr></thead>
-  <tbody>
-    <tr><td><code>$APPS_DATA_DIR/emrg/users/&lt;user_id&gt;.json</code></td><td><code>{rev, toml, updated_at}</code></td><td>0600</td></tr>
-    <tr><td><code>$APPS_DATA_DIR/emrg/sessions.jsonl</code></td><td>一行一个会话：令牌的 sha256、login、user_id、创建与最后使用时间</td><td>0600</td></tr>
-  </tbody>
-</table>
-<p><strong>存令牌的哈希，不存令牌本身。</strong><code>api_key</code> 是明文存在这台服务器上的——它是宿主自己的机器，权限 0600；要更强就得再解决「加密的密钥存哪里」，这一步不做，写在这里而不是让人以后猜。</p>
-
-<h2><span class="n">07</span>apps/emrg 里要改的五处</h2>
-<table>
-  <thead><tr><th>现在是</th><th>改成</th></tr></thead>
-  <tbody>
-    <tr><td><code>apps/emrg/src/lib.rs:13</code> 写「None of them is a service: no data directory, no environment variable, no token, no state」</td><td>改写成「四个页面加一个配置服务」，并写明数据目录与两个环境变量</td></tr>
-    <tr><td><code>Cargo.toml</code> 只有 <code>axum</code>、<code>serde_json</code>，并写着一句「Deliberately NOT dependent on <code>app-kit</code>」</td><td>加 <code>serde</code>、<code>tokio</code>、<code>tracing</code>、<code>app-kit</code>；那句注释同时改写（它现在是这个 app 的卖点，改完就不是了）</td></tr>
-    <tr><td><code>pub fn mount() -&gt; Router</code></td><td>保持 <code>-&gt; Router</code>，加 <code>mount_with(cfg)</code>；缺 client id 不拦启动，报在自己的 health 上</td></tr>
-    <tr><td><code>/api/health</code> 回 <code>status</code>、<code>app</code>、<code>version</code>、<code>pages</code>、<code>page_bytes</code></td><td>再加 <code>ready</code> 与 <code>missing</code>，原有字段一个不动（页面仍是四页，计数不变）</td></tr>
-    <tr><td>没有数据目录</td><td><code>$APPS_DATA_DIR/emrg/</code>：<code>users/</code>、<code>sessions.jsonl</code>；目录打不开时 health 报 <code>ready:false</code>，每个数据路由回 503</td></tr>
-  </tbody>
-</table>
-<p>那个 app 的四个页面不受影响：仍是 <code>include_str!</code> 嵌进去的静态文件，<code>&lt;base href="/emrg/"&gt;</code> 也不动，所以后端加在这一个 app 里不会动另一个页面上的一个字节。既有测试 <code>every_page_is_the_page</code>、<code>the_pages_know_their_prefix</code> 照常跑。</p>
-
-<h2><span class="n">08</span>本机留什么</h2>
-<p>只留一个令牌文件 <code>~/.emrg/global/auth.json</code>，权限 0600：<code>{base_url, token, login, user_id}</code>。它不是配置，是钥匙——不留就得每次启动重新在浏览器点一次授权。<code>config.toml</code> 和后续所有写盘路径在这次搬完之后全部消失。</p>
-
-<h2><span class="n">09</span>客户端要改的地方</h2>
-<table>
-  <thead><tr><th>文件</th><th>改什么</th><th>完成判据</th></tr></thead>
-  <tbody>
-    <tr><td><code>emrg/config.py</code></td><td>加一个「配置来源」，文件来源留着（自测、自托管用）</td><td>两种来源各有一条测试</td></tr>
-    <tr><td><code>emrg/server/remote_config.py</code>（新）</td><td>令牌读写、条件 GET、PUT、30 秒轮询</td><td>单测覆盖 401 / 409 / 422 / 超时</td></tr>
-    <tr><td><code>emrg/server/__main__.py:231</code></td><td>启动时取配置；失败按第 11 节第 2 条报错退出</td><td>拿假服务端跑一遍启动</td></tr>
-    <tr><td><code>emrg/server/config_reload.py</code></td><td>应用器不动，输入端从文件指纹改成 <code>rev</code></td><td>远端改动只应用一次</td></tr>
-    <tr><td><code>emrg/server/daemon.py</code></td><td>新增协议命令 <code>get_config</code> / <code>set_config</code> / <code>login_start</code> / <code>login_poll</code> / <code>logout</code>，形状照现有的 <code>github_status</code> / <code>github_connect</code></td><td>每条命令一个测试</td></tr>
-    <tr><td><code>emrg/gui/main.js:1545</code>、<code>:1583</code></td><td>读写改为经守护进程；保存路径上不再有 <code>writeFileSync(configPath())</code></td><td>远端模式下数到的写次数为 0</td></tr>
-    <tr><td>渲染进程设置页</td><td>复用 <code>AtpLoginDialog.tsx</code> 的设备流界面，换服务地址与文案</td><td>与现状同一个交互</td></tr>
-    <tr><td><code>emrg/client/app.py:2345</code></td><td>只改一句文案：那里写死了 <code>~/.emrg/config.toml</code> 的路径。模型清单本来就是经 <code>list_models</code> 拿的，不用改</td><td>未登录时提示去登录，而不是去改文件</td></tr>
-    <tr><td><code>emrg/client/daemon_manager.py</code></td><td>配置文件 mtime 触发重启这条规则作废：远端改了由轮询应用，不需要重启守护进程</td><td>远端改动后守护进程 pid 不变</td></tr>
-  </tbody>
-</table>
-
-<h2><span class="n">10</span>迁移与回滚</h2>
-<p><strong>迁移</strong>：第一次登录，读本机 <code>config.toml</code> → <code>PUT</code> → <code>GET</code> 回读 → 与原文逐字节比较 → 一致才删本机文件。任何一步不是 2xx 或回读不一致：什么都不删，屏幕上说明哪一步失败。</p>
-<p><strong>回滚</strong>：<code>GET</code> 取回文本写成本机 <code>config.toml</code>、删令牌，文件来源重新生效。这条路径要能在没有服务端的情况下手工做完，所以 <code>GET</code> 的响应是纯 TOML 文本再包一层 <code>rev</code>，不加密、不压缩。</p>
-
-<h2><span class="n">11</span>分步与判据，以及三件现在就要定的事</h2>
+<h2><span class="n">01</span>需求</h2>
 <ol>
-  <li><strong>服务端 app</strong>：三条 curl 走通登录、读、写；<code>/emrg/api/health</code> 返回 200。</li>
-  <li><strong>守护进程取配置</strong>：登录后守护进程能用服务端配置跑通一轮工具循环，本机没有 <code>config.toml</code>。</li>
-  <li><strong>客户端改读写</strong>：GUI 与 TUI 的设置页读写都经守护进程，本机始终不出现 <code>config.toml</code>。</li>
-  <li><strong>迁移</strong>：按第 10 节走完并把旧文件删掉。</li>
-  <li><strong>守卫与文档</strong>：下面的测试进 CI，<code>Agent.md</code> 的配置一节改写成服务端说法。</li>
+<li><strong>彻底去掉 <code>config.toml</code> 这个概念。</strong>原来由它定义的每一项配置，都通过服务端的接口获取。</li>
+<li><strong>不落地到文件。</strong>取到的配置可以在内存里缓存，但不写到磁盘。</li>
+<li><strong>强制 GitHub 注册登录。</strong>登录只有 GitHub 这一条路。</li>
+<li><strong>自动完成 GitHub personal access token 配置。</strong>不需要用户自己创建和粘贴。</li>
+<li><strong>一个账号多个 profile。</strong>profile 可以自由切换。</li>
+<li><strong>一个账号在多台机器上，可以选择相同或者不同的 profile。</strong></li>
 </ol>
-<p>三条必须宿主点头的，前三条不点头第 2 步也能开工，第 4 步不能：</p>
-<table>
-  <thead><tr><th>问题</th><th>建议</th><th>代价</th></tr></thead>
-  <tbody>
-    <tr><td>本机专属的键不能跟着账号走</td><td><code>[sandbox] pwsh_path</code> 这类键放本机 <code>~/.emrg/global/machine.toml</code>，取回服务端配置后覆盖上去</td><td>多一个文件，换来配置能跨机器用</td></tr>
-    <tr><td>断网就起不来</td><td>起不来，并且在客户端屏幕上写清楚试的是哪个地址、拿到什么状态，而不是一句「启动超时」</td><td>备选是本机留一份只读快照，那「本地不再保留」就不成立</td></tr>
-    <tr><td>两台机器同时改</td><td><code>rev</code> + <code>if_rev</code>：后写的被 409 挡住，拿回服务端当前的 <code>rev</code> 与文本，界面提示「另一台设备刚改过，已重新读入」，不静默覆盖</td><td>需要一句界面文案，先给默认值</td></tr>
-  </tbody>
-</table>
-<p class="warn">还有一件前置：GitHub OAuth App 得有人注册，<code>client id</code> 与 <code>client secret</code> 进服务器的环境变量。这一步只有宿主能做，做不了第 1 步就停在 503。</p>
-
-<h2><span class="n">12</span>守卫</h2>
-<p><code>apps/emrg</code> 里每条接口一个 Rust 测试：<code>rev</code> 递增、409 带当前 <code>rev</code>、422 拒收解析不了的 TOML、413 拒收超大请求、401 拒收坏令牌、缺 client id 时 <code>ready:false</code>、<code>nest("/emrg")</code> 下前缀正确（不 nest 的测试会让前缀永远是空串，正好把这个错误放过去）。</p>
-<p>EMRG 这边 <code>tests/test_remote_config.py</code>：令牌文件权限 0600；远端模式下本机不写 <code>config.toml</code>（数写入次数，不是看一眼文件内容）；409 以拒绝呈现而不是覆盖；轮询一次只应用一次。现有 <code>tests/test_config.py</code> 的文件来源测试保持绿——文件来源不能因为搬家就没人测了。</p>
-
-<h2><span class="n">13</span>风险</h2>
-<ul>
-  <li><strong>服务器只有一个进程</strong>：它挂了，所有实例都拿不到配置。这是单容器方案的代价，写在这里而不是假装没有。</li>
-  <li><strong>服务器上存着每人的 <code>api_key</code></strong>：上面已说清边界（0600、明文、不加密）。</li>
-  <li><strong>一个 <code>rev</code> 冲突就是一屏提示</strong>：两台机器轮着改会反复 409。先按「提示 + 重新读入」做，别做自动合并。</li>
-</ul>
-
-<h2><span class="n">14</span>出处</h2>
-<ul class="src">
-  <li>宿主 2026-11-30：「服务端在 argszero/apps 里加一个 apps/emrgapi 这个不对，和官网放到一起。你看一下会话 ios-app-task 里，其他既有官网、又有后端服务的 ios app 怎么做的。」——本版第 4 节整节是照这句话改的。</li>
-  <li>同仓对照：<code>apps/ownertag/src/lib.rs:63</code>（<code>AppResult&lt;Router&gt;</code>）、<code>apps/yimian/src/lib.rs:88</code> 与 <code>apps/lamppost/src/lib.rs:78</code>（有配置仍返回 <code>Router</code>）、<code>crates/server/src/registry.rs:24</code>–<code>:92</code>。</li>
-  <li>平台规矩：<code>apps/README.md</code> 与仓根 <code>README.md:45</code>、<code>:80</code>、<code>:91</code>–<code>:94</code>。</li>
-  <li>设备流形状：<code>emrg/gui/atp_login.js:109</code>、<code>:143</code>（<code>POST /api/auth/github/device/code</code>、<code>/token</code>）。</li>
-  <li>本机读写点：<code>emrg/config.py:557</code>、<code>:616</code>；<code>emrg/server/__main__.py:231</code>；<code>emrg/server/daemon.py:1135</code>、<code>:1141</code>、<code>:1605</code>；<code>emrg/server/config_reload.py:66</code>；<code>emrg/gui/main.js:1545</code>、<code>:1583</code>；<code>emrg/client/app.py:2345</code>。</li>
-  <li>版式：本文的样式表与 <code>&lt;doc-page&gt;</code> 打印分页组件逐字取自同仓族的 <code>docs/shenbi-gateway/20261128-runtime-agent应用知识查询工具设计.html</code>，单文件、无外链、不联网。</li>
-</ul>
-
 </doc-page>
 <script>
 /* BEGIN USAGE */

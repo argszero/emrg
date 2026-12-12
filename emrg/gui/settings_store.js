@@ -4,8 +4,8 @@
  *
  * `main.js` read and wrote `~/.emrg/config.toml` itself, while the daemon read the same file on
  * its own schedule and a logged-in machine's authoritative copy lived on the configuration
- * service. Nothing on screen said which copy counted (issue #3277), and `docs/config-service.html`
- * answers it: the daemon is the only reader and the only writer, so both clients ask it —
+ * service. Nothing on screen said which copy counted (issue #3277); the answer is that the daemon
+ * is the only reader and the only writer, so both clients ask it —
  * `get_config` to read, `set_config` to save.
  *
  * **The rule, once.** A save writes back to the source the read answered with. A `service` read
