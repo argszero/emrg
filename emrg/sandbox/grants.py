@@ -357,7 +357,7 @@ def default_grants(platform: str | None = None) -> list[RootGrant]:
     answer alike. The two readers are not interchangeable, and that is why the row
     cannot simply be trusted: a grant becomes a ``subpath`` clause in the kernel
     profile, which allows the whole tree and cannot subtract a file inside it,
-    while the five protected files are refused by the in-process fence a spawned
+    while the protected files are refused by the in-process fence a spawned
     command never asks. A row here would therefore hand ``bash`` the reach rule 5
     keeps unreachable.
 

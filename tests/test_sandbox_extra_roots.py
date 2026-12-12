@@ -276,7 +276,7 @@ def test_a_path_that_does_not_exist_is_refused(outside):
 def test_a_root_that_would_cover_a_protected_daemon_file_is_refused(outside):
     """The one refusal that is not about size: geometry would stop protecting them.
 
-    ``~/.emrg/config.toml`` and its four neighbours are unreachable today because
+    ``~/.emrg/global/auth.json`` and its neighbours are unreachable today because
     none of them sits inside a session workspace or a temp area. A host-named
     root makes them reachable as an ordinary write, so the rule has to be
     explicit — and the refusal has to name the file it is protecting.
@@ -287,7 +287,7 @@ def test_a_root_that_would_cover_a_protected_daemon_file_is_refused(outside):
 
     assert verdict.refusal, verdict
     assert "protected daemon state file" in verdict.refusal
-    assert "config.toml" in verdict.refusal
+    assert "auth.json" in verdict.refusal
 
 
 def test_the_protected_file_itself_is_refused_too(outside):
@@ -441,7 +441,7 @@ def test_the_fence_refuses_a_protected_file_even_when_a_root_covers_it(outside):
     ws, _ = outside
     policy = _ws_policy(ws, extra=(canonical_path(os.path.expanduser("~/.emrg")),))
 
-    refusal = file_refusal(os.path.expanduser("~/.emrg/global/config.toml"), policy)
+    refusal = file_refusal(os.path.expanduser("~/.emrg/global/tasks.yml"), policy)
 
     assert refusal and "protected daemon file" in refusal
 

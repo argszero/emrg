@@ -22,7 +22,7 @@ from websockets.exceptions import ConnectionClosed
 
 from emrg.config import LlmConfig, load_config
 from emrg.connect import connect_to_server
-from emrg.server.config_reload import ConfigReloader
+from emrg.server.config_apply import ConfigApplier
 from emrg.server.tool_types import ToolResult
 from emrg.tools.shell_dialects import shell_tool_name
 
@@ -1703,48 +1703,48 @@ class TestWSBroadcast:
         asyncio.run(_test())
 
 
-    def test_a_config_reload_broadcasts_the_effective_vision(self):
+    def test_a_config_apply_broadcasts_the_effective_vision(self):
         """A `[llm] vision` edit reaches a client already connected (issue #1374).
 
-        The daemon half is driven by hand rather than waited out on the 2s poll, so
-        this test carries the one claim a unit test cannot make: the frame really
-        crosses the socket, to a client that never asked for anything. Which of the
-        two callers drove the revision (this test, or the daemon's own loop ticking
-        underneath it) is not asserted — the frame is the acceptance, and the loop
-        applying it first is the same feature working.
+        The apply is driven by hand — the daemon applies a profile after a write, and
+        no timer does it — so this test carries the one claim a unit test cannot make:
+        the frame really crosses the socket, to a client that never asked for
+        anything.
         """
         async def _test():
             with tempfile.TemporaryDirectory() as tmp:
                 cwd = Path(tmp)
                 server, _, cleanup = await _boot_server(cwd)
                 try:
-                    cfg_path = cwd / "config.toml"
                     body = (
                         '[llm]\nbase_url = "http://localhost:9999/v1"\n'
                         'api_key = "test-key"\nmodel = "test-model"\n'
                         "max_tokens = 100\ncontext_window = 4096\nvision = %s\n"
                     )
-                    cfg_path.write_text(body % "false", encoding="utf-8")
-                    # The reloader's `live` object must be the one the daemon
-                    # answers with (`self.llm.config`), or the test would measure a
-                    # reload into a config nobody reads.
-                    live = load_config(cfg_path).llm
+                    # The applier's `live` object must be the one the daemon answers
+                    # with (`self.llm.config`), or the test would measure an apply into
+                    # a config nobody reads.
+                    live = server.llm.config
                     assert live.vision is False
-                    server.llm.config = live
-                    server._config_reloader = ConfigReloader(live, path=cfg_path)
+                    server._config_applier = ConfigApplier(
+                        live, live_update=server._update_config
+                    )
 
                     ws_a = await connect_to_server()
                     try:
-                        cfg_path.write_text(body % "true", encoding="utf-8")
-                        await server._reload_config_once()
-                        assert live.vision is True, "the reload did not move the live value"
+                        outcome = server._config_applier.apply_profile(2, body % "true")
+                        assert live.vision is True, "the apply did not move the live value"
+                        await server._announce_applied(outcome)
                         # A already connected, and asked for nothing: the frame has
                         # to arrive on the daemon's own initiative.
                         while True:
                             resp = json.loads(await asyncio.wait_for(ws_a.recv(), timeout=5))
                             if resp.get("type") == "config_applied":
                                 assert resp["vision"] is True
-                                assert resp["applied"] == ["vision", "vision_default"]
+                                # The body sets nothing but `vision`, so the apply also names
+                                # the fields the boot config differed on; what this test is
+                                # about is that vision is one of them.
+                                assert "vision" in resp["applied"]
                                 break
                     finally:
                         await ws_a.close()

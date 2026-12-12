@@ -118,17 +118,24 @@ def test_ipc_field_names_are_unique() -> None:
     assert len(names) == len(set(names)), f"duplicate ipc names: {sorted({n for n in names if names.count(n) > 1})}"
 
 
-def test_the_gui_names_the_key_file_the_way_this_tree_names_it():
-    """The settings page falls back to the local file only for a machine with no login.
+def test_the_gui_reads_its_configuration_from_the_daemon():
+    """The GUI opens no configuration file at all (design §01).
 
-    That check needs the key file's path, and the GUI is JavaScript — it cannot import
-    ``AUTH_FILE_NAME``, so the name is spelled there too. This is the one place the two
-    spellings meet: a rename on this side would otherwise leave the GUI opening a file that no
-    longer exists, which answers "not logged in" and reopens the divergence the change closes
-    (issue #3277).
+    The daemon is the only reader and the only writer, so the settings page's one route is
+    `get_config` and its one save is `set_config`. Both halves are asserted, because a window
+    that still read a file would show values the daemon is not running on — the divergence
+    issue #3277 closed — and a rename of either frame is what would silently reintroduce it.
     """
     source = (MANIFEST.parent / "main.js").read_text(encoding="utf-8")
-    assert f'"{emrg_config.AUTH_FILE_NAME}"' in source, (
-        f"emrg/gui/main.js must name {emrg_config.AUTH_FILE_NAME!r} as its key file, "
-        "the name emrg/config.py gives it"
+    assert '"get_config"' in source, (
+        "emrg/gui/main.js no longer asks the daemon for the configuration, so wherever it reads "
+        "a configuration from now is not the copy this daemon runs on"
+    )
+    assert '"set_config"' in source, (
+        "emrg/gui/main.js no longer sends a save to the daemon, so the settings page writes "
+        "something other than the configuration the daemon runs on"
+    )
+    assert f'"{emrg_config.AUTH_FILE_NAME}"' not in source, (
+        f"emrg/gui/main.js names {emrg_config.AUTH_FILE_NAME!r} again — the machine's key file "
+        "is the daemon's to read, and a client that opens it has a second source"
     )

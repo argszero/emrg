@@ -70,8 +70,9 @@ Named limits
   invisible. `interactive.handle_key` is that pair today (`emrg/client/app.py:2465` and `:3176`,
   both `read_bytes`), and it is a real rule rather than an oversight: it is what keeps an edit
   above a site from rotting the table, and a *different* opener added to the same scope is still
-  reported (`ensure_config` + `read_text` fails, measured 2026-10-12). What it cannot see is a
-  third unguarded call of the same opener in that scope, which the row's reading would not cover;
+  reported (measured 2026-10-12, when a second opener in one scope failed the sweep). What it
+  cannot see is a third unguarded call of the same opener in that scope, which the row's reading
+  would not cover;
 * the sweep covers `emrg/`, the package this checkout ships. `emrg/gui/` is JavaScript and
   TypeScript; the only Python under it is **vendored into an npm dependency** --
   `emrg/gui/node_modules/dmg-builder/vendor/mac_alias/*.py` is 12 files in a checkout that has
@@ -156,12 +157,6 @@ EXEMPT: dict[tuple[str, str, str], str] = {
         "`target_path`'s kind before any arm runs and answers False for a non-regular one, so "
         "this line is reached only for a regular file (`#2130`)."
     ),
-    ("emrg/config.py", "ensure_config", "write_text"): (
-        "the one open in `config.py` with no guard, measured in issue #2103: the function's "
-        "first act is `cfg_path.exists()`, and `exists()` is true for a FIFO, a socket and a "
-        "directory alike, so a non-regular subject never reaches this `write_text`. A guard "
-        "here would be code no reading can reach."
-    ),
     ("emrg/server/git_utils.py", "ensure_local_exclude", "read_text"): (
         "defended on both halves: the read sits under `exclude if exclude.is_file() else \"\"`, "
         "and `is_file()` is false for a FIFO, a socket and a directory; the write half replaces "
@@ -180,8 +175,7 @@ EXEMPT: dict[tuple[str, str, str], str] = {
         "passed `member.isfile()` -- a symlink, a link or any other kind is refused before this "
         "line, and a directory member is made as a directory, never written. So nothing "
         "pre-exists at that path and no archive can plant a FIFO there; a `non_regular_kind` "
-        "call would be code no reading can reach, the same shape this table carries for "
-        "`ensure_config`."
+        "call would be code no reading can reach."
     ),
     ("emrg/skills/installer.py", "_vendor_copy", "read_text"): (
         "the read sits under `skill_file.is_file() else \"\"`, and `is_file()` is false for a "
@@ -192,8 +186,8 @@ EXEMPT: dict[tuple[str, str, str], str] = {
     ),
     ("emrg/session.py", "Session.save_image", "write_bytes"): (
         "the `while filepath.exists()` above it exits only on a name `exists()` says is "
-        "**absent**, and `exists()` is true for a FIFO, a socket and a directory alike -- the "
-        "same reading this table carries for `ensure_config` -- so no non-regular subject "
+        "**absent**, and `exists()` is true for a FIFO, a socket and a directory alike -- so no "
+        "non-regular subject "
         "reaches this `write_bytes`. Measured 2026-10-12 (`cyc20261012-142737`): a FIFO planted "
         "at the name the method computes (`shot_<hash>.png`, reproducible -- the label and the "
         "hash both come from the caller) is diverted, the call returning `shot_1_<hash>.png` "
@@ -206,8 +200,8 @@ EXEMPT: dict[tuple[str, str, str], str] = {
         "reaches this helper, so a FIFO, a socket or a device never arrives here -- which is "
         "the blocking read this rule exists to prevent on the daemon's event loop. The ask "
         "sits in the caller because this function answers a *window* of a file the caller has "
-        "already accepted; a second check inside it would be code no reading can reach, the "
-        "shape this table carries for `ensure_config`. Added with the windowed reader that "
+        "already accepted; a second check inside it would be code no reading can reach. Added "
+        "with the windowed reader that "
         "replaced the 1 MB refusal (issue #3210)."
     ),
 }

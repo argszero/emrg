@@ -151,12 +151,12 @@ def _guard_real_config_files(monkeypatch):
 def _no_mcp_servers_unless_a_test_asks(monkeypatch):
     """No test connects to an MCP server this host happens to have configured.
 
-    The daemon reads ``[mcp]`` from ``~/.emrg/global/config.toml`` and connects every
-    server it finds when it serves. This host carries no such section today, so
-    nothing would redden here — and that is exactly the reading worth
-    distrusting: a green suite would then be a statement about this machine's
-    config file rather than about the code, and the first host that configures a
-    server would see a suite that spawns it.
+    The daemon connects every server the profile it started on carries, and a server
+    built without that section falls back to ``load_mcp_config()``. This host carries
+    no such section today, so nothing would redden here — and that is exactly the
+    reading worth distrusting: a green suite would then be a statement about this
+    machine's configuration rather than about the code, and the first host that
+    configures a server would see a suite that spawns it.
 
     A test that wants a server passes ``mcp_config=`` to ``EmrgServer`` or builds
     an ``McpManager`` of its own, which is the same seam the other sections use.
@@ -265,20 +265,16 @@ def _redirect_the_config_path(monkeypatch, tmp_path):
     """Point `config_path()` at this test's scratch tree, in every module that binds it.
 
     The read half of what `_guard_real_config_files` enforces for writes. The
-    suite never intends to touch the host's `~/.emrg/global/config.toml`, and it was
-    reading it constantly: constructing a real `EmrgServer` resolves the default
-    path in `ConfigReloader.__init__` (it fingerprints the file as its baseline,
-    `fingerprint` reads bytes rather than statting). Measured with a spy on
-    `open`/`io.open` (2026-09-18): **202 reads of the host's real file per
-    full-suite run** — 201 attributed to that construction (`daemon.py:259` →
-    `config_reload.py:167` → the `fingerprint` read) and 1 to a poll that let the
-    reloader tick (`daemon.py:650`). Nothing failed, which is the point — a host
-    read that no assertion depends on is invisible until a later edit makes an
-    expectation depend on it, which is how `tests/test_ws_e2e.py`'s upgrade
-    isolation became dead code and how `tests/test_config_reload.py` inherited
-    14 host resolutions.
+    daemon reads its configuration from the service, so nothing on its own path
+    resolves this file any more — but three readers still can, and one of them
+    **deletes** what it reads: `remote_config.migrate_local_config` (the one-time
+    carry-up, which unlinks the file after a round trip), `emrg.config.load_config`
+    (development and migration only), and `read_config_text`. A suite that let any
+    of them resolve the default would touch the host's live configuration, and the
+    damage would be silent for the reason this fixture exists: a host read no
+    assertion depends on is invisible until a later edit makes one depend on it.
 
-    Counting `config_path()` calls is not the same instrument: `ConfigReloader`
+    Counting `config_path()` calls is not the same instrument: `ConfigApplier`
     resolves the path and then reads it, so a fixture that patched the reloader
     would hide the read from that spy without ever stopping it. The default path
     is only *used* when no explicit `path=` is passed — the upgrade loop's
@@ -287,8 +283,8 @@ def _redirect_the_config_path(monkeypatch, tmp_path):
 
     Two modules are re-pointed, because neither name is the other's alias:
     `emrg.config` (where `config_path` is defined, and where `load_config` /
-    `load_update_config` call it) and `emrg.server.config_reload`, which imported
-    the name by value — patching only the first leaves the reloader on the host.
+    `load_update_config` call it) and `emrg.server.remote_config`, which imported
+    the name by value — patching only the first leaves the migration on the host.
 
     The scratch path keeps the shape of the real one — `config.toml` under a
     directory named `.emrg` — so the test whose subject *is* the default
@@ -297,11 +293,13 @@ def _redirect_the_config_path(monkeypatch, tmp_path):
     after this fixture, as `tests/test_upgrade.py` already does.
     """
     import emrg.config as cfg_mod
-    import emrg.server.config_reload as cr_mod
+    from emrg.server import remote_config as rc_mod
 
     cfg_path = tmp_path / ".emrg" / "global" / "config.toml"
     monkeypatch.setattr(cfg_mod, "config_path", lambda: cfg_path)
-    monkeypatch.setattr(cr_mod, "config_path", lambda: cfg_path)
+    # By value, so the module it came from is a different binding: without this line the
+    # one-time migration reads — and, on a round trip, deletes — the host's real file.
+    monkeypatch.setattr(rc_mod, "config_path", lambda: cfg_path)
 
 
 @pytest.fixture(autouse=True)

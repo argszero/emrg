@@ -44,7 +44,6 @@ const {
   annotationAllowed,
 } = require("./browser-policy");
 const { frameSessionId } = require("./frame-route");
-const { makeConfigPrivate } = require("./config_mode");
 // issue #2774：aitokenpool 的 GitHub 账号登录。协议与 config 合并全在这个纯模块里
 // （main.js 只被 `node --check` 看、不被单测跑），这里只把 fetch 与 fs 接上去。
 const atpLogin = require("./atp_login");
@@ -271,80 +270,6 @@ function main() {
 
   // ── config 工具（G60/G69/G116/G117）────────────────────
 
-  function configPath() { return path.join(os.homedir(), ".emrg", "global", "config.toml"); }
-
-  // Phase 4（rant #12 §4 R108）：打包模式无 .venv/PATH python → 内联模板直接生成
-  // （与 emrg/config.py ensure_config() 105-130 行同源）；源码模式复用 ensure_config()。
-  const CONFIG_TEMPLATE = `[llm]
-# OpenAI-compatible API endpoint
-base_url = "https://api.deepseek.com"
-api_key = "sk-..."
-model = "deepseek-chat"
-max_tokens = 8192
-temperature = 0.7
-context_window = 131072
-auto_compact_threshold = 0.0
-# vision: set to true if model supports OpenAI vision API (image_url content type)
-vision = false
-
-# Additional models for /model switching (optional — add or remove as needed)
-# model: API model name (optional — defaults to name if not set)
-[[llm.models]]
-name = "deepseek-v3"
-model = "deepseek-chat"
-context_window = 131072
-vision = false
-
-[[llm.models]]
-name = "deepseek-r1"
-model = "deepseek-reasoner"
-context_window = 65536
-vision = false
-`;
-
-  function ensureConfigTemplate() {
-    // G116：优先复用 ensure_config() 生成官方模板（含 [[llm.models]] 预置）
-    return new Promise((resolve) => {
-      if (app.isPackaged) {
-        if (!fs.existsSync(configPath())) {
-          try {
-            fs.mkdirSync(path.dirname(configPath()), { recursive: true });
-            fs.writeFileSync(configPath(), CONFIG_TEMPLATE, { mode: 0o600 });
-          } catch (e) {
-            resolve("");
-            return;
-          }
-        }
-        resolve(fs.readFileSync(configPath(), "utf8"));
-        return;
-      }
-      const python = connManager?.daemonConn()?._findPython() || "python3";
-      const child = spawn(python, ["-c", "from emrg.config import ensure_config; ensure_config()"], {
-        cwd: DEFAULT_CWD,
-        stdio: "ignore",
-        ...(process.platform === "win32" ? { windowsHide: true } : {}),
-      });
-      child.on("exit", () => {
-        resolve(fs.existsSync(configPath()) ? fs.readFileSync(configPath(), "utf8") : "");
-      });
-      child.on("error", () => resolve(""));
-    });
-  }
-
-  function readConfig() {
-    try {
-      return parseToml(fs.readFileSync(configPath(), "utf8"));
-    } catch { return {}; }
-  }
-
-  function writeConfigText(text) {
-    fs.mkdirSync(path.dirname(configPath()), { recursive: true });
-    fs.writeFileSync(configPath(), text, { mode: 0o600 });
-    // `mode` above applies only when the file is CREATED, so the rule is not stated by it for a
-    // file an earlier install left at 0644 — measured, and issue #2148 is the reading. The
-    // module carries the rule for both cases (creation is already covered by the option).
-    makeConfigPrivate(configPath());
-  }
 
   function isKeyConfigured(key) {
     // G117：占位符 sk-... 视为未配置
@@ -392,27 +317,16 @@ vision = false
    * no longer exists. What it is for: a machine holding a key file is served by the service, so a
    * missing daemon there is a refusal rather than a licence to read the local file.
    */
-  function authPath() { return path.join(os.homedir(), ".emrg", "global", "auth.json"); }
-
-  function loggedIn() { return fs.existsSync(authPath()); }
-
-  function readConfigFileText() {
-    try { return fs.readFileSync(configPath(), "utf8"); } catch { return ""; }
-  }
-
   /**
    * The configuration, and the source it came from — the daemon's answer whenever it can give one.
    *
-   * The daemon is the only reader, and its `get_config` names the
-   * source itself: `service` on a machine that has logged in, `file` otherwise. So this reads the
-   * file by itself only when no daemon can answer **and** there is no login — the fresh install,
-   * where the file is all there is. A logged-in machine whose daemon is down is told so instead,
-   * because showing it a file the service is about to overwrite is the divergence this removes.
+   * The daemon is the only reader (design §01), so this never opens a file: a machine with no
+   * login answers `loggedIn: false`, and a daemon that is down is a refusal rather than a licence
+   * to read a local copy — a local copy is the second source this design removes.
    */
   async function settingsRead() {
     const current = () => connManager?.daemonConn() || null;
     if (!current() || !current().connected) {
-      if (!loggedIn()) return { ok: true, source: "file", text: readConfigFileText() };
       try {
         await ensureConnected();
       } catch {
@@ -431,20 +345,22 @@ vision = false
 
   function registerIpc() {
     ipcMain.handle("emrg:init", async () => {
-      // G34/G71/G112：config 存在性 → ensureConnected → ping → list_sessions
-      configExists = fs.existsSync(configPath());
-      const cfg = readConfig();
-
-      if (!configExists) {
-        // config 缺失 → 不拉起 daemon（daemon 启动即崩），直接返回缺配置
+      // G34/G71/G112：daemon 起来 → 取配置 → ping → list_sessions。
+      // 本机有没有配置，由 daemon 回答（design §01）：未登录或没选 profile 就是
+      // `config_exists: false`，界面照旧显示"未配置"——不再有一个本地文件可查。
+      try {
+        await ensureConnected();
+      } catch {
         return { config_exists: false, api_key_configured: false, server_id: "", model: "", version: APP_VERSION };
       }
-      const keyConfigured = isKeyConfigured(cfg.llm?.api_key);
-      if (!keyConfigured) {
-        return { config_exists: true, api_key_configured: false, server_id: "", model: "", version: APP_VERSION };
+      const read = await settingsRead();
+      const parsed = read.ok && read.loggedIn ? settingsStore.parse(read.text) : { ok: false };
+      const cfg = parsed.ok ? parsed.cfg : {};
+      configExists = Boolean(parsed.ok && read.activeName);
+      const keyConfigured = parsed.ok && isKeyConfigured(cfg.llm?.api_key);
+      if (!configExists || !keyConfigured) {
+        return { config_exists: configExists, api_key_configured: false, server_id: "", model: "", version: APP_VERSION };
       }
-
-      await ensureConnected();
       const pong = await waitForPong();
       const sessions = await listSessions();
       // P4 slice 2：启动恢复打开会话（gui_state.json → 重开连接 + resume 重订阅）。
@@ -455,7 +371,7 @@ vision = false
         api_key_configured: true,
         server_id: pong?.identity?.instance_id || "",
         model: pong?.model || "",
-        // 生效的图片能力，不是 config.toml 的声明值（rant 2026-09-17T16:53:02）：
+        // 生效的图片能力，不是 profile 里的声明值（rant 2026-09-17T16:53:02）：
         // daemon 在 pong 里报的是它实际依据的值，切换模型 / 热重载都会移动它。
         // 声明值仍由设置面板编辑；这里给界面一个"现在到底是什么"的读数。
         vision: typeof pong?.vision === "boolean" ? pong.vision : null,
@@ -1457,11 +1373,26 @@ vision = false
         fetchImpl: fetch,
         base,
         apiKey: apiKey.trim(),
-        readConfig: async () =>
-          fs.existsSync(configPath()) ? fs.readFileSync(configPath(), "utf8") : await ensureConfigTemplate(),
-        writeConfig: async (text) => writeConfigText(text || ""),
+        // The daemon is the only reader and the only writer (design §01), so the login rewrites
+        // four keys of the profile it read and sends back only those keys.
+        readConfig: async () => {
+          const read = await settingsRead();
+          return read.ok && read.loggedIn ? read.text : "";
+        },
+        writeConfig: async (text) => {
+          const read = await settingsRead();
+          const plan = settingsStore.planWrite(read, text || "");
+          if (!plan.ok || !plan.changed) return;
+          const conn = connManager?.daemonConn();
+          if (!conn || !conn.connected) return;
+          await conn.sendCommandAndWait(
+            "set_config",
+            { profile: plan.profile, set: plan.set, unset: plan.unset },
+            15000,
+          );
+        },
       });
-      // 跑着的 daemon 自己 2 秒内应用新配置并向客户端广播（emrg/server/config_reload.py）；
+      // 写完 daemon 自己重取 active profile 并原地应用（design §06），所以这里不等定时器；
       // 从没起来过的，照 G123「首启保存 → 主动拉起」的老规矩。
       if (out.ok && !wasRunning) await ensureConnected();
       return out;
@@ -1566,6 +1497,7 @@ vision = false
       // that has logged in, the file otherwise — so the page shows the copy that counts.
       const read = await settingsRead();
       if (!read.ok) throw new Error(settingsStore.refusalMessage(read.kind));
+      if (!read.loggedIn) throw new Error(settingsStore.refusalMessage("not_logged_in"));
       const parsed = settingsStore.parse(read.text);
       if (!parsed.ok) throw new Error(settingsStore.refusalMessage("bad_toml"));
       const cfg = parsed.cfg;
@@ -1602,59 +1534,51 @@ vision = false
         // `[gui] theme` 仍然被读，于是升级后宿主原来的选择不会丢。
         theme: themeSetting.themeForUi(cfg),
         lang: cfg.gui?.lang || "", // rant 22:22:50：语言持久化（""=跟随系统 / zh / en）
-        // Which copy this page is showing. Extra fields are ignored by a renderer that does not
-        // read them, and the next stage (the page's login prompt) needs exactly this.
-        source: read.source,
+        // Which copy this page is showing: one answer now, because there is one source. The
+        // field stays for a renderer that reads it, and the next stage (the page's login prompt)
+        // needs exactly this.
+        source: "service",
       };
     });
 
     ipcMain.handle("emrg:saveSettings", async (_e, rawConfig) => {
       const wasRunning = Boolean(connManager?.daemonConn()?.connected); // G123：daemon 已连 = 运行中
-      // issue #3277: read the copy that counts, then write back to the source it came from.
+      // design §01: the daemon is the only reader and the only writer. This reads the profile it
+      // runs on and sends back only the keys the form actually moved — a key this page did not
+      // touch never appears in the request, so another machine's write survives untouched.
       const read = await settingsRead();
       if (!read.ok) return { ok: false, message: settingsStore.refusalMessage(read.kind) };
-      // Seeding stays where it was: a machine with no file yet saves on top of the template the
-      // daemon ships, so the first-run save still leaves a configuration that starts.
-      const seeded = read.source === "file" && !read.text.trim()
-        ? { ...read, text: await ensureConfigTemplate() }
-        : read;
-      const plan = settingsStore.planSave(seeded, rawConfig || {});
+      const plan = settingsStore.planSave(read, rawConfig || {});
       if (!plan.ok) {
-        // A refusal names the field it refused and writes nothing, locally or remotely — the
-        // property `config_fields.js` held on the file path, now held on both.
+        // A refusal names the field it refused and sends nothing — the property
+        // `config_fields.js` held on the file path, now held on the request.
         return { ok: false, field: plan.field || "", message: plan.message };
       }
-      if (plan.target === "service") {
-        const conn = connManager?.daemonConn();
-        if (!conn || !conn.connected) {
-          return { ok: false, message: settingsStore.refusalMessage("daemon_unreachable") };
-        }
-        // The revision that was read travels with the save: `set_config` refuses one that names
-        // none, and a save that overwrote another machine's write is the outcome the conditional
-        // exists to prevent.
-        const res = await conn.sendCommandAndWait(
-          "set_config",
-          { toml: plan.toml, if_rev: plan.if_rev },
-          15000,
-        );
-        if (!res || res.ok === false) {
-          return { ok: false, message: settingsStore.refusalMessage(res && res.kind) };
-        }
-        // Nothing is written on this machine. The service holds the configuration now, and a local
-        // copy would be the second source this change exists to remove.
-        return { ok: true, daemon_was_running: wasRunning, source: "service", rev: res.rev };
+      const conn = connManager?.daemonConn();
+      if (!conn || !conn.connected) {
+        return { ok: false, message: settingsStore.refusalMessage("daemon_unreachable") };
       }
-      writeConfigText(plan.toml);
-      // 保存后不需要重启：运行中的 daemon 自己监视该文件，并在原地应用新版本
-      // （emrg/server/config_reload.py，2s 轮询读字节+sha256；变更键会写进
-      //  ~/.emrg/global/logs/emrgd.log 的 "config.toml reloaded: changed=…" 一行）。
-      // 旧机制已删除：客户端曾比对 config mtime 并 SIGTERM/SIGKILL 整个 daemon
-      // ——一次配置编辑不该杀掉正在跑的调度器（含演化周期）与所有已连客户端。
-      if (!wasRunning) {
-        // G123：首启保存（config 从无到有）→ 主动拉起
-        await ensureConnected();
+      if (!plan.changed) {
+        // Nothing moved, so nothing is sent: a save of one unchanged control is not a write.
+        return { ok: true, daemon_was_running: wasRunning, source: "service", changed: 0 };
       }
-      return { ok: true, daemon_was_running: wasRunning, source: "file" };
+      const res = await conn.sendCommandAndWait(
+        "set_config",
+        { profile: plan.profile, set: plan.set, unset: plan.unset },
+        15000,
+      );
+      if (!res || res.ok === false) {
+        return { ok: false, message: settingsStore.refusalMessage(res && res.kind) };
+      }
+      // The daemon fetches the profile again and applies it in place, so this waits for no timer
+      // and writes no local copy (design §06).
+      return {
+        ok: true,
+        daemon_was_running: wasRunning,
+        source: "service",
+        changed: plan.changed,
+        rev: res.rev,
+      };
     });
 
     ipcMain.handle("emrg:cancel", async (_e, sessionId) => {

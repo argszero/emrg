@@ -1,14 +1,19 @@
 """Configuration loading for EMRG daemon.
 
-Mirrors the Rust emrg-server/src/config.rs.
-Config is stored at ~/.emrg/global/config.toml.
+The daemon runs on the configuration it read from the configuration service
+(:mod:`emrg.server.remote_config`) and holds in memory. :func:`parse_config` is the one
+parser, whoever produced the text — the service's profile body, or a file this module is
+asked to open.
+
+The file ``~/.emrg/global/config.toml`` survives here as a **development and migration
+source** only: a self-test seam, and the pre-service file
+:func:`emrg.server.remote_config.migrate_local_config` carries up once and then deletes. No
+production path reads it, and nothing falls back to it.
 """
 
 from __future__ import annotations
 
 import os
-import stat
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -173,12 +178,33 @@ class ClientConfig:
     theme: str = "auto"
 
 
+def _default_mcp() -> "McpConfig":
+    """The idle ``[mcp]`` section, imported at call time.
+
+    ``emrg.mcp.config`` imports this module, so the name cannot be a module-scope
+    import here: the section is answered by whichever module owns its shape, and the
+    import happens when a configuration object is built.
+    """
+    from emrg.mcp.config import McpConfig
+
+    return McpConfig()
+
+
 @dataclass
 class EmrgConfig:
+    """Every section one profile body carries.
+
+    ``[mcp]`` is part of it for the same reason the other four are: the profile's text
+    is the whole configuration, so a section the daemon needs has to come out of
+    :func:`parse_config` or it comes from nowhere. The GUI's field list is a separate
+    question — it names the *scalar* keys a form can draw, and a server list is not one.
+    """
+
     llm: LlmConfig = field(default_factory=LlmConfig)
     update: UpdateConfig = field(default_factory=UpdateConfig)
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     client: ClientConfig = field(default_factory=ClientConfig)
+    mcp: "McpConfig" = field(default_factory=_default_mcp)
 
 
 
@@ -375,21 +401,19 @@ def _refuse_non_regular(path: Path) -> None:
         load_config()                returns            IsADirectoryError      no return, 8 s
         load_sandbox_config()        returns            returns defaults       no return, 8 s
         load_update_config()         returns            returns defaults       no return, 8 s
-        fingerprint(path)            returns a hash     returns None           no return, 8 s
-        ConfigReloader(…, path=…)    constructs         constructs             no return, 8 s
-        ensure_config()              returns            returns                returns
 
     The **directory** column is the reading that fixes the design: the kind one over
-    already produces each site's answer, so the refusal adds no new answer — and the
-    ``ensure_config`` row is why this module guards three readers and not a writer:
-    ``if cfg_path.exists(): return`` is its first act, ``exists()`` is **true** for a FIFO,
-    so its ``write_text`` is never reached. That one is measured, not assumed.
+    already produces each site's answer, so the refusal adds no new answer. Every arm here
+    is a **reader**, and that is now the whole population: the configuration is the
+    service's (design 2026-12-12 §01), so the one file this module can still open is one a
+    host created before the service existed — read by the migration that carries it up and
+    deletes it, and by nothing in a production path.
 
     An **open is not a read**: on a FIFO it waits at the open until a writer appears and
     raises nothing, so no ``except (OSError, …)`` around these call sites can bound the
-    consequence. Two of them run before the daemon has an event loop at all — they are
-    called from ``EmrgServer.__init__`` (``daemon.py:637``/``:643``/``:656``) — and the
-    reload tick reads the file on the loop every ``POLL_INTERVAL_SECONDS``.
+    consequence. Three of them run before the daemon has an event loop at all — they are
+    called from ``EmrgServer.__init__``, which reads the ``[update]`` and ``[sandbox]``
+    sections there.
     """
     # A missing path is not a refusal: it raises `FileNotFoundError` from the `stat`,
     # which is the answer callers of a missing config already handle. One syscall,
@@ -420,11 +444,10 @@ def _read_config_text(path: Path) -> str:
 def read_config_text(path: Optional[Path] = None) -> str:
     """The configuration file's text, or ``""`` when there is no file at all.
 
-    The one way a reader outside this module may open the file (issue #3277): the daemon's
-    ``get_config`` command shows the configuration the host is running on, and it asks here
-    rather than through ``Path.read_text`` so the kind guard above is the only way in — a
-    FIFO in the file's place would otherwise block a command handler for ever instead of
-    answering.
+    The one way a reader outside this module may open the file: the migration that carries
+    a pre-service file up asks here rather than through ``Path.read_text``, so the kind
+    guard above is the only way in — a FIFO in the file's place would otherwise block the
+    login that runs the migration instead of answering.
 
     A missing file is the fresh-install answer and is returned as empty text. Whether empty
     text means "no file" or "an empty file" is not a distinction the caller can act on
@@ -437,12 +460,13 @@ def read_config_text(path: Optional[Path] = None) -> str:
 
 
 def load_config(path: Optional[Path] = None) -> EmrgConfig:
-    """Load EMRG configuration from ~/.emrg/global/config.toml.
+    """Load configuration from a file: a development and migration source only.
 
-    `path` is the file to read; it defaults to `config_path()` so every
-    existing caller is unchanged. It exists so the daemon's hot-reload path
-    (rant 2026-09-17T16:52:57) and its tests can point the loader at a file
-    they own — a test must never read the host's real config.
+    The daemon does not start on this. It starts on
+    :func:`emrg.server.config_apply.load_config_for_startup`, which reads the configuration
+    service, and nothing falls back to a file. What is left is the ``path`` a test points
+    at its own scratch tree, and the pre-service file
+    :func:`emrg.server.remote_config.migrate_local_config` reads once before deleting it.
     """
     cfg_path = config_path() if path is None else Path(path)
     if not cfg_path.exists():
@@ -510,8 +534,13 @@ def parse_config(text: str) -> EmrgConfig:
         delay_minutes=update_data.get("delay_minutes", 1440),
     )
 
+    # `[mcp]` is parsed here, by the module that owns its shape, so the daemon reads one
+    # object per startup instead of opening a second source for the one section the four
+    # above do not cover (design 2026-12-12 §01: the profile body is the configuration).
+    from emrg.mcp.config import _mcp_from
+
     return EmrgConfig(llm=llm, update=update, sandbox=_sandbox_from(data),
-                      client=_client_from(data))
+                      client=_client_from(data), mcp=_mcp_from(data))
 
 
 def _client_from(data: dict) -> ClientConfig:
@@ -601,129 +630,21 @@ def load_update_config() -> UpdateConfig:
     )
 
 
-#: The mode the config file must have. It holds ``api_key`` in plaintext, so it is private
-#: on the same rule as the daemon's token file (``emrg.server.atomic.atomic_write_bytes``)
-#: and as the GUI's own writer, which states it as ``G69`` — "mode 0o600（含明文 api_key）".
-#: The two writers agreed about the file's content and disagreed about its permissions
-#: (measured 2026-10-12: this function left it ``0644`` under umask 022 while the GUI wrote
-#: ``0o600``), which is the defect this constant closes.
+
+#: The mode a file holding a secret must have. The configuration itself no longer lives on
+#: this machine (design 2026-12-12 §01), so the file this constant now dresses is
+#: ``auth.json`` — the token and machine id that say which account this is and which profile
+#: it picked. It is private on the same rule as the daemon's token file
+#: (``emrg.server.atomic.atomic_write_bytes``), and ``emrg.server.remote_config.write_auth``
+#: is the one writer that passes it.
 CONFIG_FILE_MODE = 0o600
 
-#: The ``api_key`` every first-run template carries. It is a **sentinel**, not a key: it means
-#: "the host has not set one yet", and the writers below put it there on purpose so that an
-#: unedited install is recognisable rather than merely wrong.
+#: The ``api_key`` a first-run config once carried, and a profile migrated from a pre-service
+#: ``config.toml`` can still hold. It is a **sentinel**, not a key: it means "the host has not
+#: set one yet".
 #:
-#: Three writers state it — the template :func:`ensure_config` writes below,
-#: ``emrg/gui/main.js::CONFIG_TEMPLATE`` (the packaged GUI, which cannot spawn a python) and
-#: ``install.sh::generate_config_template`` (the ``curl … | bash`` installer, which runs before
-#: either) — and, until this constant existed, exactly **one** reader honoured it:
-#: ``emrg/gui/main.js::isKeyConfigured`` (G117), which treats it as unconfigured and opens the
-#: setup wizard. The path that spends the request, ``emrg.server.llm.LlmClient._headers``, did
-#: not, so a CLI first run sent ``Bearer sk-...`` and reported the provider's 401 as a provider
-#: fault (issue #2256). A fourth writer belongs here, not with a literal copied from a neighbour.
-#:
-#: ``tests/test_config_template_carriers.py`` holds the readers and the writers against each
-#: other: it reads this value out of every carrier its discovery finds, so the template text and
-#: this constant cannot drift one edit apart.
+#: The path that spends the request, ``emrg.server.llm.LlmClient._headers``, refuses it rather
+#: than sending ``Bearer sk-...`` and reporting the provider's 401 as a provider fault (issue
+#: #2256); the GUI's reader shows "not configured" for it. Both read this constant, so the
+#: value is stated once, here.
 PLACEHOLDER_API_KEY = "sk-..."
-
-
-#: The first-run config file as one text: what :func:`ensure_config` writes when no entry point
-#: has created ``~/.emrg/global/config.toml`` before it. A module constant rather than a literal inline in
-#: the call because its ``api_key`` line is **rendered from** :data:`PLACEHOLDER_API_KEY` — a
-#: sentinel this module states once — and because the carrier guard reads this text as the real
-#: thing a host is given rather than re-deriving it from the source.
-CONFIG_TEMPLATE = f"""[llm]
-# OpenAI-compatible API endpoint
-base_url = "https://api.deepseek.com"
-api_key = "{PLACEHOLDER_API_KEY}"
-model = "deepseek-chat"
-max_tokens = 8192
-temperature = 0.7
-context_window = 131072
-auto_compact_threshold = 0.0
-# vision: set to true if model supports OpenAI vision API (image_url content type).
-# This is the DEFAULT for every model that says nothing below: a [[llm.models]]
-# entry with its own `vision` key wins, and an entry without one (or no entry at
-# all) falls back to this value — it never inherits the previous model's answer.
-# The value actually in force is what the daemon reports, not this declaration:
-# the TUI shows it next to the model name in the status bar.
-vision = false
-
-# Additional models for /model switching (optional — add or remove as needed)
-# model: API model name (optional — defaults to name if not set)
-[[llm.models]]
-name = "deepseek-v3"
-model = "deepseek-chat"
-context_window = 131072
-vision = false
-
-[[llm.models]]
-name = "deepseek-r1"
-model = "deepseek-reasoner"
-context_window = 65536
-vision = false
-"""
-
-
-def ensure_config() -> None:
-    """Create the default config file if it doesn't exist, and keep it private.
-
-    The one writer of the config file, and the one open in this module that needs no kind
-    guard — measured, not assumed (issue #2103): its first act is the ``exists()`` return
-    below, and ``exists()`` is **true** for a FIFO, a socket and a directory alike, so a
-    non-regular subject never reaches the ``write_text``. Guarding it would be code no
-    reading can reach.
-
-    Two rules, one file. The kind rule is the paragraph above; the **permission** rule is
-    :data:`CONFIG_FILE_MODE`, applied to a file this function creates *and* to one it finds
-    already there — an install made before the rule existed keeps its ``0644`` otherwise,
-    and the plaintext key a user adds to it is readable by every other local user for the
-    life of that install. Tightening a mode is one-way-safe: the owner keeps full access,
-    and nothing reads the mode.
-    """
-    cfg_path = config_path()
-
-    if cfg_path.exists():
-        _make_config_private(cfg_path)
-        return
-
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    cfg_path.write_text(CONFIG_TEMPLATE, encoding="utf-8")
-    _make_config_private(cfg_path)
-    print(f"Default config created at {cfg_path}", file=sys.stderr)
-    print("Edit it to set your API key and model.", file=sys.stderr)
-
-
-def _make_config_private(cfg_path: Path) -> None:
-    """Tighten ``cfg_path`` to :data:`CONFIG_FILE_MODE` unless it is already that or narrower.
-
-    Called on both of :func:`ensure_config`'s paths, so a file this function creates and one
-    an earlier install left behind get the same answer. The mode is read first: a file already
-    at the rule, or closed further than it, is left untouched.
-
-    The rule is applied *after* the ``write_text`` rather than by writing through the atomic
-    primitive that owns this mode for the token file. The reason is what the window between
-    the two calls can hold: this function only reaches its create path when no file exists,
-    and what it puts there is the placeholder template — the host's key arrives later, by an
-    edit, when the mode is already the rule. So the gap never holds a secret, and the write
-    the census holds for this module (issue #2103) is the one that stays.
-
-    A failure is swallowed the way every other best-effort mode write in this tree is: on a
-    filesystem that does not carry POSIX modes (a FAT volume, a Windows share) the call
-    either raises or does nothing, and neither is a reason to refuse to start the daemon. The
-    file's *contents* are what the caller came for.
-    """
-    try:
-        current = stat.S_IMODE(cfg_path.stat().st_mode)
-        # `0o077` is the whole test, and the arm in `tests/test_config.py` is what proves it is
-        # doing the work: a file already at `CONFIG_FILE_MODE` carries none of these bits, so
-        # the write is skipped for it without a second branch — and a mode narrower than the
-        # rule (0400, or a set-id bit its owner meant) is left alone, because this function's
-        # job is to close a file to other users, never to open one already shut further.
-        # An equality branch here was written first and **measured redundant**: an arm that
-        # removed it survived every test, which is how the dead line was found (2026-10-12).
-        if current & 0o077:
-            os.chmod(cfg_path, CONFIG_FILE_MODE)
-    except OSError:
-        pass

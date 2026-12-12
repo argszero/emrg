@@ -21,8 +21,8 @@ token where the script was not looking, not of one that crashed.
 
 What the guard reads
 --------------------
-The three paths are taken as *values* from the package — :func:`emrg.config.config_path`,
-:func:`emrg.connect.get_server_path`, :func:`emrg.config.logs_dir` — reduced to their
+The paths are taken as *values* from the package — :func:`emrg.connect.get_server_path`,
+:func:`emrg.config.logs_dir` — reduced to their
 relation to :func:`emrg.home_layout.global_dir`, and then looked for in the script as
 ``"$HOME/.emrg/global/<rel>``. A layout change on the Python side therefore reddens here
 in a pull request, instead of in a tagged release that has to be re-cut.
@@ -47,7 +47,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from emrg.config import config_path, logs_dir  # noqa: E402
+from emrg.config import logs_dir  # noqa: E402
 from emrg.connect import get_server_path  # noqa: E402
 from emrg.home_layout import GLOBAL_DIRNAME, global_dir  # noqa: E402
 
@@ -85,7 +85,11 @@ def _spelling_in_the_script(path: Path) -> str:
 
 def test_the_smoke_test_names_the_paths_the_daemon_uses() -> None:
     text = _script()
-    for path in (config_path(), Path(get_server_path()), logs_dir()):
+    # The config file is not one of the script's carriers any more: a machine's
+    # configuration is the profile the daemon read at startup, so the smoke test seeds
+    # no config and the daemon writes none (design 2026-12-12 §01). What it still
+    # proves is that the token and the log land where the daemon keeps them.
+    for path in (Path(get_server_path()), logs_dir()):
         spelling = _spelling_in_the_script(path)
         assert spelling in text, (
             f"packaging/smoke-test.sh never names {spelling!r}: it is reading a path the "
