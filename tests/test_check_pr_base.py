@@ -607,3 +607,73 @@ class TestTheRepositoryItReadIsNamed:
         out = capsys.readouterr().out
 
         assert out.splitlines()[0] == "repo: someone/emrg", out
+
+
+class TestTheBranchTableIsFetchedOnlyWhenABaseNeedsIt:
+    """The paginated branch listing is the expensive half, and most runs never read it.
+
+    Measured 2026-12-11 on this repository: `gh api repos/argszero/emrg/branches
+    --paginate` answers 1,502 branches in 15s, and `_branch_heads` was 12.9s of a
+    16.3s run that classified **zero** PRs. The table is read only for a base that
+    is not master - `classify_base` answers master before it looks - so an empty
+    queue and a queue of master-based PRs both ask nothing of it.
+
+    Two directions, because either alone is satisfiable by a broken tool: the first
+    two tests fail if the fetch comes back, and the third fails if the fetch is
+    dropped for the one case that needs it.
+    """
+
+    def _wire(self, mod, monkeypatch, prs, calls):
+        monkeypatch.setattr(mod, "_open_prs", lambda repo: prs)
+
+        def heads(repo):
+            calls.append(repo)
+            return {"feature/dead": "s1"}
+
+        monkeypatch.setattr(mod, "_branch_heads", heads)
+        monkeypatch.setattr(mod, "_ref_is_on_master", lambda sha, repo: False)
+
+    def test_an_empty_queue_does_not_fetch_the_branch_table(
+        self, mod, monkeypatch, capsys
+    ) -> None:
+        calls: list[str] = []
+        self._wire(mod, monkeypatch, [], calls)
+
+        rc = mod.main(["--repo", "owner/repo"])
+        out = capsys.readouterr().out
+
+        assert rc == 0, out
+        assert calls == [], "an empty queue has no base to look up, so nothing is fetched"
+        assert out.splitlines()[0] == "repo: owner/repo", out
+
+    def test_a_queue_of_master_based_prs_does_not_fetch_the_branch_table(
+        self, mod, monkeypatch, capsys
+    ) -> None:
+        calls: list[str] = []
+        prs = [
+            {"number": 1, "baseRefName": "master", "headRefName": "h1"},
+            {"number": 2, "baseRefName": "master", "headRefName": "h2"},
+        ]
+        self._wire(mod, monkeypatch, prs, calls)
+
+        rc = mod.main(["--repo", "owner/repo"])
+        out = capsys.readouterr().out
+
+        assert rc == 0, out
+        assert calls == [], "a master base is answered before the table is consulted"
+        assert "#1" in out and "base is master" in out, out
+
+    def test_a_base_that_is_not_master_still_fetches_the_branch_table(
+        self, mod, monkeypatch, capsys
+    ) -> None:
+        """The control: without this, a tool that never fetched would pass the two above."""
+        calls: list[str] = []
+        prs = [{"number": 3, "baseRefName": "feature/dead", "headRefName": "h3"}]
+        self._wire(mod, monkeypatch, prs, calls)
+
+        rc = mod.main(["--repo", "owner/repo"])
+        out = capsys.readouterr().out
+
+        assert calls == ["owner/repo"], "a non-master base needs the table, fetched once"
+        assert rc == 1, out
+        assert "#3" in out and "DEAD" in out, out
