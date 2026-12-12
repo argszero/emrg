@@ -1,16 +1,22 @@
 "use strict";
 /**
- * settings_store.test.js — where a settings read comes from, and where a save goes (issue #3277).
+ * settings_store.test.js — where a settings read comes from, and what a save carries
+ * (issue #3277, design 2026-12-12 §01).
  *
- * The defect: `main.js` read and wrote `~/.emrg/config.toml` while the daemon read the same file
- * on its own schedule and a logged-in machine's authoritative copy lived on the configuration
- * service. Nothing on screen said which copy counted.
+ * The defect: `main.js` read and wrote `~/.emrg/config.toml` while the daemon read the same
+ * file on its own schedule and a logged-in machine's authoritative copy lived on the
+ * configuration service. Nothing on screen said which copy counted.
  *
- * These tests pin the routing decision and the refusal property. `docs/config-service.html`'s
- * acceptance line for the settings page is that a remote-mode save counts **zero** local writes,
- * so the module holds no file handle at all and the destination comes back as a word the caller
- * acts on. The handler-level half — that the caller then obeys it — is in
- * `boot-contract.test.js`, where the real `emrg:saveSettings` arrow runs with a write spy.
+ * The design answers with one source: the daemon asks the service for this machine's active
+ * profile and holds it in memory, and the page reads it with `get_config` and writes it with
+ * `set_config`. There is no local copy to fall back to — a local copy is the second source
+ * this design removes — so the module holds no file handle at all, and every refusal it can
+ * answer (not logged in, no profile selected, unparseable text) is a refusal rather than a
+ * quiet turn to a file.
+ *
+ * The handler-level half — that `main.js` obeys the plan and sends it — is in
+ * `boot-contract.test.js`, where the real `emrg:saveSettings` arrow runs against a stub
+ * connection.
  */
 const { test } = require("node:test");
 const assert = require("node:assert");
@@ -19,88 +25,136 @@ const path = require("node:path");
 
 const store = require("../settings_store.js");
 
-const SERVICE = { ok: true, source: "service", rev: 7, toml: '[llm]\nmodel = "old"\n' };
-const FILE = { ok: true, source: "file", toml: '[llm]\nmodel = "old"\n' };
+/**
+ * One `get_config` reply as the daemon sends it: the profile this machine selected, its text,
+ * and the login that made it reachable. `logged_in: false` is a machine with no key file yet —
+ * a state the page shows as "log in", not as a read failure.
+ */
+const FRAME = {
+  ok: true,
+  logged_in: true,
+  login: "someone",
+  active: "default",
+  rev: 7,
+  profiles: [{ name: "default", rev: 7 }],
+  toml: '[llm]\nmodel = "old"\n\n[gui]\ntheme = "light"\n',
+};
+const OLD = '[llm]\nmodel = "old"\n';
 
-test("一个服务端回包读成 service + 版本号", () => {
-  const read = store.readReply(SERVICE);
-  assert.strictEqual(read.ok, true);
-  assert.strictEqual(read.source, "service");
-  assert.strictEqual(read.rev, 7);
-  assert.strictEqual(read.text, SERVICE.toml);
+/** The read a page holds after one frame. */
+function read(frame) {
+  return store.readReply(frame || FRAME);
+}
+
+test("一个回包读成这台机器的 profile、它的名字与文本", () => {
+  const r = read();
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.loggedIn, true);
+  assert.strictEqual(r.activeName, "default");
+  assert.deepStrictEqual(r.profiles, [{ name: "default", rev: 7 }]);
+  assert.strictEqual(r.text, FRAME.toml);
 });
 
-test("一个文件回包读成 file，且不带版本号", () => {
-  const read = store.readReply(FILE);
-  assert.strictEqual(read.source, "file");
-  assert.strictEqual("rev" in read, false, "文件没有可比的版本，带上一个会让保存假装有条件");
-});
-
-test("说不清来源的回包被拒，而不是当文件处理", () => {
-  // 默认成 file 就等于在已登录的机器上背着宿主写本地文件——正是这次要消除的分叉。
-  const read = store.readReply({ ok: true, toml: "" });
-  assert.strictEqual(read.ok, false);
-  assert.strictEqual(read.kind, "bad_source");
-});
-
-test("拒绝帧保留它自己的 kind", () => {
-  const read = store.readReply({ ok: false, kind: "unauthorized", status: 401 });
-  assert.strictEqual(read.ok, false);
-  assert.strictEqual(read.kind, "unauthorized");
-  assert.strictEqual(read.status, 401);
-});
-
-test("rev: true 不是 1 号版本", () => {
-  // Number.isInteger(true) 是 false；用 typeof 就把它读成 1，于是一个布尔值撑起的条件保存
-  // 永远不会冲突——这条测的是那个选择。
-  const read = store.readReply({ ok: true, source: "service", rev: true, toml: "" });
-  assert.strictEqual(read.rev, null);
-  const plan = store.planSave(read, { model: "x" });
+test("没登录的回包不带可写的文本", () => {
+  // A page that kept the text would save onto a profile this machine cannot reach; the empty
+  // text is what makes the save refuse instead of writing something half-remembered.
+  const r = store.readReply({ ok: true, logged_in: false, toml: FRAME.toml });
+  assert.strictEqual(r.loggedIn, false);
+  assert.strictEqual(r.text, "");
+  const plan = store.planSave(r, { model: "gpt-x" });
   assert.strictEqual(plan.ok, false);
-  assert.strictEqual(plan.kind, "bad_rev");
+  assert.strictEqual(plan.kind, "not_logged_in");
 });
 
-test("服务端来源的保存带 if_rev，目标是服务端", () => {
-  const plan = store.planSave(store.readReply(SERVICE), { model: "gpt-x" });
+test("没有选 profile 的机器不能保存，也不是回落到文件", () => {
+  const r = store.readReply({ ok: true, logged_in: true, active: "", toml: OLD });
+  assert.strictEqual(r.activeName, "");
+  const plan = store.planSave(r, { model: "gpt-x" });
+  assert.strictEqual(plan.ok, false);
+  assert.strictEqual(plan.kind, "no_active_profile");
+  assert.match(plan.message, /selected no profile/);
+});
+
+test("拒绝帧保留它自己的 kind 与状态", () => {
+  const r = store.readReply({ ok: false, kind: "unauthorized", status: 401 });
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.kind, "unauthorized");
+  assert.strictEqual(r.status, 401);
+});
+
+test("没带文本的回包被拒，而不是当成一台空配置的机器", () => {
+  const r = store.readReply({ ok: true, logged_in: true, active: "default" });
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.kind, "bad_reply");
+});
+
+test("一次保存只带动了的那一个键", () => {
+  const plan = store.planSave(read(), { model: "gpt-x" });
   assert.strictEqual(plan.ok, true);
-  assert.strictEqual(plan.target, "service");
-  assert.strictEqual(plan.if_rev, 7);
-  assert.match(plan.toml, /gpt-x/);
+  assert.strictEqual(plan.profile, "default");
+  assert.deepStrictEqual(plan.set, { "llm.model": "gpt-x" });
+  assert.deepStrictEqual(plan.unset, []);
+  assert.strictEqual(plan.changed, 1);
+  assert.strictEqual("toml" in plan, false, "这场保存不产出全文，也就不可能整份覆盖");
   assert.strictEqual("path" in plan, false, "这个模块不该知道任何文件路径");
 });
 
-test("文件来源的保存目标是文件，且照旧合并写", () => {
-  const plan = store.planSave(store.readReply(FILE), { model: "gpt-x", theme: "dark" });
+test("没动任何键的保存是一个空请求", () => {
+  // The half that keeps another machine's write: a control the host opened and closed without
+  // changing sends nothing, so the service is not asked to rewrite a profile nobody edited.
+  const plan = store.planSave(read(), { model: "old" });
   assert.strictEqual(plan.ok, true);
-  assert.strictEqual(plan.target, "file");
-  assert.match(plan.toml, /gpt-x/);
-  // 一次全量读-改-写：这场保存没点到的键必须原样留着。
-  assert.match(plan.toml, /\[client\]/);
-  assert.doesNotMatch(plan.toml, /\[gui\]/, "老键 [gui] theme 写回去就等于两个键又并存");
+  assert.deepStrictEqual(plan.set, {});
+  assert.deepStrictEqual(plan.unset, []);
+  assert.strictEqual(plan.changed, 0);
 });
 
-test("一个字段不合法，整份不写，并按名字拒绝", () => {
-  const plan = store.planSave(store.readReply(SERVICE), { temperature: "热", model: "gpt-x" });
+test("主题写在 [client] 并把老键 [gui] theme 清掉", () => {
+  // One key (issue #3013): the TUI reads `[client] theme`, so a save writes that one and clears
+  // the legacy spelling — otherwise both keys ride along and the two readers disagree.
+  const plan = store.planSave(read(), { theme: "dark" });
+  assert.strictEqual(plan.ok, true);
+  assert.strictEqual(plan.set["client.theme"], "dark");
+  assert.deepStrictEqual(plan.unset, ["gui.theme"]);
+});
+
+test("模型表整数组是一个字段，老条目的高级字段留着", () => {
+  const frame = {
+    ...FRAME,
+    toml: '[llm]\nmodel = "old"\n\n[[llm.models]]\nname = "a"\nmodel = "a-real"\nvision = true\n',
+  };
+  const plan = store.planSave(read(frame), { models: [{ name: "a" }, { name: "b" }] });
+  assert.strictEqual(plan.ok, true);
+  assert.deepStrictEqual(plan.set["llm.models"], [
+    { name: "a", model: "a-real", vision: true },
+    { name: "b" },
+  ]);
+});
+
+test("一个字段不合法，整份不发，并按名字拒绝", () => {
+  const plan = store.planSave(read(), { temperature: "热", model: "gpt-x" });
   assert.strictEqual(plan.ok, false);
   assert.strictEqual(plan.field, "temperature");
   assert.match(plan.message, /\[llm\] temperature/);
-  assert.strictEqual("toml" in plan, false, "被拒的保存不能带回半份文本让调用方去写");
+  assert.strictEqual("set" in plan, false, "被拒的保存不能带回半份请求让调用方去发");
 });
 
 test("空文本是一台还没有配置的机器，不是解析失败", () => {
-  const read = store.readReply({ ok: true, source: "file", toml: "" });
-  const parsed = store.parse(read.text);
+  const r = store.readReply({ ok: true, logged_in: true, active: "default", toml: "" });
+  const parsed = store.parse(r.text);
   assert.strictEqual(parsed.ok, true);
   assert.deepStrictEqual(parsed.cfg, {});
-  const plan = store.planSave(read, { apiKey: "sk-1", model: "m" });
+  const plan = store.planSave(r, { apiKey: "sk-1", model: "m" });
   assert.strictEqual(plan.ok, true);
-  assert.match(plan.toml, /sk-1/);
+  assert.deepStrictEqual(plan.set, { "llm.api_key": "sk-1", "llm.model": "m" });
 });
 
 test("读不出来的文本说 bad_toml，而不是抛出去", () => {
-  const plan = store.planSave({ ok: true, source: "file", text: "[llm" }, { model: "m" });
+  const r = store.readReply({ ok: true, logged_in: true, active: "default", toml: "[llm" });
+  const plan = store.planSave(r, { model: "m" });
   assert.strictEqual(plan.ok, false);
   assert.strictEqual(plan.kind, "bad_toml");
+  assert.match(plan.message, /could not parse/);
 });
 
 test("没读过配置就不能保存", () => {
@@ -109,14 +163,33 @@ test("没读过配置就不能保存", () => {
   assert.strictEqual(plan.kind, "not_logged_in");
 });
 
-test("这个模块不打开任何文件：远端模式下写次数为 0 由结构保证", () => {
+test("整份文本改写的请求仍只带移动过的键", () => {
+  // What the ATP login uses: it rewrites some keys of the text it read, and the request must
+  // still name only those.
+  const text = '[llm]\nmodel = "new"\napi_key = "sk-other"\n\n[gui]\ntheme = "light"\n';
+  const plan = store.planWrite(read(), text);
+  assert.strictEqual(plan.ok, true);
+  assert.deepStrictEqual(Object.keys(plan.set).sort(), ["llm.api_key", "llm.model"]);
+  assert.deepStrictEqual(plan.unset, []);
+});
+
+test("这个模块不打开任何文件：唯一来源是 daemon 时写本地为 0 由结构保证", () => {
   const source = fs.readFileSync(path.join(__dirname, "..", "settings_store.js"), "utf8");
   assert.doesNotMatch(source, /require\(\s*["'](node:)?fs["']\s*\)/, "决定写哪里的代码不该能写");
   assert.doesNotMatch(source, /writeFileSync|writeFile\(/, "决定写哪里的代码不该能写");
 });
 
 test("每种拒绝都有一句能读给人听的话", () => {
-  for (const kind of ["not_logged_in", "unauthorized", "conflict", "timeout", "daemon_unreachable"]) {
+  const kinds = [
+    "not_logged_in",
+    "no_active_profile",
+    "unauthorized",
+    "bad_toml",
+    "bad_reply",
+    "timeout",
+    "daemon_unreachable",
+  ];
+  for (const kind of kinds) {
     const words = store.refusalMessage(kind);
     assert.ok(words && words.length > 10, `${kind} 的说明太短：${words}`);
   }

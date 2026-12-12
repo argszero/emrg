@@ -681,7 +681,7 @@ async def check_and_restart_if_stale() -> None:
     file was to SIGTERM→SIGKILL the daemon, which killed the running scheduler
     handlers (including a live evolution cycle) and dropped every connected
     client. The daemon now watches the file itself and applies a revision in
-    place (`emrg/server/config_reload.py`, 2 s tick), so no restart can add
+    place (`emrg/server/config_apply.py`, 2 s tick), so no restart can add
     anything — requirement 5 of rant 2026-09-17T16:52:57: *a config edit never
     kills the daemon again*. A config edit that the running daemon cannot apply
     (an older daemon, or a `[update]` key the reloader does not cover) is a

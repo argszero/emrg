@@ -9,7 +9,6 @@ whole, once, and never from a reader that only asked where the file lives.
 
 from __future__ import annotations
 
-import types
 from pathlib import Path
 
 import pytest
@@ -114,6 +113,7 @@ def test_the_daemon_entrypoint_migrates_before_it_serves(monkeypatch):
     daemon and no host file is opened. What is asserted is the order: the move
     runs, and it runs before the server object that asks for the path.
     """
+    from emrg.config import EmrgConfig
     from emrg.server import __main__ as server_main
 
     calls: list[str] = []
@@ -131,9 +131,11 @@ def test_the_daemon_entrypoint_migrates_before_it_serves(monkeypatch):
         "migrate_task_config_keys",
         lambda *a, **k: calls.append("migrate-tasks") or 0,
     )
+    # The entry reads this machine's active profile from the configuration service (design
+    # 2026-12-12 §01); stubbed so the test opens no key file and reaches no network.
     monkeypatch.setattr(
-        "emrg.config.load_config",
-        lambda: types.SimpleNamespace(llm=None),
+        "emrg.server.config_apply.load_config_for_startup",
+        lambda **kw: EmrgConfig(),
     )
 
     class _Exit:
@@ -142,7 +144,7 @@ def test_the_daemon_entrypoint_migrates_before_it_serves(monkeypatch):
         def write_record(self) -> None:
             pass
 
-    async def _run_server(llm):
+    async def _run_server(llm, startup_error=None, **_sections):
         calls.append("serve")
         return _Exit()
 

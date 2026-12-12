@@ -61,18 +61,14 @@ if (SKIP) {
 
 // ── 环境 ─────────────────────────────────────────────────
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "emrg-gui-integ-"));
-// The instance's own data root — one level below the home-level `.emrg`, because that is
-// where the daemon reads its config from (`emrg/config.py::config_dir()`). Written at
-// `~/.emrg/config.toml` before this fixture was corrected, which is the *pre-split*
-// location: nothing reads it there, and `load_config()` raises when its own file is
-// absent, so the isolated daemon exited before binding a port and every test in this file
-// reported `daemon token file timeout` — fifteen seconds, no cause named. Measured on CI
-// run 44860021369 (`test` leg, all seven tests). A fresh install has exactly this shape,
-// so writing it here is also the honest fixture.
+// The instance's own data root, and **no configuration file in it**: a daemon started with
+// no login is unconfigured by design (design 2026-12-12 §06) — it serves the protocol and
+// refuses every task, and the models it lists are `LlmConfig`'s own defaults. This fixture
+// used to write `~/.emrg/global/config.toml` because the daemon read one; that file is now
+// the migration's source only, so the write reached nothing and `list_models` answered a
+// value the fixture had stopped producing (CI run 48989932563, `test` leg).
 const tmpEmrg = path.join(tmp, ".emrg", "global");
 fs.mkdirSync(tmpEmrg, { recursive: true });
-fs.writeFileSync(path.join(tmpEmrg, "config.toml"),
-  `[llm]\nbase_url = "http://localhost:9999/v1"\napi_key = "test-key"\nmodel = "test-model"\n`);
 
 const origHome = process.env.HOME;
 const origUserProfile = process.env.USERPROFILE;
@@ -232,8 +228,15 @@ test("list_models → models_list", { skip: SKIP }, async () => {
   const frame = await client.sendCommandAndWait("list_models", {}, 5000);
   assert.strictEqual(frame.type, "models_list");
   assert.ok(Array.isArray(frame.models));
-  assert.ok(frame.models.some((m) => m.model === "test-model" || (m.name || "").includes("test-model")),
-    `models contain test-model: ${JSON.stringify(frame.models)}`);
+  // The frame's shape, not a value: this daemon has no profile, so the model it reports is
+  // `LlmConfig`'s default rather than one this fixture chose. Asserting the default's name
+  // here would pin a Python constant in a node test; what the round trip owes is a row with
+  // a name and a window.
+  assert.ok(frame.models.length > 0, `models are empty: ${JSON.stringify(frame.models)}`);
+  for (const m of frame.models) {
+    assert.strictEqual(typeof (m.name || m.model), "string", JSON.stringify(frame.models));
+    assert.strictEqual(typeof m.context_window, "number", JSON.stringify(frame.models));
+  }
 });
 
 test("list_agents → agents_list（空）", { skip: SKIP }, async () => {

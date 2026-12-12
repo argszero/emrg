@@ -97,18 +97,3 @@ def test_open_for_reading_is_allowed(guarded_file):
     guarded_file.touch()
     with open(guarded_file, "r", encoding="utf-8") as fh:
         assert fh.read() == ""
-
-
-def test_ensure_config_cannot_create_the_real_file(guarded_file, monkeypatch):
-    """The seam that actually writes `config.toml`, driven end to end.
-
-    `ensure_config` is the product's own creator of this file, and it writes
-    through `cfg_path.write_text` — not through the YAML seam. This is the call
-    the guard exists to stop and could not see before.
-    """
-    import emrg.config as cfg_mod
-
-    monkeypatch.setattr(cfg_mod, "config_path", lambda: guarded_file)
-    with pytest.raises(AssertionError, match=REFUSAL):
-        cfg_mod.ensure_config()
-    assert not guarded_file.exists()
