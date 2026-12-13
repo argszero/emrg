@@ -222,11 +222,11 @@ describe("LoginGate", () => {
 
   it("问得太快是在当前间隔上加一步，不是回到起点", () => {
     // 每一跳都加在同一个数上，等于没有放慢：这是固定 setInterval 撞不出答案的原因。
-    expect(nextPollDelayMs({ kind: "slow_down" }, 5000)).toBe(10000);
-    expect(nextPollDelayMs({ kind: "slow_down" }, 10000)).toBe(15000);
-    expect(nextPollDelayMs({ kind: "pending" }, 5000)).toBe(5000);
+    expect(nextPollDelayMs({ ok: false, kind: "slow_down" }, 5000)).toBe(10000);
+    expect(nextPollDelayMs({ ok: false, kind: "slow_down" }, 10000)).toBe(15000);
+    expect(nextPollDelayMs({ ok: false, kind: "pending" }, 5000)).toBe(5000);
     // 服务直接给了秒数就用它，其余照旧。
-    expect(nextPollDelayMs({ kind: "pending", retryAfter: 8 }, 5000)).toBe(8000);
+    expect(nextPollDelayMs({ ok: false, kind: "pending", retryAfter: 8 }, 5000)).toBe(8000);
     expect(nextPollDelayMs(undefined, 5000)).toBe(5000);
   });
 
