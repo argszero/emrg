@@ -44,9 +44,6 @@ const {
   annotationAllowed,
 } = require("./browser-policy");
 const { frameSessionId } = require("./frame-route");
-// issue #2774：aitokenpool 的 GitHub 账号登录。协议与 config 合并全在这个纯模块里
-// （main.js 只被 `node --check` 看、不被单测跑），这里只把 fetch 与 fs 接上去。
-const atpLogin = require("./atp_login");
 // 主题的唯一读写（issue #3013）：`[client] theme` 是唯一真源，面板上的 `system` 即 `auto`。
 const themeSetting = require("./theme_setting");
 // 配置字段清单（issue #3221）：`config-fields.json` 是唯一一份，本文件只照它校验、读回和落盘。
@@ -1363,95 +1360,6 @@ function main() {
       return { count: frame.count ?? 0, recent: frame.recent || [] };
     });
 
-    ipcMain.handle("emrg:githubStatus", async () => {
-      // Windows GCM rant Stage 2：设置页 GitHub 连接状态（daemon github_status）
-      const frame = await requireConn().sendCommandAndWait("github_status", {}, 10000);
-      return { authenticated: Boolean(frame.authenticated), user: frame.user || null };
-    });
-
-    ipcMain.handle("emrg:githubConnect", async (_e, { token }) => {
-      // Windows GCM rant Stage 2：PAT 授权 + setup-git（daemon github_connect）
-      const frame = await requireConn().sendCommandAndWait("github_connect", { token: String(token || "").trim() }, 40000);
-      return { ok: Boolean(frame.ok), user: frame.user || null, error: frame.error || null };
-    });
-
-    ipcMain.handle("emrg:githubDisconnect", async () => {
-      // Windows GCM rant Stage 2：断开 GitHub（daemon github_disconnect）
-      const frame = await requireConn().sendCommandAndWait("github_disconnect", {}, 40000);
-      return { ok: Boolean(frame.ok), error: frame.error || null };
-    });
-
-    // ── aitokenpool 账号（issue #2774）────────────────────────────
-    // 网络与写盘都在 main：renderer 是 sandbox + contextIsolation，没有网络权限
-    // （preload.js 头注释）。协议、轮询语义与 config 合并全在 atp_login.js，
-    // 那里也是「先探测后写入」唯一的实现点。
-    ipcMain.handle("emrg:atpBases", async () => atpLogin.bases());
-
-    ipcMain.handle("emrg:atpDeviceStart", async (_e, { base } = {}) => {
-      return atpLogin.startDevice({ fetchImpl: fetch, base });
-    });
-
-    ipcMain.handle("emrg:atpDevicePoll", async (_e, { base, deviceCode, currentInterval } = {}) => {
-      if (typeof deviceCode !== "string" || !deviceCode) throw new Error("invalid device code");
-      return atpLogin.pollToken({
-        fetchImpl: fetch,
-        base,
-        deviceCode,
-        currentInterval: Number(currentInterval) || 5,
-      });
-    });
-
-    ipcMain.handle("emrg:atpApply", async (_e, { base, apiKey } = {}) => {
-      // 要求 4：先用新 key 打一次受保护的 /api/models，非 200 则一个字节都不写。
-      // 顺序住在 atp_login.completeLogin 里，所以单测数的是那里的写入次数。
-      if (typeof apiKey !== "string" || !apiKey.trim()) throw new Error("invalid api key");
-      const wasRunning = Boolean(connManager?.daemonConn()?.connected);
-      const out = await atpLogin.completeLogin({
-        fetchImpl: fetch,
-        base,
-        apiKey: apiKey.trim(),
-        // The daemon is the only reader and the only writer (design §01), so the login rewrites
-        // four keys of the profile it read and sends back only those keys.
-        readConfig: async () => {
-          const read = await settingsRead();
-          return read.ok && read.loggedIn ? read.text : "";
-        },
-        writeConfig: async (text) => {
-          const read = await settingsRead();
-          const plan = settingsStore.planWrite(read, text || "");
-          if (!plan.ok || !plan.changed) return;
-          const conn = connManager?.daemonConn();
-          if (!conn || !conn.connected) return;
-          await conn.sendCommandAndWait(
-            "set_config",
-            { profile: plan.profile, set: plan.set, unset: plan.unset },
-            15000,
-          );
-        },
-      });
-      // 写完 daemon 自己重取 active profile 并原地应用（design §06），所以这里不等定时器；
-      // 从没起来过的，照 G123「首启保存 → 主动拉起」的老规矩。
-      if (out.ok && !wasRunning) await ensureConnected();
-      return out;
-    });
-
-    ipcMain.handle("emrg:githubConnectWeb", async () => {
-      // Windows GCM rant Stage 2b：device flow 启动（daemon github_connect_web）
-      const frame = await requireConn().sendCommandAndWait("github_connect_web", {}, 15000);
-      // `user` is forwarded because the daemon answers an already-authenticated request with
-      // the login and no code/url (`github_connect_web_start`'s short-circuit), and the
-      // renderer's device-flow panel reads exactly that field to say "connected" instead of
-      // reporting a failure (#2113's wiring; the field was dropped here until 2026-10-11,
-      // which made an already-connected install print "already_authenticated" as an error).
-      return {
-        ok: Boolean(frame.ok),
-        code: frame.code || null,
-        url: frame.url || null,
-        user: frame.user || null,
-        error: frame.error || null,
-      };
-    });
-
     ipcMain.handle("emrg:openExternal", async (_e, { url }) => {
       // Windows GCM rant Stage 2b：打开 device flow 授权页（默认浏览器）
       if (typeof url !== "string" || !/^https:\/\//.test(url)) return { ok: false };
@@ -1605,7 +1513,7 @@ function main() {
         15000,
       );
       if (!res || res.ok === false) {
-        return { ok: false, message: settingsStore.refusalMessage(res && res.kind) };
+        return { ok: false, message: settingsStore.refusalMessage(res && res.kind, res && res.status) };
       }
       // The daemon fetches the profile again and applies it in place, so this waits for no timer
       // and writes no local copy (design §06).
@@ -1652,20 +1560,42 @@ function main() {
       };
     }
 
-    /** One command to the daemon, or the reason no answer came back. */
+    /**
+     * One command to the daemon, or the reason no answer came back.
+     *
+     * 宿主 2026-12-13：「日志要记全面，方便报错时找原因。」配置这一屏的六个通道都从这一处
+     * 出去，所以它的失败在这里第一次有记录：哪条命令、什么 kind、花了多久。成功不记——
+     * `configState` 每几秒重读一次，记成功会把这个文件变成一份计数表。
+     */
     async function configCommand(type, payload, timeoutMs) {
+      const askedAt = Date.now();
       try {
         await ensureConnected();
-      } catch {
+      } catch (e) {
+        logger.warn(`[gui:config] ${type} → daemon_unreachable after ${Date.now() - askedAt}ms (${e?.message || e})`);
         return { ok: false, kind: "daemon_unreachable" };
       }
       const conn = connManager?.daemonConn() || null;
-      if (!conn || !conn.connected) return { ok: false, kind: "daemon_unreachable" };
+      if (!conn || !conn.connected) {
+        logger.warn(`[gui:config] ${type} → daemon_unreachable after ${Date.now() - askedAt}ms (no connection)`);
+        return { ok: false, kind: "daemon_unreachable" };
+      }
+      let frame;
       try {
-        return await conn.sendCommandAndWait(type, payload, timeoutMs);
+        frame = await conn.sendCommandAndWait(type, payload, timeoutMs);
       } catch (e) {
+        logger.warn(`[gui:config] ${type} → unreachable after ${Date.now() - askedAt}ms (${e?.message || e})`);
         return { ok: false, kind: "unreachable", message: e.message };
       }
+      // 服务的拒绝也是一次回答，带着它自己的 kind 与 detail；漏掉这一行，界面上的红字
+      // 就是这份日志里唯一没有出处的断言。
+      if (frame && frame.ok === false) {
+        logger.warn(
+          `[gui:config] ${type} → kind=${frame.kind || "(none)"} after ${Date.now() - askedAt}ms`
+            + `${frame.detail ? ` detail=${frame.detail}` : ""}`,
+        );
+      }
+      return frame;
     }
 
     ipcMain.handle("emrg:configState", async () => configState());
@@ -1681,8 +1611,15 @@ function main() {
       // 30 秒，而不是 20：daemon 自己给服务端的等待是 25 秒（remote_config
       // LOGIN_TIMEOUT_SECONDS），窗口若先放弃，就会把一次还在飞的登录报成 unreachable
       // ——这正是 #3369 在客户端与服务端之间修掉的那个赛跑，只是高了一层。
+      const askedAt = Date.now();
       const frame = await configCommand("login_start", {}, 30000);
-      if (!frame || frame.ok === false) return { ok: false, kind: (frame && frame.kind) || "unreachable" };
+      const took = Date.now() - askedAt;
+      if (!frame || frame.ok === false) {
+        // 这一次为什么没问到，`configCommand` 已经写了那一行（`[gui:config] login_start`）；
+        // 两个地方各写一遍，只会让宿主读的那份文件多一行同样的字。
+        return { ok: false, kind: (frame && frame.kind) || "unreachable" };
+      }
+      logger.info(`[gui:login] start ok user_code=${frame.user_code || ""} in ${took}ms`);
       return {
         ok: true,
         deviceCode: frame.device_code || "",
@@ -1696,14 +1633,19 @@ function main() {
     ipcMain.handle("emrg:configLoginPoll", async (_e, { deviceCode } = {}) => {
       if (typeof deviceCode !== "string" || !deviceCode) return { ok: false, kind: "bad_request" };
       // One poll per call: the timer belongs to the window that can also cancel it.
+      const askedAt = Date.now();
       const frame = await configCommand("login_poll", { device_code: deviceCode }, 30000);
+      const took = Date.now() - askedAt;
       if (!frame || frame.ok === false) {
+        // `pending` 与 `slow_down` 都走这一支，也都在 `configCommand` 里留了行——宿主按下
+        // 「继续」时服务怎么答的，只有那份文件能回答。
         return {
           ok: false,
           kind: (frame && frame.kind) || "unreachable",
           retryAfter: frame && Number.isFinite(frame.retry_after) ? frame.retry_after : null,
         };
       }
+      logger.info(`[gui:login] poll ok login=${frame.login || "(none)"} in ${took}ms`);
       return { ok: true, login: frame.login || "", migration: frame.migration ?? null };
     });
 
@@ -2553,4 +2495,7 @@ function main() {
   });
 
   process.on("uncaughtException", (e) => logger.error("[gui] uncaughtException", e));
+  // 没人接的 promise 不会走上面那一条：Electron 主进程里它默认沉进控制台，而打包后的应用
+  // 没有终端。宿主 2026-12-13 报「点了没反应」，能查下去靠的就是这一行落进 emrg-gui.log。
+  process.on("unhandledRejection", (reason) => logger.error("[gui] unhandledRejection", reason));
 }

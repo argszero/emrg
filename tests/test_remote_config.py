@@ -15,6 +15,7 @@ import json
 import os
 import re
 import stat
+import time
 from pathlib import Path
 
 import httpx
@@ -442,6 +443,115 @@ def test_the_device_code_is_returned_with_its_defaults():
     assert str(seen[0].url) == f"{rc.DEFAULT_BASE_URL}{rc.API_PREFIX}/auth/device/code"
 
 
+def test_a_service_that_could_not_reach_github_is_asked_again():
+    """Measured 2026-12-13 against app 0.1.126: three 502s at 10.1 s, then 540 ms.
+
+    The service's own words in that answer are "github did not answer usefully — try
+    again". A client that takes it as a dead login reports a wait that healed itself.
+    """
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if len(seen) == 1:
+            return httpx.Response(502, text="github did not answer usefully — try again")
+        return httpx.Response(
+            200,
+            json={
+                "device_code": "dc",
+                "user_code": "ABCD-1234",
+                "verification_uri": "https://github.com/login/device",
+            },
+        )
+
+    got = rc.request_device_code(client=client_for(handler))
+
+    assert got["device_code"] == "dc"
+    assert len(seen) == 2
+
+
+def test_a_service_that_keeps_failing_is_upstream_and_asks_until_the_budget_is_gone(
+    monkeypatch,
+):
+    """No count caps the tries; the budget does.
+
+    2026-12-13 a cap of three sat on top of a 25 s budget and answered the host's click
+    with two tries: 12 s + 12 s left 1 s, under the floor, so the third never started and
+    the screen said the login had failed. A service failing about four attempts in five
+    therefore succeeded under half the time. Retrying until the budget is spent costs the
+    same 25 s and uses all of it.
+    """
+    monkeypatch.setattr(rc, "LOGIN_RETRY_MIN_GAP_SECONDS", 0.05)
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(502, text="nope")
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.request_device_code(
+            client=client_for(handler), timeout=rc.LOGIN_RETRY_FLOOR_SECONDS + 1.0
+        )
+
+    # `upstream`, not `bad_response`: the request was right, the service's own GitHub call
+    # was not, and the screen has a different sentence for each.
+    assert caught.value.kind == "upstream"
+    assert caught.value.status == 502
+    # More than the old cap of three: the loop stops because the budget is spent, not
+    # because a count ran out.
+    assert len(calls) > 3
+    # And not a tight loop either: every retry reaches the service's own GitHub call,
+    # which answered 429 on 2026-12-13 when they arrived too fast.
+    assert len(calls) < 200
+
+
+def test_a_failure_that_already_took_longer_than_the_gap_waits_for_nothing():
+    """A 502 that cost 10 s has already spaced itself; waiting again only burns budget."""
+    started = time.monotonic()
+    rc._gap_before_retry(time.monotonic() - rc.LOGIN_RETRY_MIN_GAP_SECONDS - 1.0, 12.0)
+
+    assert time.monotonic() - started < 0.05
+
+
+def test_the_retry_gap_does_not_spend_the_room_a_retry_needs():
+    """The pause is capped near the floor: spending it would end the login it exists for."""
+    left = rc.LOGIN_RETRY_FLOOR_SECONDS + 0.1
+    started = time.monotonic()
+    rc._gap_before_retry(started, left)
+
+    waited = time.monotonic() - started
+    assert waited > 0.0
+    assert waited < rc.LOGIN_RETRY_FLOOR_SECONDS
+
+
+def test_an_answer_is_never_asked_again():
+    """404 is the service saying it has no login half — a second ask says it twice."""
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(404, text="no such page")
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.request_device_code(client=client_for(handler))
+
+    assert caught.value.kind == "not_offered"
+    assert len(calls) == 1
+
+
+def test_a_poll_whose_request_timed_out_is_asked_again():
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            raise httpx.TimeoutException("no answer")
+        return httpx.Response(200, json={"token": "tok-9"})
+
+    assert rc.poll_device_token("dc", client=client_for(handler)).token == "tok-9"
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize(
     "body",
     [{}, {"device_code": "dc"}, {"device_code": "", "user_code": "u", "verification_uri": "v"}],
@@ -463,8 +573,30 @@ def test_the_poll_answers_the_token_and_nothing_else():
         seen.append(request)
         return httpx.Response(200, json={"token": "tok-9"})
 
-    assert rc.poll_device_token("dc", client=client_for(handler)) == "tok-9"
+    assert rc.poll_device_token("dc", client=client_for(handler)).token == "tok-9"
     assert json.loads(seen[0].content) == {"device_code": "dc"}
+
+
+def test_a_granted_token_carries_the_account_the_service_named():
+    """The service answers the key and the login together: ``{"token", "login", "user_id"}``.
+
+    Dropped here, the key file's ``login`` became a literal ``""``, so the settings screen
+    and the login log could not say which account the machine was on — and the log line for
+    a login that had just succeeded read as if nothing had been read.
+    """
+    handler = lambda request: httpx.Response(200, json={"token": "tok-9", "login": "argszero"})
+
+    got = rc.poll_device_token("dc", client=client_for(handler))
+
+    assert got.token == "tok-9"
+    assert got.login == "argszero"
+
+
+def test_a_grant_with_no_account_name_answers_none_rather_than_inventing_one():
+    """An older service may answer a bare token; the frame then says nothing was given."""
+    handler = lambda request: httpx.Response(200, json={"token": "tok-9"})
+
+    assert rc.poll_device_token("dc", client=client_for(handler)).login == ""
 
 
 @pytest.mark.parametrize(
@@ -492,6 +624,24 @@ def test_a_200_that_says_pending_is_a_step_of_the_login_not_a_failure():
 
     assert caught.value.kind == "pending"
     assert caught.value.retry_after == 6.0
+
+
+def test_a_200_that_answers_slow_down_is_not_a_plain_pending():
+    """The service passing on GitHub's ``slow_down`` says this client is asking too fast.
+
+    Folded into ``pending`` the frame read exactly like a healthy wait, so a client on a fixed
+    interval kept colliding: measured 2026-12-13, five ``slow_down`` answers in twenty seconds
+    while the host had already approved the code in the browser.
+    """
+    handler = lambda request: httpx.Response(
+        200, json={"pending": True, "slow_down": True, "interval": 5}
+    )
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.poll_device_token("dc", client=client_for(handler))
+
+    assert caught.value.kind == "slow_down"
+    assert caught.value.retry_after == 5.0
 
 
 def test_a_200_carrying_neither_a_token_nor_pending_is_still_a_bad_response():
@@ -701,7 +851,8 @@ def test_set_config_defaults_to_the_profile_this_machine_runs():
         ({"unset": "llm.model"}, "unset is not a list"),
         ({"set": {"": 1}}, "an empty key path"),
         ({"set": {"llm..model": "x"}}, "an empty segment"),
-        ({"set": {"llm.models": [{"name": "x"}]}}, "a nested value, not a leaf"),
+        ({"set": {"llm": {"model": "x"}}}, "a nested value, not a leaf"),
+        ({"set": {"llm.models": [{"name": "x"}, "y"]}}, "a mixed array is not one shape"),
         ({"set": {}}, "no key named"),
         ({"profile": 4, "set": {"llm.model": "x"}}, "profile is not a name"),
     ],
@@ -859,15 +1010,17 @@ def test_login_start_names_a_service_with_no_client_id():
 def test_login_poll_writes_the_key_file_and_answers_who_logged_in():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/device/token"):
-            return httpx.Response(200, json={"token": "tok-9"})
+            return httpx.Response(200, json={"token": "tok-9", "login": "argszero"})
         return httpx.Response(200, json=config_reply())
 
     got = rc.command_login_poll("dc", client=client_for(handler))
 
     assert got["ok"] is True
+    assert got["login"] == "argszero", "the frame names the account the service named"
     assert "token" not in got, "the key travelled in a frame any client may ask for"
     written = rc.read_auth()
     assert written is not None and written.token == "tok-9"
+    assert written.login == "argszero", "the key file carries the account, not an empty string"
     assert written.machine_id, "a login gives this machine the id its selection is keyed by"
 
 
@@ -1076,3 +1229,45 @@ def test_a_machine_that_has_not_logged_in_keeps_its_file_for_the_next_login(tmp_
 
     assert got is None
     assert local.exists(), "not being logged in is not a reason to lose the file"
+
+
+def test_a_table_array_is_a_leaf_the_service_can_write():
+    """``[[llm.models]]`` is one field on the settings page, so it travels as one path.
+
+    2026-12-13: the daemon answered `bad_request` for exactly this shape — its own leaf check
+    admitted arrays of scalars only — while the service builds an array of tables out of the
+    same JSON (`array_item` takes objects and refuses a mixed array). The settings page showed
+    that refusal as "the configuration service refused one of these keys", named the wrong
+    side, and the model list was not stored.
+    """
+    assert rc._is_leaf([{"name": "a", "vision": True}, {"name": "b"}]) is True
+    assert rc._is_leaf(["a", "b"]) is True
+    assert rc._is_leaf([]) is True, "an empty array is how every model is removed"
+    assert rc._is_leaf([{"name": "a"}, "x"]) is False, "a mixed array is neither shape"
+    assert rc._is_leaf({"name": "a"}) is False, "an object is not a value at a path"
+
+
+def test_set_config_sends_a_table_array_instead_of_refusing_it(monkeypatch):
+    """The key the check admits has to reach the request, or the check proves nothing."""
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(200, json={"rev": 8})
+
+    monkeypatch.setattr(rc, "_logged_in", lambda *, client=None: (auth(), None))
+
+    got = rc.command_set_config(
+        {
+            "profile": "p",
+            "set": {"llm.models": [{"name": "a", "vision": True}, {"name": "b"}]},
+            "unset": [],
+        },
+        client=client_for(handler),
+    )
+
+    assert got == {"ok": True, "profile": "p", "rev": 8}
+    assert json.loads(asked[0].content)["set"]["llm.models"] == [
+        {"name": "a", "vision": True},
+        {"name": "b"},
+    ]

@@ -1,20 +1,19 @@
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { useI18n, setLocale, type Locale } from "../lib/i18n";
 import { dialogReducer, initialDialogState, type ConfirmRequest } from "../lib/dialog";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { GithubDeviceDialog } from "./GithubDeviceDialog";
-import { AtpLoginDialog } from "./AtpLoginDialog";
 import type { UpdateCheckReading } from "../lib/daemonBridge";
+// 配置列表的读数与未配置那道门读的是同一条通道，所以只有一份形状（`ConfigState`）。
+import type { ConfigState } from "./LoginGate";
 
 /**
  * SettingsPanel — Batch 5 slice 6：设置面板接线（vanilla dialogs.js showSettings/
  * saveSettings/renderModelList 语义；类名与 vanilla CSS 一致：.panel-tabs/.panel-tab/
  * .panel-tab-body/.settings-group/.model-item/.model-form/.theme-options）。
  *
- * - 数据经 window.emrg 加载（getSettings/saveSettings/githubStatus/githubConnect/
- *   githubDisconnect）；window.emrg 缺失（jsdom / 未接 preload）时降级为表单直显、
- *   保存 no-op —— 与 DialogHost 同款降级策略。
- * - 五个 tab：模型服务 / GitHub / 外观 / 语言 / 关于；model tab 支持
+ * - 数据经 window.emrg 加载（getSettings/saveSettings 与配置通道）；window.emrg 缺失
+ *   （jsdom / 未接 preload）时降级为表单直显、保存 no-op —— 与 DialogHost 同款降级策略。
+ * - 五个 tab：模型服务 / 沙箱 / 外观 / 快捷键 / 关于；model tab 支持配置（profile）切换、
  *   默认模型 + [[llm.models]] 增删改设默认（vanilla renderModelList/saveModelForm 对等）。
  * - 主题三选（vanilla applyTheme 对等：data-theme attr）；语言选择（i18n setLocale）。
  */
@@ -80,25 +79,6 @@ interface GetSettingsResult {
   fields?: ConfigFieldEntry[];
 }
 
-interface DeviceFlow {
-  open: boolean;
-  code: string | null;
-  url: string | null;
-  waiting: boolean;
-  error: string | null;
-}
-
-/** aitokenpool 登录对话框的状态（issue #2774）：轮询间隔由服务端给，所以它在这里。 */
-interface AtpFlow {
-  open: boolean;
-  code: string | null;
-  url: string | null;
-  waiting: boolean;
-  error: string | null;
-  deviceCode: string;
-  interval: number;
-}
-
 /** one row of the daemon's `recent` list (`evolution_summary`) */
 export interface RecentImprovement {
   timestamp?: string;
@@ -107,46 +87,27 @@ export interface RecentImprovement {
   operations?: string[];
 }
 
-/** device flow 轮询间隔（daemon 侧 gh 进程 300s 超时会自行退出） */
-export const DEVICE_POLL_MS = 2000;
-
-/** SettingsPanel 用到的 preload 桥方法（与 preload.js 通道对齐） */
+/**
+ * SettingsPanel 用到的 preload 桥方法（与 preload.js 通道对齐）。
+ *
+ * 这里曾经还有 GitHub 与 aitokenpool 两条「用 GitHub 账号登录」的通道。0.3.106 之后登录只有
+ * 一处——服务自己那条设备码流程（未配置那道门与这里的配置区块），所以那两条连同它们的
+ * 对话框、主进程通道一起删了：留着它们，界面就又在问同一件事第三遍。
+ */
 interface EmrgBridge {
   getSettings(): Promise<GetSettingsResult>;
   saveSettings(cfg: unknown): Promise<unknown>;
-  githubStatus(): Promise<{ authenticated?: boolean; user?: string | null }>;
-  githubConnect(p: { token: string }): Promise<{ ok?: boolean; user?: string; error?: string }>;
-  githubConnectWeb(): Promise<{ ok?: boolean; code?: string | null; url?: string | null; user?: string | null; error?: string | null }>;
-  githubDisconnect(): Promise<unknown>;
-  /** issue #2774：服务地址有几处由 main 说，界面不另存一份常量。 */
-  atpBases?(): Promise<{ default?: string; alternatives?: string[] }>;
-  atpDeviceStart?(p: { base: string }): Promise<{
-    ok?: boolean;
-    deviceCode?: string;
-    userCode?: string;
-    verificationUri?: string;
-    expiresIn?: number;
-    interval?: number;
-    error?: string;
-    status?: number;
-  }>;
-  atpDevicePoll?(p: { base: string; deviceCode: string; currentInterval: number }): Promise<{
-    status?: string;
-    apiKey?: string;
-    login?: string;
-    interval?: number;
-    httpStatus?: number;
-  }>;
-  atpApply?(p: { base: string; apiKey: string }): Promise<{
-    ok?: boolean;
-    model?: string;
-    contextWindow?: number | null;
-    baseUrl?: string;
-    error?: string;
-    status?: number;
-    unreachable?: boolean;
-  }>;
   openExternal(p: { url: string }): Promise<unknown>;
+  /**
+   * 这台机器上的配置（profile）：列出、切换、新建。
+   *
+   * Preload 里这三条通道早就有（未配置那道门用它走完了第二步），但设置页一直没有入口，
+   * 于是登录成功、填完 Key 之后想换一个配置只能改文件。通道缺失时界面照实说不提供，
+   * 不画一个按不动的控件。
+   */
+  configState?(): Promise<ConfigState | null>;
+  configSwitchProfile?(p: { name: string }): Promise<{ ok?: boolean; kind?: string; active?: string } | null>;
+  configCreateProfile?(p: { name: string }): Promise<{ ok?: boolean; kind?: string; active?: string } | null>;
   taskTemplateList(): Promise<TemplateRec[]>;
   taskTemplateCreate(p: { name: string; prompt: string }): Promise<unknown>;
   taskTemplateUpdate(p: { name: string; prompt: string }): Promise<unknown>;
@@ -281,10 +242,10 @@ export function recentText(it: RecentImprovement): string {
  * The five sections, in the prototype's order (issue #2986).
  *
  * The page used to offer six tabs, two of them — GitHub and language — that the
- * prototype does not have. Dropping them outright would have removed a reachable
- * feature, so the connection UI moved under *about* and the language selector under
- * *appearance*, where both belong; what the prototype fixes is the tab names the host
- * navigates by, and those are now exactly these five.
+ * prototype does not have. The language selector moved under *appearance*, where it
+ * belongs; the GitHub connection UI lived under *about* until 0.3.106 removed it, because
+ * signing in with a GitHub account is now the service's own one device-code flow and a
+ * third entry point for the same act only asked the host again.
  */
 const TABS: { id: SettingsTab; labelKey: string }[] = [
   { id: "model", labelKey: "settings.tabModel" },
@@ -392,16 +353,6 @@ export function SettingsPanel({
   // 语言三选里存的是哪个（""=跟随系统）。**只**给按钮的选中态用：真正的显示语言归 i18n，
   // 而「跟随系统」时生效语言可能是 zh 也可能是 en，拿生效语言画选中态会把两个都点亮（issue #3255）。
   const [lang, setLang] = useState<string>("");
-  const [github, setGithub] = useState<{ authenticated: boolean; user: string | null } | null>(null);
-  const [githubToken, setGithubToken] = useState("");
-  const [device, setDevice] = useState<DeviceFlow | null>(null);
-  // aitokenpool 账号（issue #2774）：atpBase 从 main 的地址表来，atp 是对话框状态
-  const [atpBase, setAtpBase] = useState("");
-  const [atpBases, setAtpBases] = useState<string[]>([]);
-  const [atp, setAtp] = useState<AtpFlow | null>(null);
-  // 覆盖确认的答案（askReplaceKey 的 resolve）。ConfirmDialog 的取消/ESC 只走 onDismiss，
-  // 所以取消也要能从那里回到这里——否则按钮放下去了、promise 永远不落地。
-  const pendingConfirm = useRef<((ok: boolean) => void) | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   // 重启守护进程（rant 2026-11-22T13:43:13）：升级提示缺席时宿主没有别的重启入口，
@@ -430,36 +381,143 @@ export function SettingsPanel({
   // 「没有记录」（`recent` 为 []）是两件事，空态文案说的是后者。
   const [recent, setRecent] = useState<RecentImprovement[] | null>(null);
   const [recentFailed, setRecentFailed] = useState(false);
+  // 这台机器上的配置（profile）：`null` 是「还没读到」，读失败是另一种答案——用一个空列表
+  // 冒充「一个都没有」，正是把两种不同的话说成一句。
+  const [profileState, setProfileState] = useState<ConfigState | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [newProfile, setNewProfile] = useState("");
+  const [profileMsg, setProfileMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   // 删除确认（lib/dialog reducer + ConfirmDialog，vanilla showConfirm 对等）
   const [dialogState, dispatch] = useReducer(dialogReducer, initialDialogState);
+  // 覆盖确认的答案（askReplaceKey 的 resolve）。ConfirmDialog 的取消/ESC 只走 onDismiss，
+  // 所以取消也要能从那里回到这里——否则按钮放下去了、promise 永远不落地。
+  const pendingConfirm = useRef<((ok: boolean) => void) | null>(null);
+
+  /**
+   * 读这一页的值：Key、接口地址、模型、主题、语言、自动控件。
+   *
+   * 从挂载时的 effect 里提出来，是因为它现在有两个调用者：打开面板，以及**切换配置之后**。
+   * 切换换掉的正是这一页显示的那些值，不重读就把上一个配置的 Key 当成这个配置的。
+   */
+  const loadSettings = useCallback(async () => {
+    const b = bridge();
+    if (!b?.getSettings) return;
+    try {
+      const s = await b.getSettings();
+      setApiKey(s.apiKey || "");
+      setBaseUrl(s.baseUrl || "");
+      setDefaultName(s.model || "");
+      setTheme(s.theme || "system");
+      setLang(s.lang || "");
+      setExtraModels(
+        (s.modelDetails || []).map((m) => ({
+          name: m.name || "",
+          model: m.model && m.model !== m.name ? m.model : "",
+          vision: Boolean(m.vision),
+        })),
+      );
+      setFields(Array.isArray(s.fields) ? s.fields : []);
+      applyTheme(s.theme || "system");
+      // 语言持久化（rant 22:22:50）：config.toml 有 lang → 应用；""（跟随系统/旧配置）→ 不动
+      if (s.lang) setLocale(s.lang as "" | Locale);
+    } catch (e) {
+      setMsg({ kind: "err", text: t("settings.readFailed", { msg: (e as Error).message }) });
+    }
+  }, [t]);
+
+  /** 读这台机器上有哪些配置、当前用哪一个。读不到是另一种答案，不画成「一个都没有」。 */
+  const loadProfiles = useCallback(async () => {
+    const b = bridge();
+    if (!b?.configState) {
+      setProfileError("no_channel");
+      return;
+    }
+    try {
+      const st = await b.configState();
+      if (!st) {
+        setProfileError("no_answer");
+        return;
+      }
+      setProfileState(st);
+      setProfileError(st.ok ? null : st.kind || "unknown");
+    } catch (e) {
+      setProfileError(String((e as Error)?.message || e));
+    }
+  }, []);
 
   // 打开 settings 面板 → 加载设置（vanilla showSettings）
   useEffect(() => {
-    const b = bridge();
-    if (!b?.getSettings) return;
-    b.getSettings()
-      .then((s) => {
-        setApiKey(s.apiKey || "");
-        setBaseUrl(s.baseUrl || "");
-        setDefaultName(s.model || "");
-        setTheme(s.theme || "system");
-        setLang(s.lang || "");
-        setExtraModels(
-          (s.modelDetails || []).map((m) => ({
-            name: m.name || "",
-            model: m.model && m.model !== m.name ? m.model : "",
-            vision: Boolean(m.vision),
-          })),
-        );
-        setFields(Array.isArray(s.fields) ? s.fields : []);
-        applyTheme(s.theme || "system");
-        // 语言持久化（rant 22:22:50）：config.toml 有 lang → 应用；""（跟随系统/旧配置）→ 不动
-        if (s.lang) setLocale(s.lang as "" | Locale);
-      })
-      .catch((e: Error) => setMsg({ kind: "err", text: t("settings.readFailed", { msg: e.message }) }));
-    void refreshGithubStatus();
+    void loadSettings();
+    void loadProfiles();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** 换一个配置。daemon 就地应用，界面随后把这一页的值与配置列表都重读一遍。 */
+  const switchProfile = useCallback(
+    async (name: string) => {
+      const b = bridge();
+      if (!b?.configSwitchProfile) {
+        setProfileMsg({ kind: "err", text: t("settings.profileNoChannel") });
+        return;
+      }
+      setBusy(true);
+      setProfileMsg(null);
+      try {
+        const res = await b.configSwitchProfile({ name });
+        if (!res || res.ok === false) {
+          setProfileMsg({
+            kind: "err",
+            text: t("settings.profileSwitchFailed", { kind: (res && res.kind) || "unknown" }),
+          });
+          return;
+        }
+        setProfileMsg({ kind: "ok", text: t("settings.profileSwitched", { name: res.active || name }) });
+        await loadProfiles();
+        await loadSettings();
+      } catch (e) {
+        setProfileMsg({
+          kind: "err",
+          text: t("settings.profileSwitchFailed", { kind: String((e as Error)?.message || e) }),
+        });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [loadProfiles, loadSettings, t],
+  );
+
+  /** 新建一个配置并切过去。名字留空时主进程用 `default`（服务自己的默认名）。 */
+  const createProfile = useCallback(async () => {
+    const b = bridge();
+    if (!b?.configCreateProfile) {
+      setProfileMsg({ kind: "err", text: t("settings.profileNoChannel") });
+      return;
+    }
+    setBusy(true);
+    setProfileMsg(null);
+    try {
+      const res = await b.configCreateProfile({ name: newProfile.trim() });
+      if (!res || res.ok === false) {
+        setProfileMsg({
+          kind: "err",
+          text: t("settings.profileCreateFailed", { kind: (res && res.kind) || "unknown" }),
+        });
+        return;
+      }
+      const made = res.active || newProfile.trim();
+      setNewProfile("");
+      setProfileMsg({ kind: "ok", text: t("settings.profileCreated", { name: made }) });
+      await loadProfiles();
+      await loadSettings();
+    } catch (e) {
+      setProfileMsg({
+        kind: "err",
+        text: t("settings.profileCreateFailed", { kind: String((e as Error)?.message || e) }),
+      });
+    } finally {
+      setBusy(false);
+    }
+  }, [loadProfiles, loadSettings, newProfile, t]);
 
   // templates tab 激活 → 加载类型列表（vanilla initTaskManagement 每次打开刷新）
   useEffect(() => {
@@ -486,17 +544,6 @@ export function SettingsPanel({
       // 两者不能共用一句文案（会让人以为演化从未发生）。
       setRecent(null);
       setRecentFailed(true);
-    }
-  }
-
-  async function refreshGithubStatus() {
-    const b = bridge();
-    if (!b?.githubStatus) return;
-    try {
-      const s = await b.githubStatus();
-      setGithub({ authenticated: Boolean(s.authenticated), user: s.user || null });
-    } catch {
-      setGithub({ authenticated: false, user: null });
     }
   }
 
@@ -648,89 +695,6 @@ export function SettingsPanel({
     }
   }
 
-  // ── github tab ────────────────────────────
-  async function connectGithub() {
-    const b = bridge();
-    if (!b?.githubConnect) return;
-    setBusy(true);
-    try {
-      const res = await b.githubConnect({ token: githubToken });
-      if (res.ok) {
-        setMsg({ kind: "ok", text: t("settings.githubConnected", { user: res.user || "" }) });
-        setGithub({ authenticated: true, user: res.user || null });
-        setGithubToken("");
-      } else {
-        setMsg({ kind: "err", text: t("settings.githubConnectFailed", { msg: res.error || t("app.unknownError") }) });
-      }
-    } catch (e: unknown) {
-      setMsg({ kind: "err", text: t("settings.githubConnectFailed", { msg: (e as Error).message }) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function disconnectGithub() {
-    const b = bridge();
-    if (!b?.githubDisconnect) return;
-    setBusy(true);
-    try {
-      await b.githubDisconnect();
-      setMsg({ kind: "ok", text: t("settings.githubDisconnected") });
-      setGithub({ authenticated: false, user: null });
-    } catch (e: unknown) {
-      setMsg({ kind: "err", text: t("settings.githubDisconnectFailed", { msg: (e as Error).message }) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  /** PAT-free login: the daemon starts `gh auth login --web` and hands back the one-time code
-   *  and URL; the dialog below shows them. Issue #2113 — the whole chain existed, including
-   *  this dialog component, and no module rendered it, so the only way in was a pasted token. */
-  async function startDeviceLogin() {
-    const b = bridge();
-    if (!b?.githubConnectWeb) return;
-    setBusy(true);
-    try {
-      const res = await b.githubConnectWeb();
-      if (res.ok && res.code && res.url) {
-        setDevice({ open: true, code: res.code, url: res.url, waiting: true, error: null });
-      } else if (res.ok && res.user) {
-        // daemon short-circuits when already authenticated
-        setGithub({ authenticated: true, user: res.user });
-        setMsg({ kind: "ok", text: t("settings.githubConnected", { user: res.user }) });
-      } else {
-        setMsg({ kind: "err", text: t("settings.githubConnectFailed", { msg: res.error || t("app.unknownError") }) });
-      }
-    } catch (e: unknown) {
-      setMsg({ kind: "err", text: t("settings.githubConnectFailed", { msg: (e as Error).message }) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  // While the dialog waits, poll github_status — the daemon never pushes a device-flow result.
-  useEffect(() => {
-    if (!device?.open || !device.waiting) return;
-    const b = bridge();
-    if (!b?.githubStatus) return;
-    const timer = setInterval(() => {
-      void b
-        .githubStatus()
-        .then((s) => {
-          if (!s.authenticated) return;
-          setDevice(null);
-          setGithub({ authenticated: true, user: s.user || null });
-          setMsg({ kind: "ok", text: t("settings.githubConnected", { user: s.user || "" }) });
-        })
-        .catch(() => {
-          /* a failed poll is not a failure of the flow; the next tick asks again */
-        });
-    }, DEVICE_POLL_MS);
-    return () => clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [device?.open, device?.waiting]);
-
   /** 重启守护进程（rant 2026-11-22T13:43:13）。成功时 GUI 会自己 relaunch，本组件随即
    *  卸载——所以 `restarting` 不在这里复位：按钮停在“正在重启”，直到窗口换掉为止。 */
   async function handleRestartDaemon() {
@@ -768,198 +732,12 @@ export function SettingsPanel({
     }
   }
 
-  function openDeviceUrl() {
-    const b = bridge();
-    if (!b?.openExternal || !device?.url) return;
-    void b.openExternal({ url: device.url });
-  }
-
-  /** Dismissing only hides the dialog: the daemon's gh process is reclaimed by its own 300 s
-   *  timeout, and no IPC channel exposes `github_connect_web`'s cancel. */
-  function dismissDevice() {
-    setDevice(null);
-  }
-
-  // ── aitokenpool 账号（issue #2774）──────────────────────
-  /** 服务地址表由 main 给（atp_login.js 是唯一声明点）；读不到也不用挡路——
-   *  没有它照样能填 API Key，登录按钮点了会自己报「连不上」。 */
-  useEffect(() => {
-    const b = bridge();
-    if (!b?.atpBases) return;
-    b.atpBases()
-      .then((r) => {
-        const def = r?.default || "";
-        const alts = Array.isArray(r?.alternatives) ? r.alternatives : [];
-        setAtpBases([...(def ? [def] : []), ...alts]);
-        setAtpBase((cur) => cur || def);
-      })
-      .catch(() => {
-        /* a failed read is not a failure: the flow reports its own errors */
-      });
-  }, []);
-
-  /** 四种失败各自说下一步（要求 11）——只显示「失败」不算回答。 */
-  function atpStartError(error: string | undefined, status: number | undefined): string {
-    if (error === "not_enabled") return t("settings.atpNotEnabled");
-    if (error === "unreachable") return t("settings.atpUnreachable", { base: atpBase });
-    return t("settings.atpFailUnknown", { msg: error || String(status ?? "") });
-  }
-
-  function atpPollError(status: string): string {
-    if (status === "expired") return t("settings.atpExpired");
-    if (status === "denied") return t("settings.atpDenied");
-    if (status === "unreachable") return t("settings.atpUnreachable", { base: atpBase });
-    return t("settings.atpFailUnknown", { msg: status });
-  }
-
-  async function startAtpLogin() {
-    const b = bridge();
-    if (!b?.atpDeviceStart) return;
-    setBusy(true);
-    try {
-      const res = await b.atpDeviceStart({ base: atpBase });
-      if (!res?.ok) {
-        setMsg({ kind: "err", text: atpStartError(res?.error, res?.status) });
-        return;
-      }
-      setAtp({
-        open: true,
-        code: res.userCode || null,
-        url: res.verificationUri || null,
-        waiting: true,
-        error: null,
-        deviceCode: String(res.deviceCode || ""),
-        interval: Number(res.interval) > 0 ? Number(res.interval) : 5,
-      });
-    } catch {
-      setMsg({ kind: "err", text: t("settings.atpUnreachable", { base: atpBase }) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  /** 一步一问：间隔归服务端（要求 3），429 换间隔后用户看不到任何东西。 */
-  useEffect(() => {
-    if (!atp?.open || !atp.waiting || !atp.deviceCode) return;
-    const b = bridge();
-    const poll = b?.atpDevicePoll;
-    if (!poll) return;
-    let stopped = false;
-    const timer = setInterval(
-      () => {
-        void poll({ base: atpBase, deviceCode: atp.deviceCode, currentInterval: atp.interval })
-          .then((res) => {
-            if (stopped) return;
-            const status = res?.status || "bad_response";
-            if (status === "pending") return;
-            if (status === "slow_down") {
-              const next = Number(res?.interval) > 0 ? Number(res.interval) : atp.interval;
-              setAtp((cur) => (cur ? { ...cur, interval: next } : cur));
-              return;
-            }
-            if (status === "ok") {
-              void finishAtpLogin(res?.apiKey || "", res?.login || "");
-              return;
-            }
-            setAtp((cur) => (cur ? { ...cur, waiting: false, error: atpPollError(status) } : cur));
-          })
-          .catch(() => {
-            /* one failed poll is not a failed flow: the next tick asks again */
-          });
-      },
-      Math.max(1, atp.interval) * 1000,
-    );
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [atp?.open, atp?.waiting, atp?.deviceCode, atp?.interval, atpBase]);
-
-  /** 覆盖确认：resolve(false) 的路径**一次写入调用都不发**（验收 2 数的是调用次数）。 */
-  function askReplaceKey(): Promise<boolean> {
-    return new Promise((resolve) => {
-      pendingConfirm.current = resolve;
-      const request: ConfirmRequest = {
-        title: t("settings.atpConfirmTitle"),
-        message: t("settings.atpConfirmBody"),
-        okText: "settings.atpConfirmOk",
-        danger: false,
-        onOk: () => {
-          pendingConfirm.current = null;
-          resolve(true);
-        },
-      };
-      dispatch({ type: "open-confirm", payload: request });
-    });
-  }
-
   /** ConfirmDialog 的取消/ESC 都从这里出去，所以它也是那条 promise 的落地点。 */
   function closeConfirm() {
     const answer = pendingConfirm.current;
     pendingConfirm.current = null;
     dispatch({ type: "close-confirm" });
     answer?.(false);
-  }
-
-  async function finishAtpLogin(newKey: string, login: string) {
-    // 要求 8：正在用的 key 非空 → 先说清这会替换它；取消则零写入
-    if (newKey.trim() && apiKey.trim()) {
-      const go = await askReplaceKey();
-      if (!go) {
-        setAtp(null);
-        return;
-      }
-    }
-    const b = bridge();
-    if (!b?.atpApply) return;
-    setBusy(true);
-    try {
-      const res = await b.atpApply({ base: atpBase, apiKey: newKey });
-      if (!res?.ok) {
-        const text =
-          res?.error === "probe_failed"
-            ? res.unreachable
-              ? t("settings.atpUnreachable", { base: atpBase })
-              // 状态码没有来源时不写数字：`?? 0` 会把"没量到"印成 HTTP 0，那是编的读数。
-              : t("settings.atpProbeFailed", { status: res?.status == null ? "—" : String(res.status) })
-            : t("settings.atpFailUnknown", { msg: res?.error || "" });
-        setAtp((cur) => (cur ? { ...cur, waiting: false, error: text } : cur));
-        setMsg({ kind: "err", text });
-        return;
-      }
-      const model = res.model || "";
-      // 要求 9：三个字段回填进现有表单。配置文件**已经写好了**，不再经 saveSettings
-      // 写第二遍——第二次写只会多一个出错的机会，不会多一个字节的事实。
-      setApiKey(newKey);
-      setBaseUrl(res.baseUrl || "");
-      if (model) {
-        setDefaultName(model);
-        setExtraModels((prev) =>
-          prev.some((m) => m.name === model)
-            ? prev.map((m) => (m.name === model ? { ...m, model: m.model || model } : m))
-            : [...prev, { name: model, model, vision: false }],
-        );
-      }
-      setAtp(null);
-      setMsg({ kind: "ok", text: t("settings.atpReady", { user: login || "", model }) });
-    } catch (e: unknown) {
-      const text = t("settings.atpFailUnknown", { msg: (e as Error).message });
-      setAtp((cur) => (cur ? { ...cur, waiting: false, error: text } : cur));
-      setMsg({ kind: "err", text });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function openAtpUrl() {
-    const b = bridge();
-    if (!b?.openExternal || !atp?.url) return;
-    void b.openExternal({ url: atp.url });
-  }
-
-  function dismissAtp() {
-    setAtp(null);
   }
 
   // ── templates tab（自定义任务类型管理，vanilla dialogs.js 语义） ──
@@ -1068,37 +846,89 @@ export function SettingsPanel({
         {/* ── 模型服务 ── */}
         {tab === "model" && (
           <div className="panel-tab-body" data-settings-body="model" data-testid="settings-body-model">
+            {/* 这台机器一次用一个配置（profile）。登录卡走完第二步之后，这里是唯一的入口：
+                0.3.105 之前设置里一处也没有，换配置只能改文件。 */}
+            <div className="settings-group" data-testid="settings-profiles">
+              <div className="settings-group-title">{t("settings.profileTitle")}</div>
+              {profileError ? (
+                <div className="hint" data-testid="settings-profiles-failed">
+                  {profileError === "no_channel"
+                    ? t("settings.profileNoChannel")
+                    : t("settings.profileFailed", { kind: profileError })}
+                </div>
+              ) : profileState === null ? (
+                <div className="hint" data-testid="settings-profiles-loading">
+                  {t("settings.profileLoading")}
+                </div>
+              ) : !profileState.loggedIn ? (
+                <div className="hint" data-testid="settings-profiles-loggedout">
+                  {t("settings.profileNotLoggedIn")}
+                </div>
+              ) : (
+                <>
+                  <div className="hint" data-testid="settings-profile-active">
+                    {t("settings.profileActive", {
+                      name: profileState.active || t("dlg.notConfigured"),
+                    })}
+                  </div>
+                  <div className="hint" style={{ marginTop: 4 }}>
+                    {t("settings.profileHint")}
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+                    {profileState.profiles.length === 0 ? (
+                      <div className="hint" data-testid="settings-profiles-empty">
+                        {t("settings.profileNone")}
+                      </div>
+                    ) : (
+                      profileState.profiles.map((p) => (
+                        <button
+                          key={p.name}
+                          type="button"
+                          className={`btn${p.name === profileState.active ? " btn-primary" : ""}`}
+                          data-testid={`settings-profile-${p.name}`}
+                          disabled={busy || p.name === profileState.active}
+                          onClick={() => void switchProfile(p.name)}
+                        >
+                          {p.name}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                  <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                    <input
+                      type="text"
+                      data-testid="settings-profile-new"
+                      aria-label={t("settings.profileNewName")}
+                      placeholder={t("settings.profileCreatePlaceholder")}
+                      value={newProfile}
+                      onChange={(e) => setNewProfile(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn"
+                      data-testid="settings-profile-create"
+                      disabled={busy}
+                      onClick={() => void createProfile()}
+                    >
+                      {t("settings.profileCreate")}
+                    </button>
+                  </div>
+                  {profileMsg ? (
+                    <div
+                      className={`settings-msg ${profileMsg.kind}`}
+                      data-testid="settings-profile-msg"
+                      style={{ marginTop: 6 }}
+                    >
+                      {profileMsg.text}
+                    </div>
+                  ) : null}
+                </>
+              )}
+            </div>
             <div className="settings-group">
-              <div className="settings-group-title" data-testid="atp-account">
-                {t("settings.atpTitle")}
-              </div>
-              <div className="hint" data-testid="atp-hint">
-                {t("settings.atpHint")}
-              </div>
-              <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 8, flexWrap: "wrap" }}>
-                {/* 换地址只是换下一次登录打哪儿，不触发登录（要求 10） */}
-                <select
-                  data-testid="atp-base"
-                  aria-label={t("settings.atpBase")}
-                  value={atpBase}
-                  onChange={(e) => setAtpBase(e.target.value)}
-                >
-                  {atpBases.map((b) => (
-                    <option key={b} value={b}>
-                      {b.replace(/^https:\/\//, "")}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  data-testid="atp-signin"
-                  disabled={busy}
-                  onClick={startAtpLogin}
-                >
-                  {t("settings.atpSignIn")}
-                </button>
-              </div>
+              {/* 「用 GitHub 登录」那块（aitokenpool）在 0.3.106 删了：登录只有服务自己那一条
+                  设备码流程，配置里的 Key 与服务地址由它带下来，这一页只负责改值。 */}
+              <div className="settings-group-title">{t("settings.groupModel")}</div>
               <label>
                 <span>{t("settings.apiKey")}</span>
                 <input
@@ -1249,61 +1079,7 @@ export function SettingsPanel({
           </div>
         )}
 
-        {/* ── GitHub ── */}
-        {tab === "about" && (
-          <div className="panel-tab-body" data-settings-body="github" data-testid="settings-body-github">
-            <div className="settings-group">
-              <div className="hint" style={{ marginBottom: 6 }} data-testid="github-status">
-                {github === null
-                  ? "—"
-                  : github.authenticated
-                    ? t("settings.githubConnectedStatus", { user: github.user || "" })
-                    : t("settings.githubNotConnected")}
-              </div>
-              <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  data-testid="github-device-btn"
-                  disabled={busy}
-                  onClick={startDeviceLogin}
-                >
-                  {t("settings.githubSignIn")}
-                </button>
-              </div>
-              <div style={{ display: "flex", gap: 8 }}>
-                <input
-                  type="password"
-                  placeholder="GitHub Personal Access Token"
-                  style={{ flex: 1, minWidth: 0 }}
-                  data-testid="set-github-token"
-                  value={githubToken}
-                  onChange={(e) => setGithubToken(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  data-testid="github-connect-btn"
-                  disabled={busy || !githubToken.trim()}
-                  onClick={connectGithub}
-                >
-                  {t("settings.githubConnect")}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  data-testid="github-disconnect-btn"
-                  disabled={busy}
-                  onClick={disconnectGithub}
-                >
-                  {t("settings.githubDisconnect")}
-                </button>
-              </div>
-              <div className="hint" style={{ marginTop: 6 }}>{t("settings.githubHint")}</div>
-              <div className="hint" style={{ marginTop: 6 }}>{t("settings.githubSignInHint")}</div>
-            </div>
-          </div>
-        )}
+
         {/* ── 外观 ── */}
         {tab === "appearance" && (
           <div className="panel-tab-body" data-settings-body="appearance" data-testid="settings-body-appearance">
@@ -1578,24 +1354,6 @@ export function SettingsPanel({
         </div>
       </div>
       <ConfirmDialog request={dialogState.confirm} onDismiss={closeConfirm} />
-      <AtpLoginDialog
-        open={Boolean(atp?.open)}
-        code={atp?.code ?? null}
-        url={atp?.url ?? null}
-        waiting={Boolean(atp?.waiting)}
-        error={atp?.error ?? null}
-        onOpenBrowser={openAtpUrl}
-        onDismiss={dismissAtp}
-      />
-      <GithubDeviceDialog
-        open={Boolean(device?.open)}
-        code={device?.code ?? null}
-        url={device?.url ?? null}
-        waiting={Boolean(device?.waiting)}
-        error={device?.error ?? null}
-        onOpenBrowser={openDeviceUrl}
-        onDismiss={dismissDevice}
-      />
     </section>
   );
 }

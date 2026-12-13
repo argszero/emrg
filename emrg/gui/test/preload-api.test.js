@@ -93,16 +93,6 @@ const EXPECTED_INVOKE_METHODS = [
   // issue #2959 item 7：rant 面板的行内删除（daemon 是账本唯一写入者，main 只转发）
   "deleteRant",
   "evolutionSummary",
-  "githubStatus",
-  "githubConnect",
-  "githubDisconnect",
-  "githubConnectWeb",
-  // issue #2774：aitokenpool 用 GitHub 账号登录——出码、轮询、写配置都在 main
-  // （renderer 没有网络权限），地址表也由 main 说，界面不另存常量。
-  "atpBases",
-  "atpDeviceStart",
-  "atpDevicePoll",
-  "atpApply",
   "openExternal",
   "listModels",
   "openFile",

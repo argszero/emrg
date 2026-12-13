@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { LoginGate, type ConfigState } from "./LoginGate";
+import { LoginGate, nextPollDelayMs, type ConfigState } from "./LoginGate";
 import { ZH_DICT } from "../lib/i18n-dicts";
 import { I18nProvider } from "../lib/i18n";
 
@@ -162,6 +162,197 @@ describe("LoginGate", () => {
     expect((channels.configLoginPoll as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(
       before,
     );
+  });
+
+  it("服务说还在等时，卡片写出这一跳的时刻，而不是一片安静", async () => {
+    // 宿主 2026-12-13：按了「我已经授权了，继续」，界面不动也不报错。授权之前服务
+    // 的正常回答就是 pending，而这一支原来把 error 清成空字符串——这一跳于是消失。
+    install({
+      configLoginStart: vi.fn(async () => ({
+        ok: true,
+        deviceCode: "dev-123",
+        userCode: "ABCD-1234",
+        verificationUri: "https://example.test/device",
+        interval: 900,
+        expiresIn: 900,
+      })),
+      configLoginPoll: vi.fn(async () => ({ ok: false, kind: "pending" })),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    await screen.findByText("ABCD-1234");
+    await userEvent.click(screen.getByTestId("login-gate-resume"));
+    const note = await screen.findByTestId("login-gate-note");
+    // 模板里的 {at} 必须是真实的时分秒：不带时刻的「还在等你确认」，宿主仍分不清自己
+    // 按的那一下有没有问出去。拆模板而不是抄一份中文，两边才不会各说各的。
+    const [head, tail] = ZH_DICT["gate.pollPending"].split("{at}");
+    expect(note.textContent).toMatch(new RegExp(`^${head}\\d{2}:\\d{2}:\\d{2}${tail}$`));
+    // 码还在：服务还在等，重新获取是另一步。
+    expect(screen.getByText("ABCD-1234")).toBeInTheDocument();
+  });
+
+  it("登录成功之后，上一跳失败的红字不留在屏幕上", async () => {
+    // 实测 2026-12-13：服务端已经 `device login granted login=pm25coder`，卡片上却同时写着
+    // 「登录没能完成（unreachable）」和「选一个这台机器使用的配置」。宿主只能问一句
+    // 「到底是成功了还是失败」。红字属于那一跳，不属于这一屏的现在。
+    const loggedIn = {
+      ...GATE_STATE,
+      loggedIn: true,
+      login: "pm25coder",
+      profiles: [{ name: "default", rev: 1 }],
+    };
+    // 第一跳的失败必须看得见（账号那时还没在里面），第二次问到了才消失——两次都断言，
+    // 否则「清得太早」和「一直不清」在屏幕上是同一张卡片。
+    let polls = 0;
+    install({
+      configState: vi.fn(async () => (polls >= 2 ? loggedIn : GATE_STATE)),
+      configLoginPoll: vi.fn(async () => {
+        polls += 1;
+        return polls === 1 ? { ok: false, kind: "upstream" } : { ok: true, login: "pm25coder" };
+      }),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    await screen.findByText("ABCD-1234");
+    await userEvent.click(screen.getByTestId("login-gate-resume"));
+    // 第一跳：服务连不上 GitHub，这一句是红的。
+    expect(await screen.findByText(ZH_DICT["gate.upstream"])).toBeInTheDocument();
+    // 同一跳之后的重读发现账号已经在了：卡片走到选配置，红字必须跟着消失。
+    expect(await screen.findByText(ZH_DICT["gate.pick"])).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(ZH_DICT["gate.upstream"])).toBeNull());
+  });
+
+  it("一次询问没问到答案，算还在等，不算登录失败", async () => {
+    // 界面这一侧三十秒没等到 daemon 的回包时，kind 是 `unreachable`。把这一跳印成
+    // 「登录没能完成」，等于让一次还在飞的登录看起来已经死了。
+    install({
+      configLoginPoll: vi.fn(async () => ({ ok: false, kind: "unreachable" })),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    await screen.findByText("ABCD-1234");
+    await userEvent.click(screen.getByTestId("login-gate-resume"));
+    const note = await screen.findByTestId("login-gate-note");
+    expect(note.textContent).toBe(
+      ZH_DICT["gate.pollFailed"].replace("{msg}", "unreachable"),
+    );
+    expect(screen.queryByText(ZH_DICT["gate.loginFailed"].replace("{kind}", "unreachable"))).toBeNull();
+    // 码还在，轮询也还在：这一步随时可以再问一次。
+    expect(screen.getByText("ABCD-1234")).toBeInTheDocument();
+  });
+
+  it("服务说问得太快时，卡片写明下一次等多久", async () => {
+    // 2026-12-13 服务端日志：连着五条 slow_down、间隔正好 5 秒——按固定间隔问的轮询在同一个
+    // 「太快」上反复撞。服务把这件事单独答出来之后，卡片必须把新的等待说出口。
+    install({
+      configLoginStart: vi.fn(async () => ({
+        ok: true,
+        deviceCode: "dev-123",
+        userCode: "ABCD-1234",
+        verificationUri: "https://example.test/device",
+        interval: 5,
+        expiresIn: 900,
+      })),
+      configLoginPoll: vi.fn(async () => ({ ok: false, kind: "slow_down" })),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    await screen.findByText("ABCD-1234");
+    await userEvent.click(screen.getByTestId("login-gate-resume"));
+    const note = await screen.findByTestId("login-gate-note");
+    const [head, rest] = ZH_DICT["gate.pollSlowed"].split("{at}");
+    const [middle, tail] = rest.split("{wait}");
+    // 5 秒的间隔加一步就是 10 秒：模板里的数来自组件算出的间隔，不是抄来的常数。
+    expect(note.textContent).toMatch(
+      new RegExp(`^${head}\\d{2}:\\d{2}:\\d{2}${middle}10${tail}$`),
+    );
+  });
+
+  it("问得太快是在当前间隔上加一步，不是回到起点", () => {
+    // 每一跳都加在同一个数上，等于没有放慢：这是固定 setInterval 撞不出答案的原因。
+    expect(nextPollDelayMs({ ok: false, kind: "slow_down" }, 5000)).toBe(10000);
+    expect(nextPollDelayMs({ ok: false, kind: "slow_down" }, 10000)).toBe(15000);
+    expect(nextPollDelayMs({ ok: false, kind: "pending" }, 5000)).toBe(5000);
+    // 服务直接给了秒数就用它，其余照旧。
+    expect(nextPollDelayMs({ ok: false, kind: "pending", retryAfter: 8 }, 5000)).toBe(8000);
+    expect(nextPollDelayMs(undefined, 5000)).toBe(5000);
+  });
+
+  it("按下的当下先说在问，不让人以为按空了", async () => {
+    // 一次询问最长可以等三十秒。这三十秒里按钮只是变灰，没有一个字就等于没按。
+    let release: (v: unknown) => void = () => {};
+    const inflight = new Promise((resolve) => {
+      release = resolve;
+    });
+    install({
+      configLoginStart: vi.fn(async () => ({
+        ok: true,
+        deviceCode: "dev-123",
+        userCode: "ABCD-1234",
+        verificationUri: "https://example.test/device",
+        interval: 900,
+        expiresIn: 900,
+      })),
+      configLoginPoll: vi.fn(() => inflight),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    await screen.findByText("ABCD-1234");
+    await userEvent.click(screen.getByTestId("login-gate-resume"));
+    expect(await screen.findByText(ZH_DICT["gate.polling"])).toBeInTheDocument();
+    release({ ok: false, kind: "pending" });
+    await screen.findByTestId("login-gate-note");
+  });
+
+  it("服务连不上 GitHub 时说的是这件事，而不是甩出一个 kind", async () => {
+    // 2026-12-13 实测：服务自己连不上 GitHub，回的是 502「github did not answer usefully」，
+    // 客户端已经按它的话重试过一次。把这个 kind 原样印在卡片上，等于让宿主去查一件
+    // 不是他做的事。
+    const channels = install({
+      configLoginStart: vi.fn(async () => ({ ok: false, kind: "upstream" })),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    expect(await screen.findByText(ZH_DICT["gate.upstream"])).toBeInTheDocument();
+    // 没有码就没有下一跳：这一屏不能落到一片空白上。
+    expect(
+      (channels.configLoginPoll as ReturnType<typeof vi.fn>).mock.calls.length,
+    ).toBe(0);
+  });
+
+  it("取码失败后自己开下一轮，不用人按", async () => {
+    // 宿主 2026-12-13 定的规矩：每次最多 25 秒报一次失败，然后自己开始下一次，轮数不限。
+    // 一次失败就停在原地等人再按，等于把「服务刚才不通」说成「你得自己一直点」。
+    const channels = install({
+      configLoginStart: vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, kind: "unreachable" })
+        .mockResolvedValueOnce({
+          ok: true,
+          deviceCode: "dev-9",
+          userCode: "WXYZ-9999",
+          verificationUri: "https://example.test/device",
+          interval: 900,
+          expiresIn: 900,
+        }),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    // 这一轮失败写在卡片上，并说清是第几次、还会自己再试。
+    const said = ZH_DICT["gate.startRetrying"]
+      .replace("{kind}", "unreachable")
+      .replace("{n}", "1");
+    expect(await screen.findByText(said)).toBeInTheDocument();
+    // 两秒后那一轮自己发出去了，码因此出现。
+    expect(await screen.findByText("WXYZ-9999", undefined, { timeout: 4000 })).toBeInTheDocument();
+    expect((channels.configLoginStart as ReturnType<typeof vi.fn>).mock.calls.length).toBe(2);
   });
 
   it("登录了但没选配置：列出账号里的配置，点一个就选它", async () => {
