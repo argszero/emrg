@@ -110,6 +110,60 @@ describe("LoginGate", () => {
     });
   });
 
+  it("一次询问抛出去没人接时，卡片写明这次没问到，码还留着", async () => {
+    // 宿主 2026-12-13：浏览器里授权成功了，卡片仍停在"授权完成后这一屏会自己继续"，
+    // 没有红字也没有按钮——`await` 抛出没人接，轮询活着而界面永远不动。
+    install({
+      configLoginPoll: vi.fn(async () => {
+        throw new Error("ipc broke");
+      }),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    expect(
+      await screen.findByText(ZH_DICT["gate.pollFailed"].replace("{msg}", "ipc broke"), undefined, {
+        timeout: 4000,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("ABCD-1234")).toBeInTheDocument();
+  });
+
+  it("轮询还在等待，但 daemon 说已经登录了：卡片自己走到选配置", async () => {
+    // 界面推进不能只靠"某一条回包说成功"：token 已经落地了就该往下走。
+    let reads = 0;
+    install({
+      configLoginPoll: vi.fn(async () => ({ ok: false, kind: "pending" })),
+      configState: vi.fn(async () => {
+        reads += 1;
+        return reads === 1 ? GATE_STATE : { ...GATE_STATE, loggedIn: true, login: "argszero" };
+      }),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    expect(
+      await screen.findByText(ZH_DICT["gate.pick"], undefined, { timeout: 4000 }),
+    ).toBeInTheDocument();
+  });
+
+  it("点「我已经授权了，继续」立刻再问一次登录结果", async () => {
+    const channels = install({
+      configLoginPoll: vi.fn(async () => ({ ok: true, login: "argszero" })),
+    });
+    const onReady = vi.fn();
+    renderGate({ configured: false, onReady });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    await screen.findByText("ABCD-1234");
+    const before = (channels.configLoginPoll as ReturnType<typeof vi.fn>).mock.calls.length;
+    await userEvent.click(screen.getByTestId("login-gate-resume"));
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    expect((channels.configLoginPoll as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(
+      before,
+    );
+  });
+
   it("登录了但没选配置：列出账号里的配置，点一个就选它", async () => {
     const channels = install({
       configState: vi.fn(async () => ({

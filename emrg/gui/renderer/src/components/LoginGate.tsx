@@ -198,6 +198,44 @@ export function LoginGate({ configured, onReady }: GateProps) {
     void refresh();
   }, [onReady, refresh, stopPolling]);
 
+  /**
+   * 问一次登录走到哪了。
+   *
+   * 三件事在这一处收口，因为它们正是 0.3.101 的宿主卡住的原因：授权在浏览器里成功了，卡片
+   * 仍停在"授权完成后这一屏会自己继续"，没有红字也没有按钮。`await` 抛出去没人接，轮询活着
+   * 而界面永远不动。所以：**抛出的失败要看得见**；**每一跳都重读一次状态**（daemon 那边把
+   * token 写进 key 文件时界面必须往下走，不能等下一条回包说成功）；**码可能还有效**，所以
+   * 一次失败只报告，不停表。
+   */
+  const pollOnce = useCallback(
+    async (deviceCode: string) => {
+      const c = channels();
+      if (!c?.configLoginPoll) return;
+      try {
+        const poll = await c.configLoginPoll({ deviceCode });
+        if (poll?.ok) {
+          // 登录成功只说明"有账号了"，profile 与 Key 还差着。这一步的收尾要重读一次
+          // 配置，界面才能从"没登录"走到"列出 profile"。
+          finish();
+          return;
+        }
+        const kind = poll?.kind || "";
+        if (STOPPING_KINDS.has(kind)) {
+          stopPolling();
+          setCode(null);
+          setError(gateFailure(t, kind));
+          return;
+        }
+        setError(kind === "pending" || kind === "slow_down" ? "" : gateFailure(t, kind));
+      } catch (e) {
+        setError(t("gate.pollFailed", { msg: String((e as Error)?.message || e) }));
+      }
+      // 回包说没说"有账号了"是一回事，daemon 写没写进 key 文件是另一回事。
+      void refresh();
+    },
+    [finish, refresh, stopPolling, t],
+  );
+
   const startLogin = useCallback(async () => {
     const c = channels();
     if (!c?.configLoginStart) return;
@@ -228,41 +266,36 @@ export function LoginGate({ configured, onReady }: GateProps) {
       deadline.current = Date.now() + Math.max(60, Number(answer.expiresIn) || 900) * 1000;
       stopPolling();
       timer.current = setInterval(() => {
-        void (async () => {
-          const now = channels();
-          if (!now?.configLoginPoll) return;
-          if (Date.now() > deadline.current) {
-            stopPolling();
-            setCode(null);
-            setError(t("gate.expired"));
-            return;
-          }
-          const poll = await now.configLoginPoll({ deviceCode: answer.deviceCode as string });
-          if (poll?.ok) {
-            // 登录成功只说明"有账号了"，profile 与 Key 还差着。这一步的收尾要重读一次
-            // 配置，界面才能从"没登录"走到"列出 profile"。
-            finish();
-            return;
-          }
-          const kind = poll?.kind || "";
-          if (kind === "pending" || kind === "slow_down") {
-            setError("");
-            return;
-          }
-          if (STOPPING_KINDS.has(kind)) {
-            stopPolling();
-            setCode(null);
-            setError(gateFailure(t, kind));
-            return;
-          }
-          // 这一跳没答上来（超时、连不上、回包不认识）：设备码还有效，留着它并写明原因。
-          setError(gateFailure(t, kind));
-        })();
+        if (Date.now() > deadline.current) {
+          stopPolling();
+          setCode(null);
+          setError(t("gate.expired"));
+          return;
+        }
+        void pollOnce(answer.deviceCode as string);
       }, interval);
     } finally {
       setBusy(false);
     }
   }, [finish, stopPolling]);
+
+  /**
+   * 「我已经授权了，继续」——由人按下的一次推进。
+   *
+   * 轮询本来是自动的，但自动那条链断在任何一个环节，卡片就没有第二个出口：宿主在浏览器里
+   * 明明授权成功，屏幕上却只有"会自己继续"这一句话。这颗按钮做的就是立刻再问一次登录结果，
+   * 并重读状态。
+   */
+  const checkNow = useCallback(async () => {
+    if (!code) return;
+    setBusy(true);
+    setError("");
+    try {
+      await pollOnce(code.deviceCode);
+    } finally {
+      setBusy(false);
+    }
+  }, [code, pollOnce]);
 
   const pickProfile = useCallback(
     async (target: string) => {
@@ -353,6 +386,16 @@ export function LoginGate({ configured, onReady }: GateProps) {
               <button style={PRIMARY} onClick={() => void startLogin()} disabled={busy}>
                 {code ? t("gate.newCode") : t("gate.login")}
               </button>
+              {code ? (
+                <button
+                  style={BUTTON}
+                  onClick={() => void checkNow()}
+                  disabled={busy}
+                  data-testid="login-gate-resume"
+                >
+                  {t("gate.resume")}
+                </button>
+              ) : null}
             </div>
           </>
         ) : !state.active ? (
