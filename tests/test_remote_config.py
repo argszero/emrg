@@ -626,6 +626,24 @@ def test_a_200_that_says_pending_is_a_step_of_the_login_not_a_failure():
     assert caught.value.retry_after == 6.0
 
 
+def test_a_200_that_answers_slow_down_is_not_a_plain_pending():
+    """The service passing on GitHub's ``slow_down`` says this client is asking too fast.
+
+    Folded into ``pending`` the frame read exactly like a healthy wait, so a client on a fixed
+    interval kept colliding: measured 2026-12-13, five ``slow_down`` answers in twenty seconds
+    while the host had already approved the code in the browser.
+    """
+    handler = lambda request: httpx.Response(
+        200, json={"pending": True, "slow_down": True, "interval": 5}
+    )
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.poll_device_token("dc", client=client_for(handler))
+
+    assert caught.value.kind == "slow_down"
+    assert caught.value.retry_after == 5.0
+
+
 def test_a_200_carrying_neither_a_token_nor_pending_is_still_a_bad_response():
     handler = lambda request: httpx.Response(200, json={})
 

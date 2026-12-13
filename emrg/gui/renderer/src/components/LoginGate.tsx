@@ -96,6 +96,28 @@ const RETRYABLE_START_KINDS = new Set(["timeout", "unreachable", "upstream"]);
 /** 自动重开下一轮之前等多久：接得上一轮 25 秒的失败，又不至于连成一片。 */
 const START_RETRY_DELAY_MS = 2000;
 
+/** GitHub 嫌问得太快时，此后每一跳再多等这几秒（RFC 8628 §3.5）。 */
+const SLOW_DOWN_STEP_MS = 5000;
+
+/**
+ * 下一跳等多久。
+ *
+ * 间隔不是常数。`slow_down` 要在当前间隔上加一步，`retry_after` 是服务给的绝对秒数，其余
+ * 情况照旧。宿主 2026-12-13 的服务端日志里连着五条 `slow_down`，而界面按最早的 5 秒一直
+ * 撞：固定 `setInterval` 没有地方放这个变化，于是每一跳都在同一个太快的位置上重来。
+ */
+export function nextPollDelayMs(
+  frame: { kind?: string; retryAfter?: number | null } | undefined,
+  current: number,
+): number {
+  const retryAfter = Number(frame?.retryAfter);
+  const asked = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 0;
+  // 问得太快：在**当前**间隔上加一步，而不是回到起点——不然每一跳都加在同一个数上。
+  if (frame?.kind === "slow_down") return Math.max(current + SLOW_DOWN_STEP_MS, asked);
+  if (asked > 0) return asked;
+  return current;
+}
+
 /** 一个带秒的时刻。宿主报「没反应」时，这个数就是他按下去的那一刻。 */
 function clockAt(when: number = Date.now()): string {
   const d = new Date(when);
@@ -170,7 +192,11 @@ export function LoginGate({ configured, onReady }: GateProps) {
   const [busy, setBusy] = useState(false);
   /** 最近一次问到的结果，带秒。空字符串表示这一屏还没有问过。 */
   const [note, setNote] = useState("");
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 当前两跳之间的间隔：`slow_down` 会把它加长，所以它不是常数。 */
+  const pollGap = useRef(5000);
+  /** 轮询还该不该继续。链式 `setTimeout` 每一跳都先看它，停了就不再排下一跳。 */
+  const polling = useRef(false);
   /** 这次设备码的到期时刻：码一死，轮询必须停，不能让界面永远问下去。 */
   const deadline = useRef(0);
   /** 排着的那一轮自动取码，和已经连着失败了几轮。 */
@@ -178,10 +204,13 @@ export function LoginGate({ configured, onReady }: GateProps) {
   const rounds = useRef(0);
   /** 让排着的那一轮调到最新的 `startLogin`，而不必把它塞进自己的依赖里。 */
   const startLoginRef = useRef<() => Promise<void>>(async () => {});
+  /** 同理：链式轮询的下一跳要调到最新的 `schedule`，而它自己排自己。 */
+  const scheduleRef = useRef<(deviceCode: string) => void>(() => {});
 
   const stopPolling = useCallback(() => {
+    polling.current = false;
     if (timer.current !== null) {
-      clearInterval(timer.current);
+      clearTimeout(timer.current);
       timer.current = null;
     }
   }, []);
@@ -280,7 +309,19 @@ export function LoginGate({ configured, onReady }: GateProps) {
           // 「服务还在等你确认」不是失败，但它绝不能是安静。宿主 2026-12-13 按了
           // 「继续」，界面上一个字都没有——他把这读成按钮坏了。这一行就是那一跳的
           // 回执：几点几秒问的，服务怎么答的。
-          setNote(t("gate.pollPending", { at: clockNow() }));
+          pollGap.current = nextPollDelayMs(poll ?? undefined, pollGap.current);
+          if (kind === "slow_down") {
+            // 服务把 GitHub 的「你问得太快」传过来了：这一跳之后要等更久，而且卡片得说出来。
+            // 少了这句，宿主看到的仍是同一个时刻在刷新，还是「没反应」。
+            setNote(
+              t("gate.pollSlowed", {
+                at: clockNow(),
+                wait: Math.round(pollGap.current / 1000),
+              }),
+            );
+          } else {
+            setNote(t("gate.pollPending", { at: clockNow() }));
+          }
           setError("");
         } else {
           setNote("");
@@ -295,6 +336,32 @@ export function LoginGate({ configured, onReady }: GateProps) {
     },
     [finish, refresh, stopPolling, t],
   );
+
+  /**
+   * 排下一跳。间隔是 `pollGap`，由上一跳的答复决定，所以这里是链式 `setTimeout`。
+   *
+   * 固定的 `setInterval` 没有地方放这个变化：宿主 2026-12-13 的服务端日志里连着五条
+   * `slow_down`，界面按最早的 5 秒一直撞，每一跳都撞在同一个"太快"上。
+   */
+  const schedule = useCallback(
+    (deviceCode: string) => {
+      if (!polling.current) return;
+      if (Date.now() > deadline.current) {
+        stopPolling();
+        setCode(null);
+        setError(t("gate.expired"));
+        return;
+      }
+      timer.current = setTimeout(() => {
+        void pollOnce(deviceCode).then(() => scheduleRef.current(deviceCode));
+      }, pollGap.current);
+    },
+    [pollOnce, stopPolling, t],
+  );
+
+  useEffect(() => {
+    scheduleRef.current = schedule;
+  }, [schedule]);
 
   const startLogin = useCallback(async () => {
     const c = channels();
@@ -342,19 +409,13 @@ export function LoginGate({ configured, onReady }: GateProps) {
       // 是时间，而不是某一次回包。
       deadline.current = Date.now() + Math.max(60, Number(answer.expiresIn) || 900) * 1000;
       stopPolling();
-      timer.current = setInterval(() => {
-        if (Date.now() > deadline.current) {
-          stopPolling();
-          setCode(null);
-          setError(t("gate.expired"));
-          return;
-        }
-        void pollOnce(answer.deviceCode as string);
-      }, interval);
+      pollGap.current = interval;
+      polling.current = true;
+      schedule(answer.deviceCode as string);
     } finally {
       setBusy(false);
     }
-  }, [clearStartRetry, finish, stopPolling]);
+  }, [clearStartRetry, finish, schedule, stopPolling]);
 
   // 排着的那一轮两秒后才用到它，所以在 effect 里赋就来得及，也不会让 startLogin 引用自己。
   useEffect(() => {
