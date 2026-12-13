@@ -199,6 +199,24 @@ from emrg.server import logcontext
 
 logger = logging.getLogger(__name__)
 
+
+def _log_config_command(name: str, result: dict) -> None:
+    """One line per failed configuration command (host 2026-12-13).
+
+    The login flow got its own lines because a host pressed a button and nothing
+    happened. The rest of the configuration screen reaches the service through the
+    same socket and failed into the same silence, so each of these answers its own
+    line: which command, which ``kind``, and the service's own words in ``detail``.
+    """
+    if result.get("ok"):
+        return
+    logger.warning(
+        "%s → failed kind=%s detail=%s",
+        name,
+        result.get("kind") or "(none)",
+        result.get("detail") or "",
+    )
+
 #: The rolling 24-hour token ledger's file (rant 2026-11-19T09:31:00). Module level, and
 #: read per call by `_usage_ledger` rather than captured in `__init__`: a ledger instance
 #: held on the server would put every test that drives a tool loop into the HOST's own
@@ -4076,6 +4094,7 @@ class EmrgServer:
             # it came from. On a thread because the service call is a socket read with a
             # ten-second bound, and this loop serves every session on the machine.
             result = await asyncio.to_thread(config_service.command_get_config)
+            _log_config_command("get_config", result)
             await self._send(ws, {"type": "get_config_result", **result})
 
         elif msg_type == "set_config":
@@ -4086,6 +4105,7 @@ class EmrgServer:
                 config_service.command_set_config, msg.get("payload")
             )
             await self._send(ws, {"type": "set_config_result", **result})
+            _log_config_command("set_config", result)
             if result.get("ok"):
                 # The `rev` in the answer is the service confirming receipt. What this
                 # daemon runs on is the text, so it is fetched again and applied now.
@@ -4098,6 +4118,7 @@ class EmrgServer:
                 config_service.command_switch_profile, msg.get("name", "")
             )
             await self._send(ws, {"type": "switch_profile_result", **result})
+            _log_config_command("switch_profile", result)
             if result.get("ok"):
                 await self._apply_active_profile()
 
@@ -4110,15 +4131,28 @@ class EmrgServer:
                 msg.get("body", ""),
             )
             await self._send(ws, {"type": "put_profile_result", **result})
+            _log_config_command("put_profile", result)
 
         elif msg_type == "delete_profile":
             result = await asyncio.to_thread(
                 config_service.command_delete_profile, msg.get("name", "")
             )
             await self._send(ws, {"type": "delete_profile_result", **result})
+            _log_config_command("delete_profile", result)
 
         elif msg_type == "login_start":
             result = await asyncio.to_thread(config_service.command_login_start)
+            # 宿主 2026-12-13：一次登录走完全程，emrgd.log 与 emrg-gui.log 里都没有它的
+            # 影子，于是「按了没反应」无从查起。设备码本身是凭据，一句都不进日志；进
+            # 日志的是这次问到了什么。
+            if result.get("ok"):
+                logger.info(
+                    "login_start → issued user_code=%s expires_in=%s",
+                    result.get("user_code"),
+                    result.get("expires_in"),
+                )
+            else:
+                logger.warning("login_start → refused kind=%s", result.get("kind"))
             await self._send(ws, {"type": "login_start_result", **result})
 
         elif msg_type == "login_poll":
@@ -4126,6 +4160,13 @@ class EmrgServer:
             result = await asyncio.to_thread(
                 config_service.command_login_poll, msg.get("device_code", "")
             )
+            # 每一跳一行：`ok` 是 token 已经写进 key 文件，`pending` 是服务还在等浏览器
+            # 里那一次确认。少了这一行，一次「按了没反应」的登录在 emrgd.log 里读不出
+            # 任何东西。device_code 是凭据，绝不打印。
+            if result.get("ok"):
+                logger.info("login_poll → ok login=%s", result.get("login") or "(not given)")
+            else:
+                logger.info("login_poll → kind=%s", result.get("kind"))
             await self._send(ws, {"type": "login_poll_result", **result})
             if result.get("ok"):
                 # A login is the moment a machine stops being unconfigured, so the profile
@@ -4134,6 +4175,7 @@ class EmrgServer:
 
         elif msg_type == "logout":
             result = await asyncio.to_thread(config_service.command_logout)
+            _log_config_command("logout", result)
             await self._send(ws, {"type": "logout_result", **result})
 
         elif msg_type == "cancel_queued":

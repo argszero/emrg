@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,6 +71,19 @@ REQUEST_TIMEOUT_SECONDS = 10.0
 #: code request take 10.08 s and answer 502 while the client had already given up.
 LOGIN_TIMEOUT_SECONDS = 25.0
 
+#: One attempt's bound inside that budget. Measured 2026-12-13 against app 0.1.126: the
+#: service's own call to GitHub answered 502 after 10.1 s three times in a row, then 200
+#: with a code in 540 ms six times in a row. A failure of that shape is a moment, not a
+#: state, and the service asks for exactly one thing in it — "try again". Without this the
+#: host's click is reported as a dead login for a wait that healed itself in seconds.
+LOGIN_ATTEMPT_TIMEOUT = 12.0
+#: Below this much of the budget, a second attempt would only race the caller's own bound
+#: (the screen allows 30 s, the daemon 25 s), so the refusal is the answer instead. Racing
+#: it is the defect #3369 fixed one layer down.
+LOGIN_RETRY_FLOOR_SECONDS = 3.0
+#: At most this many attempts, whatever the budget leaves.
+LOGIN_ATTEMPTS = 3
+
 #: The service refuses a profile over 200 KB. Stated on this side too, so a whole-document
 #: write that would certainly be refused says so before it is sent.
 MAX_CONFIG_BYTES = 200 * 1024
@@ -94,6 +108,22 @@ class AuthRecord:
 
     token: str
     machine_id: str = ""
+    login: str = ""
+
+
+@dataclass(frozen=True)
+class LoginGrant:
+    """What a granted device-token poll answers: the key, and whose it is.
+
+    The service names the account in the same reply (``{"token", "login", "user_id"}``).
+    Dropping it made the key file's ``login`` a literal ``""`` and the login log line read
+    ``(unread)`` for a login that had just succeeded, so nothing on this side could say
+    which account the machine was on. Reading it back with a second request is not a
+    substitute: the answer was already in hand when the token arrived.
+    """
+
+    token: str
+    #: Empty only when the service did not name an account. Never invented here.
     login: str = ""
 
 
@@ -181,6 +211,10 @@ class RemoteConfigError(Exception):
         because a timeout may be worth retrying and a refusal to connect usually is not.
     ``bad_response``
         A reply this side cannot use: not JSON, or a success missing a field.
+    ``upstream``
+        The service answered 502/504: its own call to GitHub failed, after this side had
+        already asked again. Nothing about the host's click was wrong, which is why this
+        is not ``bad_response``.
     ``pending`` / ``slow_down`` / ``expired`` / ``denied`` / ``not_enabled``
         The device login's answers, which are steps of one flow rather than failures.
         ``retry_after`` carries the service's interval where it gave one.
@@ -391,6 +425,79 @@ def _send(
     finally:
         if owns:
             http.close()
+
+
+def _send_login(
+    method: str,
+    url: str,
+    *,
+    client: Optional[httpx.Client],
+    timeout: float,
+    json_body: Optional[dict] = None,
+    what: str = "",
+) -> httpx.Response:
+    """One login request, obeying the service's own "try again" — once or twice, in budget.
+
+    The bound it must respect is the *caller's*: the screen allows 30 s, the daemon 25 s
+    (:data:`LOGIN_TIMEOUT_SECONDS`). So ``timeout`` is the whole budget here, not one
+    attempt's bound: each attempt takes what is left, capped at
+    :data:`LOGIN_ATTEMPT_TIMEOUT`, and a retry that would leave less than
+    :data:`LOGIN_RETRY_FLOOR_SECONDS` is not started. Racing the caller's bound is exactly
+    the defect #3369 closed, one layer up.
+
+    Only two shapes are retried, and both mean "the request did not get through": a
+    network error this side (:data:`RemoteConfigError` kinds ``timeout``/``unreachable``)
+    and the service saying its own GitHub call failed (502/504). Everything else — 401,
+    404, 410, 429, 503 for a missing client id — is an answer, and asking it again would
+    only make the host wait longer for the same words.
+    """
+    deadline = time.monotonic() + timeout
+    attempt = 0
+    while True:
+        attempt += 1
+        response: Optional[httpx.Response] = None
+        try:
+            response = _send(
+                method,
+                url,
+                client=client,
+                timeout=min(LOGIN_ATTEMPT_TIMEOUT, max(deadline - time.monotonic(), 1.0)),
+                json_body=json_body,
+            )
+        except RemoteConfigError as exc:
+            left = deadline - time.monotonic()
+            if (
+                exc.kind not in ("timeout", "unreachable")
+                or attempt >= LOGIN_ATTEMPTS
+                or left <= LOGIN_RETRY_FLOOR_SECONDS
+            ):
+                raise
+            logger.warning(
+                "%s: %s on attempt %d, asking again (%.1fs of the budget left)",
+                what or url,
+                exc.kind,
+                attempt,
+                left,
+            )
+            continue
+        if response.status_code in (502, 504):
+            left = deadline - time.monotonic()
+            if attempt < LOGIN_ATTEMPTS and left > LOGIN_RETRY_FLOOR_SECONDS:
+                logger.warning(
+                    "%s: HTTP %d on attempt %d, asking again (%.1fs of the budget left)",
+                    what or url,
+                    response.status_code,
+                    attempt,
+                    left,
+                )
+                continue
+            # Its body says "github did not answer usefully — try again". Named `upstream`
+            # and not `bad_response`: the request was right, GitHub was not answering the
+            # service, and the screen's sentence for that is a different one.
+            raise RemoteConfigError(
+                "upstream", status=response.status_code, detail=response.text[:200]
+            )
+        return response
 
 
 #: A value a profile may carry at one path: a TOML leaf, or an array of leaves.
@@ -652,12 +759,13 @@ def request_device_code(
     server operator's problem and is named ``not_enabled`` so the screen can say that
     rather than "login failed".
     """
-    response = _send(
+    response = _send_login(
         "POST",
         _url("/auth/device/code"),
         client=client,
         timeout=timeout,
         json_body={},
+        what="device/code",
     )
     if response.status_code == 503:
         raise RemoteConfigError("not_enabled", status=503, detail=response.text[:200])
@@ -697,24 +805,31 @@ def poll_device_token(
     *,
     client: Optional[httpx.Client] = None,
     timeout: float = LOGIN_TIMEOUT_SECONDS,
-) -> str:
-    """``POST /emrg/api/auth/device/token`` — one step of the login, answering the token.
+) -> LoginGrant:
+    """``POST /emrg/api/auth/device/token`` — one step of the login, answering the grant.
 
     One question and one answer, never a loop: the interval belongs to the service and the
-    timer to the caller (a command answers one poll, so the screen can cancel it).
+    timer to the caller (a command answers one poll, so the screen can cancel it). The
+    answer carries the key *and* the account the service says it belongs to, because both
+    arrive in the same reply and whoever writes the key file needs both.
     """
-    response = _send(
+    response = _send_login(
         "POST",
         _url("/auth/device/token"),
         client=client,
         timeout=timeout,
         json_body={"device_code": device_code},
+        what="device/token",
     )
     if response.status_code == 200:
         body = _json_object(response, what="POST device/token")
         token = body.get("token")
         if isinstance(token, str) and token.strip():
-            return token.strip()
+            login = body.get("login")
+            return LoginGrant(
+                token=token.strip(),
+                login=login.strip() if isinstance(login, str) else "",
+            )
         # ``200 {"pending": true}`` is the service saying it is still waiting for the host
         # to confirm in the browser. Read as a failure, it closes the dialog about five
         # seconds into a login that was going fine.
@@ -1101,29 +1216,22 @@ def command_login_poll(
             "bad_request", detail="login_poll needs the device_code login_start answered"
         ).as_dict()
     try:
-        token = poll_device_token(device_code.strip(), client=client)
+        grant = poll_device_token(device_code.strip(), client=client)
     except RemoteConfigError as exc:
         return exc.as_dict()
+    # The account name travels from the service straight into the key file, so the settings
+    # screen and the login log can name who logged in without asking the service again.
     record = AuthRecord(
-        token=token, machine_id=_machine_id_for_login(), login=""
+        token=grant.token, machine_id=_machine_id_for_login(), login=grant.login
     )
     try:
         write_auth(record)
     except (NotARegularFile, OSError) as exc:
         return RemoteConfigError("unwritable", detail=str(exc)).as_dict()
-    # The login flow answers the account name; a failure to read it back is not a login
-    # failure, so the greeting is simply empty this once.
-    try:
-        auth = read_auth()
-        snapshot = RemoteConfig(auth, client=client).fetch() if auth else None
-        login = ""
-    except (RemoteConfigError, OSError, ValueError):
-        snapshot = None
-        login = ""
     migration = migrate_local_config(client=client)
     return {
         "ok": True,
-        "login": login,
+        "login": record.login,
         "machine_id": record.machine_id,
         "migration": migration,
     }

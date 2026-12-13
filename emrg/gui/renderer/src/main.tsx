@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { installGlobalErrorLog } from "./lib/log";
 // 样式：迁移期 shell.css 只含骨架；Batch 5 切换后恢复 vanilla css/（设计承诺
 // "复用 vanilla CSS，无需改样式表"，#1024 删除后未接入 build —— 组件 className
 // 与 classes 完全对齐，tokens.css 提供组件内联 var(--*) 变量）。
@@ -28,6 +29,10 @@ const rootEl = document.getElementById("root");
 if (!rootEl) {
   throw new Error("React mount point #root missing (renderer/src/index.html)");
 }
+// 宿主 2026-12-13：「日志要记全面」。这两个钩子在这里挂、不在 App 里挂：它们要接住的正是
+// 挂载之前和渲染之外的抛出，而 `ErrorBoundary` 只看得见组件树内部的错误。挂在 createRoot
+// 之前，第一次渲染崩了也有记录。
+installGlobalErrorLog();
 createRoot(rootEl).render(
   <StrictMode>
     <App />

@@ -66,6 +66,9 @@ function gateFailure(t: Translate, kind: string): string {
   if (kind === "not_enabled") return t("gate.notEnabled");
   if (kind === "not_offered") return t("gate.notOffered");
   if (kind === "expired") return t("gate.expired");
+  // 服务自己连不上 GitHub（502/504），客户端已经按它的话又问过一两次。这不是宿主的操作
+  // 出错，所以不能只说一句「登录没能完成（upstream）」——那会让人去检查自己的网络。
+  if (kind === "upstream") return t("gate.upstream");
   return t("gate.loginFailed", { kind: kind || "unknown" });
 }
 
@@ -78,6 +81,13 @@ const STOPPING_KINDS = new Set([
   "unauthorized",
   "bad_token_file",
 ]);
+
+/** 一个带秒的时刻。宿主报「没反应」时，这个数就是他按下去的那一刻。 */
+function clockNow(): string {
+  const d = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+}
 
 const OVERLAY: React.CSSProperties = {
   position: "fixed",
@@ -140,6 +150,8 @@ export function LoginGate({ configured, onReady }: GateProps) {
   const [name, setName] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState(false);
+  /** 最近一次问到的结果，带秒。空字符串表示这一屏还没有问过。 */
+  const [note, setNote] = useState("");
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
   /** 这次设备码的到期时刻：码一死，轮询必须停，不能让界面永远问下去。 */
   const deadline = useRef(0);
@@ -223,11 +235,22 @@ export function LoginGate({ configured, onReady }: GateProps) {
         if (STOPPING_KINDS.has(kind)) {
           stopPolling();
           setCode(null);
+          setNote("");
           setError(gateFailure(t, kind));
           return;
         }
-        setError(kind === "pending" || kind === "slow_down" ? "" : gateFailure(t, kind));
+        if (kind === "pending" || kind === "slow_down") {
+          // 「服务还在等你确认」不是失败，但它绝不能是安静。宿主 2026-12-13 按了
+          // 「继续」，界面上一个字都没有——他把这读成按钮坏了。这一行就是那一跳的
+          // 回执：几点几秒问的，服务怎么答的。
+          setNote(t("gate.pollPending", { at: clockNow() }));
+          setError("");
+        } else {
+          setNote("");
+          setError(gateFailure(t, kind));
+        }
       } catch (e) {
+        setNote("");
         setError(t("gate.pollFailed", { msg: String((e as Error)?.message || e) }));
       }
       // 回包说没说"有账号了"是一回事，daemon 写没写进 key 文件是另一回事。
@@ -290,12 +313,15 @@ export function LoginGate({ configured, onReady }: GateProps) {
     if (!code) return;
     setBusy(true);
     setError("");
+    // 先写"在问"再问：一次询问最长可以等三十秒，这段时间里按钮只是变灰，
+    // 没有这一行就等于按了个没反应的按钮。
+    setNote(t("gate.polling"));
     try {
       await pollOnce(code.deviceCode);
     } finally {
       setBusy(false);
     }
-  }, [code, pollOnce]);
+  }, [code, pollOnce, t]);
 
   const pickProfile = useCallback(
     async (target: string) => {
@@ -380,6 +406,11 @@ export function LoginGate({ configured, onReady }: GateProps) {
                   {code.userCode}
                 </div>
                 <div style={{ opacity: 0.7 }}>{t("gate.waiting")}</div>
+                {note ? (
+                  <div style={{ opacity: 0.85 }} data-testid="login-gate-note">
+                    {note}
+                  </div>
+                ) : null}
               </>
             ) : null}
             <div style={{ display: "flex", gap: 8 }}>

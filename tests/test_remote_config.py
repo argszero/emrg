@@ -442,6 +442,78 @@ def test_the_device_code_is_returned_with_its_defaults():
     assert str(seen[0].url) == f"{rc.DEFAULT_BASE_URL}{rc.API_PREFIX}/auth/device/code"
 
 
+def test_a_service_that_could_not_reach_github_is_asked_again():
+    """Measured 2026-12-13 against app 0.1.126: three 502s at 10.1 s, then 540 ms.
+
+    The service's own words in that answer are "github did not answer usefully — try
+    again". A client that takes it as a dead login reports a wait that healed itself.
+    """
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if len(seen) == 1:
+            return httpx.Response(502, text="github did not answer usefully — try again")
+        return httpx.Response(
+            200,
+            json={
+                "device_code": "dc",
+                "user_code": "ABCD-1234",
+                "verification_uri": "https://github.com/login/device",
+            },
+        )
+
+    got = rc.request_device_code(client=client_for(handler))
+
+    assert got["device_code"] == "dc"
+    assert len(seen) == 2
+
+
+def test_a_service_that_keeps_failing_is_upstream_and_the_tries_are_bounded():
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(502, text="nope")
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.request_device_code(client=client_for(handler))
+
+    # `upstream`, not `bad_response`: the request was right, the service's own GitHub call
+    # was not, and the screen has a different sentence for each.
+    assert caught.value.kind == "upstream"
+    assert caught.value.status == 502
+    assert len(calls) == rc.LOGIN_ATTEMPTS
+
+
+def test_an_answer_is_never_asked_again():
+    """404 is the service saying it has no login half — a second ask says it twice."""
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(404, text="no such page")
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.request_device_code(client=client_for(handler))
+
+    assert caught.value.kind == "not_offered"
+    assert len(calls) == 1
+
+
+def test_a_poll_whose_request_timed_out_is_asked_again():
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            raise httpx.TimeoutException("no answer")
+        return httpx.Response(200, json={"token": "tok-9"})
+
+    assert rc.poll_device_token("dc", client=client_for(handler)).token == "tok-9"
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize(
     "body",
     [{}, {"device_code": "dc"}, {"device_code": "", "user_code": "u", "verification_uri": "v"}],
@@ -463,8 +535,30 @@ def test_the_poll_answers_the_token_and_nothing_else():
         seen.append(request)
         return httpx.Response(200, json={"token": "tok-9"})
 
-    assert rc.poll_device_token("dc", client=client_for(handler)) == "tok-9"
+    assert rc.poll_device_token("dc", client=client_for(handler)).token == "tok-9"
     assert json.loads(seen[0].content) == {"device_code": "dc"}
+
+
+def test_a_granted_token_carries_the_account_the_service_named():
+    """The service answers the key and the login together: ``{"token", "login", "user_id"}``.
+
+    Dropped here, the key file's ``login`` became a literal ``""``, so the settings screen
+    and the login log could not say which account the machine was on — and the log line for
+    a login that had just succeeded read as if nothing had been read.
+    """
+    handler = lambda request: httpx.Response(200, json={"token": "tok-9", "login": "argszero"})
+
+    got = rc.poll_device_token("dc", client=client_for(handler))
+
+    assert got.token == "tok-9"
+    assert got.login == "argszero"
+
+
+def test_a_grant_with_no_account_name_answers_none_rather_than_inventing_one():
+    """An older service may answer a bare token; the frame then says nothing was given."""
+    handler = lambda request: httpx.Response(200, json={"token": "tok-9"})
+
+    assert rc.poll_device_token("dc", client=client_for(handler)).login == ""
 
 
 @pytest.mark.parametrize(
@@ -859,15 +953,17 @@ def test_login_start_names_a_service_with_no_client_id():
 def test_login_poll_writes_the_key_file_and_answers_who_logged_in():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/device/token"):
-            return httpx.Response(200, json={"token": "tok-9"})
+            return httpx.Response(200, json={"token": "tok-9", "login": "argszero"})
         return httpx.Response(200, json=config_reply())
 
     got = rc.command_login_poll("dc", client=client_for(handler))
 
     assert got["ok"] is True
+    assert got["login"] == "argszero", "the frame names the account the service named"
     assert "token" not in got, "the key travelled in a frame any client may ask for"
     written = rc.read_auth()
     assert written is not None and written.token == "tok-9"
+    assert written.login == "argszero", "the key file carries the account, not an empty string"
     assert written.machine_id, "a login gives this machine the id its selection is keyed by"
 
 
