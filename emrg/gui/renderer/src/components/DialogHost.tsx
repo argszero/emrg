@@ -446,17 +446,22 @@ export const DialogHost = forwardRef<DialogHostHandle, DialogHostProps>(function
         if (b) await b.compactSession({ sessionId: sid as string });
         transcript.addSystemMessage(t("app.compacted"), sid);
         break;
-      case "/version":
+      case "/version": {
+        // 版本号与进化次数都来自 daemon 的 pong；登录闸门放行前、或断线时它们不存在。
+        // 不存在就说「未知」，不拿 "0.2.8" 和 0 冒充一次真实的读数。
+        const named = {
+          ver: appState.currentVersion || t("app.unknown"),
+          id: appState.serverId || t("app.unknown"),
+          model: appState.model || t("app.unknown"),
+        };
         transcript.addSystemMessage(
-          t("app.versionInfo", {
-            ver: appState.currentVersion || "0.2.8",
-            id: appState.serverId || t("app.unknown"),
-            model: appState.model || t("app.unknown"),
-            n: appState.evolutionCount ?? 0,
-          }),
+          appState.evolutionCount === null
+            ? t("app.versionInfoNoCount", named)
+            : t("app.versionInfo", { ...named, n: appState.evolutionCount }),
           sid,
         );
         break;
+      }
       case "/image":
         transcript.addSystemMessage(t("app.imagePaste"), sid);
         break;

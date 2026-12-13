@@ -157,6 +157,8 @@ In the TUI: `Esc` interrupts streaming, `Ctrl+C` / `exit` quits (config is share
 | `/memory` | Browse project & session memories |
 | `/rename [title]` | Give your session a memorable name |
 | `/model [name]` | Switch LLM model — no args for interactive picker |
+| `/login` | Log in to the configuration service with a device code — the configuration then follows your account |
+| `/profile [name]` | Switch the configuration profile this machine runs on — no args lists them |
 | `/sandbox [mode]` | Set this session's sandbox tier — no args for a picker; `add`/`remove`/`list` manage extra writable roots |
 | `/rant <feedback> [@<project>]` | Complain, suggest, praise — evolution listens |
 | `/help` | Show keyboard shortcuts and command help |

@@ -209,11 +209,15 @@ describe("词典完整性守卫（防漂移）", () => {
   // 中英各加六条 → 608 + 6 = 614。数由这道守卫量出来的那个值为准。
   // 宿主 2026-12-03T16:11:38 报的缺陷：批注面板改成浮动层，✕ 要一个可读的名字，
   // 中英各加一条 → 623 + 1 = 624。
-  it("zh/en 各 626 个 key 且完全对齐", () => {
+  // design §04/§06：未配置机器上的登录门（LoginGate）三步各有说法，中英各加二十条
+  // → 626 + 20 = 646。数由这道守卫量，别处不再写这个数。
+  // 2026-12-13：`/version` 在没拿到 daemon 读数时不再编版本号与次数，改用一句「次数未知」
+  // 的模板 → 646 + 1 = 647。
+  it("zh/en 各 647 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(626);
-    expect(enKeys.length).toBe(626);
+    expect(zhKeys.length).toBe(647);
+    expect(enKeys.length).toBe(647);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);

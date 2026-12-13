@@ -629,6 +629,7 @@ export const ZH_DICT: Record<string, string> = {
   "app.authFailed": "认证失败了，请检查设置里的 API Key。",
   "app.daemonStopped": "daemon 启动失败（已停止自动重试）。请在终端运行 `emrg server` 排查；\n{msg}",
   "app.versionInfo": "EMRG GUI v{ver} · 实例 {id} · 模型 {model} · 已进化 {n} 次",
+  "app.versionInfoNoCount": "EMRG GUI v{ver} · 实例 {id} · 模型 {model} · 进化次数未知",
   "errorBoundary.title": "渲染器出错",
   "errorBoundary.copy": "复制错误",
   "errorBoundary.reload": "重新加载",
@@ -643,7 +644,29 @@ export const ZH_DICT: Record<string, string> = {
   "annotate.resize": "拖动改变面板大小",
   "annotate.stale": "原文已变",
   "annotate.reattach": "重新挂上选中的文字",
-  "annotate.keyUnavailable": "这条回复无法计算指纹，批注暂不可用"
+  "annotate.keyUnavailable": "这条回复无法计算指纹，批注暂不可用",
+  // design §04/§06：未配置机器上那道门（LoginGate）。四件事分开说——服务端没起来、
+  // 没登录、登录了没选配置、选了配置里没有 Key——合成一句"未配置"正是 0.3.98 的死角。
+  "gate.title": "EMRG 需要连接配置服务",
+  "gate.retry": "重试",
+  "gate.daemonDown": "服务端还没就绪，读到配置之前界面用不了。",
+  "gate.notLoggedIn": "这台机器还没登录。登录一次，配置就随账号走，换机器不用重配。",
+  "gate.login": "用 GitHub 登录",
+  "gate.newCode": "重新获取码",
+  "gate.openLink": "在浏览器里打开 {uri}",
+  "gate.waiting": "授权完成后这一屏会自己继续。",
+  "gate.pick": "选一个这台机器使用的配置。",
+  "gate.none": "账号里还没有配置，先建一个（名字默认 {name}）。",
+  "gate.createAndPick": "新建并选中",
+  "gate.noKey": "配置 {name} 里还没有 API Key。填上就能开始。",
+  "gate.save": "保存",
+  "gate.expired": "码过期了，重新获取一个。",
+  "gate.reason": "（{kind}）",
+  "gate.loginFailed": "登录没能完成（{kind}）",
+  "gate.loginStartFailed": "登录没能开始（{kind}）",
+  "gate.switchFailed": "切换配置失败（{kind}）",
+  "gate.createFailed": "新建配置失败（{kind}）",
+  "gate.saveFailed": "保存 Key 失败（{kind}）"
 };
 
 /** Full en dictionary (port of i18n.js DICTS.en) */
@@ -1268,6 +1291,7 @@ export const EN_DICT: Record<string, string> = {
   "app.authFailed": "Authentication failed — check your API Key in Settings.",
   "app.daemonStopped": "daemon failed to start (auto-retry stopped). Run `emrg server` in a terminal to debug;\n{msg}",
   "app.versionInfo": "EMRG GUI v{ver} · Instance {id} · Model {model} · Evolved {n} times",
+  "app.versionInfoNoCount": "EMRG GUI v{ver} · Instance {id} · Model {model} · evolution count not read",
   "errorBoundary.title": "Renderer error",
   "errorBoundary.copy": "Copy error",
   "errorBoundary.reload": "Reload",
@@ -1282,7 +1306,27 @@ export const EN_DICT: Record<string, string> = {
   "annotate.resize": "Drag to resize the panel",
   "annotate.stale": "The original text changed",
   "annotate.reattach": "Re-attach to the selection",
-  "annotate.keyUnavailable": "This reply cannot be keyed, so annotations are unavailable"
+  "annotate.keyUnavailable": "This reply cannot be keyed, so annotations are unavailable",
+  "gate.title": "EMRG needs the configuration service",
+  "gate.retry": "Retry",
+  "gate.daemonDown": "The server is not ready yet, so the interface has nothing to run on.",
+  "gate.notLoggedIn": "This machine is not logged in. Log in once and the configuration follows the account — no setup again on the next machine.",
+  "gate.login": "Sign in with GitHub",
+  "gate.newCode": "Get a new code",
+  "gate.openLink": "Open {uri} in your browser",
+  "gate.waiting": "This screen continues on its own once you approve.",
+  "gate.pick": "Pick the configuration this machine runs on.",
+  "gate.none": "This account holds no configuration yet — create one (named {name} by default).",
+  "gate.createAndPick": "Create and select",
+  "gate.noKey": "Configuration {name} has no API key yet.",
+  "gate.save": "Save",
+  "gate.expired": "The code expired — get a new one.",
+  "gate.reason": "({kind})",
+  "gate.loginFailed": "The login did not complete ({kind})",
+  "gate.loginStartFailed": "The login could not start ({kind})",
+  "gate.switchFailed": "Could not switch the configuration ({kind})",
+  "gate.createFailed": "Could not create the configuration ({kind})",
+  "gate.saveFailed": "Could not save the key ({kind})"
 };
 
 /** Merged dicts keyed by locale (mirrors vanilla DICTS shape) */

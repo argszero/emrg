@@ -120,6 +120,16 @@ const EXPECTED_INVOKE_METHODS = [
   "revealPath",
   "readClipboardImage",
   "log",
+  // design §04/§06：配置服务的登录与选 profile。0.3.98 的 daemon 已经不接受未登录的
+  // 机器（`unconfigured:`），而 preload 里没有这几条通道，界面就没有任何办法登录——
+  // 全新安装是一台打不开的机器。七条各管一步，所以七条都在冻结清单里。
+  "configState",
+  "configLoginStart",
+  "configLoginPoll",
+  "configSwitchProfile",
+  "configCreateProfile",
+  "configSaveKey",
+  "configLogout",
 ];
 
 const EXPECTED_EVENT_SUBSCRIPTIONS = {

@@ -1043,6 +1043,8 @@ _COMMAND_HELP: dict[str, str] = {
     "/task-session": "Open a scheduled task's session (no args = interactive picker)",
     "/skills":   "List loaded skills (user + agent)",
     "/version":  "Show EMRG version and instance info",
+    "/login":    "Log in to the configuration service (device code)",
+    "/profile":  "Switch this machine's configuration profile [/profile | /profile <name>]",
     "/image":    "Insert clipboard image into input field",
     "/help":     "Show keyboard shortcuts and commands",
 }

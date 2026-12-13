@@ -54,6 +54,9 @@ const configFields = require("./config_fields");
 // 窗口标题的唯一组合规则（issue #3040）：main 进程只调它，绝不自己拼标题字符串。
 const { APP_NAME } = require("./window-title");
 const APP_VERSION = require("./package.json").version;
+// 服务给账号里第一份配置起的名字（`remote_config.DEFAULT_PROFILE`）。界面上「新建 profile」
+// 不填名字时用它，所以两个进程说的是同一个词，而不是各写一个字符串。
+const DEFAULT_PROFILE_NAME = "default";
 
 // issue #1100 加固：导航策略只放行应用自身 renderer dist 前缀内的 file:// URL
 // （loadFile/reload/SPA 自导航），其余本地文件一律 deny——防任意本地 HTML 加载进
@@ -358,8 +361,19 @@ function main() {
       const cfg = parsed.ok ? parsed.cfg : {};
       configExists = Boolean(parsed.ok && read.activeName);
       const keyConfigured = parsed.ok && isKeyConfigured(cfg.llm?.api_key);
+      // The gate needs four answers, not one. "No daemon", "not logged in", "no profile
+      // picked" and "no key in it" are four different instructions, and the single
+      // `config_exists: false` merged them into one — which is how 0.3.98 shipped a machine
+      // that required a login nothing in the interface could perform.
+      const gate = {
+        logged_in: Boolean(read.ok && read.loggedIn),
+        active_profile: read.ok ? read.activeName || "" : "",
+        profiles: read.ok ? read.profiles || [] : [],
+        login: read.ok ? read.login || "" : "",
+        config_error: read.ok ? "" : read.kind || "unknown",
+      };
       if (!configExists || !keyConfigured) {
-        return { config_exists: configExists, api_key_configured: false, server_id: "", model: "", version: APP_VERSION };
+        return { config_exists: configExists, api_key_configured: keyConfigured, server_id: "", model: "", version: APP_VERSION, ...gate };
       }
       const pong = await waitForPong();
       const sessions = await listSessions();
@@ -375,7 +389,9 @@ function main() {
         // daemon 在 pong 里报的是它实际依据的值，切换模型 / 热重载都会移动它。
         // 声明值仍由设置面板编辑；这里给界面一个"现在到底是什么"的读数。
         vision: typeof pong?.vision === "boolean" ? pong.vision : null,
-        evolution_count: pong?.evolution_count ?? 0, // G19：init 透传演化计数（waitForPong 已消耗 pong）
+        // G19：init 透传演化计数（waitForPong 已消耗 pong）。No pong, no count:
+        // `null` says "not read", 0 would claim the daemon has never evolved.
+        evolution_count: pong?.evolution_count ?? null,
         current_version: pong?.current_version || "", // rant 18:30:57：进程实际运行版本（升级横幅对比基准；14:38:27 起为内存版本）
         // Rant 2026-11-22T13:43:13：升级横幅原先只有心跳一个生产者，而心跳没启动时
         // 横幅一次都不出现（实测：磁盘 0.3.73、进程 0.3.72、日志里没有 heartbeat
@@ -394,6 +410,7 @@ function main() {
         // renderer read a field no other carrier sent and adopted nothing. Absent
         // means "not reported", `null` means "none" — they are not the same answer.
         activeSid: currentSessionId, // P4 slice 2：恢复后的激活会话（renderer 直接采用）
+        ...gate,
       };
     });
 
@@ -1579,6 +1596,131 @@ function main() {
         changed: plan.changed,
         rev: res.rev,
       };
+    });
+
+    // ── The login and the profile choice (design §04/§06) ─────────────────────────
+    //
+    // Since #3365 the daemon refuses to work for a machine with no key file, and answers
+    // `login_start` / `login_poll` / `switch_profile`. Until now nothing in the interface
+    // could send any of them, so a fresh 0.3.98 install was a machine that could not be
+    // configured by hand at all. These seven channels are the screen's way to reach the
+    // daemon: the renderer has no socket, so each step is one command and one answer.
+
+    /** Where the gate stands, in the four answers a screen has to tell apart. */
+    async function configState() {
+      const read = await settingsRead();
+      if (!read.ok) {
+        return {
+          ok: false,
+          kind: read.kind || "unknown",
+          loggedIn: false,
+          login: "",
+          active: "",
+          profiles: [],
+          keyConfigured: false,
+        };
+      }
+      const parsed = read.loggedIn ? settingsStore.parse(read.text) : { ok: false };
+      return {
+        ok: true,
+        kind: "",
+        loggedIn: Boolean(read.loggedIn),
+        login: read.login || "",
+        active: read.activeName || "",
+        profiles: read.profiles || [],
+        keyConfigured: Boolean(parsed.ok && isKeyConfigured(parsed.cfg.llm?.api_key)),
+      };
+    }
+
+    /** One command to the daemon, or the reason no answer came back. */
+    async function configCommand(type, payload, timeoutMs) {
+      try {
+        await ensureConnected();
+      } catch {
+        return { ok: false, kind: "daemon_unreachable" };
+      }
+      const conn = connManager?.daemonConn() || null;
+      if (!conn || !conn.connected) return { ok: false, kind: "daemon_unreachable" };
+      try {
+        return await conn.sendCommandAndWait(type, payload, timeoutMs);
+      } catch (e) {
+        return { ok: false, kind: "unreachable", message: e.message };
+      }
+    }
+
+    ipcMain.handle("emrg:configState", async () => configState());
+
+    ipcMain.handle("emrg:configLoginStart", async () => {
+      const frame = await configCommand("login_start", {}, 20000);
+      if (!frame || frame.ok === false) return { ok: false, kind: (frame && frame.kind) || "unreachable" };
+      return {
+        ok: true,
+        deviceCode: frame.device_code || "",
+        userCode: frame.user_code || "",
+        verificationUri: frame.verification_uri || "",
+        interval: Number.isFinite(frame.interval) ? frame.interval : 5,
+        expiresIn: Number.isFinite(frame.expires_in) ? frame.expires_in : 900,
+      };
+    });
+
+    ipcMain.handle("emrg:configLoginPoll", async (_e, { deviceCode } = {}) => {
+      if (typeof deviceCode !== "string" || !deviceCode) return { ok: false, kind: "bad_request" };
+      // One poll per call: the timer belongs to the window that can also cancel it.
+      const frame = await configCommand("login_poll", { device_code: deviceCode }, 20000);
+      if (!frame || frame.ok === false) {
+        return {
+          ok: false,
+          kind: (frame && frame.kind) || "unreachable",
+          retryAfter: frame && Number.isFinite(frame.retry_after) ? frame.retry_after : null,
+        };
+      }
+      return { ok: true, login: frame.login || "", migration: frame.migration ?? null };
+    });
+
+    ipcMain.handle("emrg:configSwitchProfile", async (_e, { name } = {}) => {
+      if (typeof name !== "string" || !name.trim()) return { ok: false, kind: "bad_request" };
+      // The daemon re-reads and applies the profile in place (`_apply_active_profile`), so a
+      // machine stops being unconfigured at this answer and needs no restart.
+      const frame = await configCommand("switch_profile", { name: name.trim() }, 20000);
+      if (!frame || frame.ok === false) return { ok: false, kind: (frame && frame.kind) || "unreachable" };
+      return { ok: true, active: frame.active || name.trim() };
+    });
+
+    ipcMain.handle("emrg:configCreateProfile", async (_e, { name } = {}) => {
+      // An account that has never held a configuration has no profile to pick, and a picker
+      // over nothing is a dead end. `default` is the service's own name for the first one
+      // (`remote_config.DEFAULT_PROFILE`); the key step follows on the same screen.
+      const target = typeof name === "string" && name.trim() ? name.trim() : DEFAULT_PROFILE_NAME;
+      const wrote = await configCommand("put_profile", { name: target, body: "" }, 20000);
+      if (!wrote || wrote.ok === false) return { ok: false, kind: (wrote && wrote.kind) || "unreachable" };
+      const picked = await configCommand("switch_profile", { name: target }, 20000);
+      if (!picked || picked.ok === false) return { ok: false, kind: (picked && picked.kind) || "unreachable" };
+      return { ok: true, active: target };
+    });
+
+    ipcMain.handle("emrg:configSaveKey", async (_e, { apiKey } = {}) => {
+      if (typeof apiKey !== "string" || !apiKey.trim()) return { ok: false, kind: "bad_request" };
+      const read = await settingsRead();
+      if (!read.ok) return { ok: false, kind: read.kind || "unknown" };
+      if (!read.activeName) return { ok: false, kind: "no_active_profile" };
+      // One key, one write: the profile's other keys are not this screen's to restate, and
+      // another machine's edit to them survives because they never travel.
+      const res = await configCommand(
+        "set_config",
+        { profile: read.activeName, set: { "llm.api_key": apiKey.trim() }, unset: [] },
+        20000,
+      );
+      if (!res || res.ok === false) return { ok: false, kind: (res && res.kind) || "unreachable" };
+      return { ok: true, rev: res.rev };
+    });
+
+    ipcMain.handle("emrg:configLogout", async () => {
+      const frame = await configCommand("logout", {}, 20000);
+      if (!frame || frame.ok === false) return { ok: false, kind: (frame && frame.kind) || "unreachable" };
+      // The daemon revokes the token on the service and forgets it here; this machine is
+      // unconfigured again, so the report of the old configuration goes with it.
+      configExists = false;
+      return { ok: true, wasLoggedIn: frame.was_logged_in === true };
     });
 
     ipcMain.handle("emrg:cancel", async (_e, sessionId) => {

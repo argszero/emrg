@@ -1,0 +1,187 @@
+import { describe, expect, it, vi, afterEach } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { LoginGate, type ConfigState } from "./LoginGate";
+import { ZH_DICT } from "../lib/i18n-dicts";
+import { I18nProvider } from "../lib/i18n";
+
+/**
+ * LoginGate.test.tsx — 未配置机器上那道门（design §04/§06）。
+ *
+ * 这一屏存在的理由是一个已经发生过的缺陷：0.3.98 的服务端开始拒绝未登录的机器，而界面里
+ * 没有任何地方能登录，于是全新安装是一台打不开的机器。所以这里的每条用例对应"一个全新安装
+ * 的人必须能走完的一步"，而不是组件内部的实现细节。
+ *
+ * `window.emrg` 换成一份替身：组件只通过它说话，所以这组用例不需要 Electron、不需要
+ * Provider，也不需要 socket。文案比对读的是字典本身（`ZH_DICT`），不另抄一份中文——
+ * 抄一份就等于允许界面和字典各说各的。
+ */
+
+type Channels = Record<string, unknown>;
+
+const GATE_STATE: ConfigState = {
+  ok: true,
+  kind: "",
+  loggedIn: false,
+  login: "",
+  active: "",
+  profiles: [],
+  keyConfigured: false,
+};
+
+function install(overrides: Partial<Channels> = {}): Channels {
+  const channels: Channels = {
+    configState: vi.fn(async () => GATE_STATE),
+    configLoginStart: vi.fn(async () => ({
+      ok: true,
+      deviceCode: "dev-123",
+      userCode: "ABCD-1234",
+      verificationUri: "https://example.test/device",
+      interval: 1,
+      expiresIn: 900,
+    })),
+    configLoginPoll: vi.fn(async () => ({ ok: true, login: "argszero" })),
+    configSwitchProfile: vi.fn(async () => ({ ok: true, active: "work" })),
+    configCreateProfile: vi.fn(async () => ({ ok: true, active: "default" })),
+    configSaveKey: vi.fn(async () => ({ ok: true })),
+    openExternal: vi.fn(async () => undefined),
+    ...overrides,
+  };
+  (window as unknown as { emrg?: Channels }).emrg = channels;
+  return channels;
+}
+
+/** 这一屏固定在中文里：文案比对读的就是 ZH_DICT，两边不会各说各的。 */
+function renderGate(props: { connected: boolean; onReady: () => void }) {
+  return render(
+    <I18nProvider lang="zh">
+      <LoginGate {...props} />
+    </I18nProvider>,
+  );
+}
+
+afterEach(() => {
+  delete (window as unknown as { emrg?: Channels }).emrg;
+  vi.restoreAllMocks();
+});
+
+describe("LoginGate", () => {
+  it("界面已经能用时不画任何东西", () => {
+    install();
+    renderGate({ connected: true, onReady: () => {} });
+    expect(screen.queryByTestId("login-gate")).toBeNull();
+  });
+
+  it("没登录时只说登录这一件事，并给出登录按钮", async () => {
+    install();
+    renderGate({ connected: false, onReady: () => {} });
+    expect(await screen.findByTestId("login-gate")).toBeInTheDocument();
+    expect(screen.getByText(ZH_DICT["gate.notLoggedIn"])).toBeInTheDocument();
+    expect(screen.getByText(ZH_DICT["gate.login"])).toBeInTheDocument();
+    // 这一步不该让人看见"选配置"或"填 Key"——那是后面两步，先把现在这一步做完。
+    expect(screen.queryByText(ZH_DICT["gate.pick"])).toBeNull();
+  });
+
+  it("服务端没起来时说的是另一件事，并给一次重试", async () => {
+    install({
+      configState: vi.fn(async () => ({ ...GATE_STATE, ok: false, kind: "daemon_unreachable" })),
+    });
+    renderGate({ connected: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    expect(screen.getByText(ZH_DICT["gate.daemonDown"])).toBeInTheDocument();
+    await userEvent.click(screen.getByText(ZH_DICT["gate.retry"]));
+    expect((window as unknown as { emrg: Channels }).emrg.configState).toHaveBeenCalledTimes(2);
+  });
+
+  it("点登录出设备码，轮询成功后重新读一次启动状态", async () => {
+    const channels = install();
+    const onReady = vi.fn();
+    renderGate({ connected: false, onReady });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    // 码和地址都要看得见：宿主得把码抄到浏览器里，所以它是这一屏的主体。
+    expect(await screen.findByText("ABCD-1234")).toBeInTheDocument();
+    expect(screen.getByText(/example\.test\/device/)).toBeInTheDocument();
+    expect(channels.openExternal).toHaveBeenCalledWith({ url: "https://example.test/device" });
+    // 轮询是这一步的完成信号：它成功之后 `connected` 才会被重新读。
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect((channels.configLoginPoll as ReturnType<typeof vi.fn>).mock.calls[0][0]).toEqual({
+      deviceCode: "dev-123",
+    });
+  });
+
+  it("登录了但没选配置：列出账号里的配置，点一个就选它", async () => {
+    const channels = install({
+      configState: vi.fn(async () => ({
+        ...GATE_STATE,
+        loggedIn: true,
+        login: "argszero",
+        profiles: [{ name: "work", rev: 3 }, { name: "home", rev: 1 }],
+      })),
+    });
+    const onReady = vi.fn();
+    renderGate({ connected: false, onReady });
+    await screen.findByTestId("login-gate");
+    expect(screen.getByText(ZH_DICT["gate.pick"])).toBeInTheDocument();
+    await userEvent.click(screen.getByText("work"));
+    expect(channels.configSwitchProfile).toHaveBeenCalledWith({ name: "work" });
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+  });
+
+  it("账号里一个配置都没有：建一个再选中，而不是给一个空的选择器", async () => {
+    const channels = install({
+      configState: vi.fn(async () => ({ ...GATE_STATE, loggedIn: true, login: "argszero" })),
+    });
+    const onReady = vi.fn();
+    renderGate({ connected: false, onReady });
+    await screen.findByTestId("login-gate");
+    expect(screen.getByText(ZH_DICT["gate.none"].replace("{name}", "default"))).toBeInTheDocument();
+    await userEvent.click(screen.getByText(ZH_DICT["gate.createAndPick"]));
+    expect(channels.configCreateProfile).toHaveBeenCalledWith({ name: "default" });
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+  });
+
+  it("选了配置但里面没有 Key：填上并保存，这一屏才结束", async () => {
+    const channels = install({
+      configState: vi.fn(async () => ({
+        ...GATE_STATE,
+        loggedIn: true,
+        login: "argszero",
+        active: "work",
+        profiles: [{ name: "work", rev: 3 }],
+      })),
+    });
+    const onReady = vi.fn();
+    renderGate({ connected: false, onReady });
+    await screen.findByTestId("login-gate");
+    const input = screen.getByTestId("login-gate-key");
+    await userEvent.type(input, "  sk-test-key  ");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.save"]));
+    // 前后空格不进配置：一个粘贴来的 Key 带着换行或空格是常事，而配置里那串要能直接用。
+    expect(channels.configSaveKey).toHaveBeenCalledWith({ apiKey: "sk-test-key" });
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+  });
+
+  it("保存失败时留下原因，而不是悄悄结束", async () => {
+    const channels = install({
+      configState: vi.fn(async () => ({
+        ...GATE_STATE,
+        loggedIn: true,
+        login: "argszero",
+        active: "work",
+        profiles: [{ name: "work", rev: 3 }],
+      })),
+      configSaveKey: vi.fn(async () => ({ ok: false, kind: "bad_request" })),
+    });
+    const onReady = vi.fn();
+    renderGate({ connected: false, onReady });
+    await screen.findByTestId("login-gate");
+    await userEvent.type(screen.getByTestId("login-gate-key"), "sk-nope");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.save"]));
+    expect(
+      await screen.findByText(ZH_DICT["gate.saveFailed"].replace("{kind}", "bad_request")),
+    ).toBeInTheDocument();
+    expect(onReady).not.toHaveBeenCalled();
+    expect(channels.configSaveKey).toHaveBeenCalledTimes(1);
+  });
+});

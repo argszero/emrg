@@ -345,6 +345,16 @@ describe("DialogHost (Batch 5 slice 4)", () => {
     expect(msgs.some((m) => m.includes("0.2.81") && m.includes("srv-1") && m.includes("deepseek-v3"))).toBe(true);
   });
 
+  // 版本号与次数都是 daemon 的 pong 报的，登录闸门放行前、或断线时它们不存在。这里曾用
+  // "0.2.8" 与 0 顶上，于是 /version 报出一个没人量过的版本号和次数（宿主 2026-12-13 指出）。
+  it("/version 没拿到读数时说「未知」，不编版本号与次数", async () => {
+    const { ref, store } = setup({ sid: "s1", state: { currentVersion: "", evolutionCount: null } });
+    await ref.current?.runDirect("/version", []);
+    const msgs = sysMsgs(store, "s1");
+    expect(msgs.some((m) => m.includes("unknown") && !m.includes("0.2.8"))).toBe(true);
+    expect(msgs.some((m) => /Evolved \d+ times/.test(m))).toBe(false);
+  });
+
   it("/clear 调用 clearSession + 清空 transcript + cleared 消息；无会话 → needSession", async () => {
     const { ref, store, calls } = setup({ sid: "s1" });
     await ref.current?.runDirect("/clear", []);

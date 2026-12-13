@@ -33,6 +33,13 @@ import { useI18n, type TranslateFn } from "../lib/i18n";
 export interface DaemonBridgeContextValue {
   bridge: DaemonBridge;
   transcript: TranscriptStore;
+  /**
+   * 重新读一次启动状态（`window.emrg.init()` → `applyInit`）。
+   *
+   * 登录、选 profile、填 Key 之后要用它：`connected` 只由 `applyInit` 写，而这三步
+   * 各自由 daemon 与 main 落定——界面这一侧能做的就是把那次读数再取一遍。
+   */
+  reinit: () => void;
 }
 
 const DaemonBridgeContext = createContext<DaemonBridgeContextValue | null>(null);
@@ -155,6 +162,20 @@ interface EmrgWindow {
      */
     closeSession?: (p: { sessionId: string }) => Promise<{ ok?: boolean; closed?: boolean }>;
     reorderOpenSessions?: (p: { sids: string[] }) => Promise<unknown>;
+    /**
+     * The configuration login's channels (`LoginGate.tsx`). Named here for the same reason
+     * as the ones above: a name missing from this literal reaches the component as
+     * `undefined`, and the gate then reports "this build cannot do it" — a screen whose
+     * buttons send nothing, which is the defect this whole file's comments are about.
+     */
+    configState?: () => Promise<unknown>;
+    configLoginStart?: () => Promise<unknown>;
+    configLoginPoll?: (p: { deviceCode: string }) => Promise<unknown>;
+    configSwitchProfile?: (p: { name: string }) => Promise<unknown>;
+    configCreateProfile?: (p: { name: string }) => Promise<unknown>;
+    configSaveKey?: (p: { apiKey: string }) => Promise<unknown>;
+    configLogout?: () => Promise<unknown>;
+    openExternal?: (p: { url: string }) => Promise<unknown>;
   };
 }
 
@@ -298,7 +319,19 @@ export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
         console.error("[emrg] gui init failed", e);
       }
     })();
-    setValue({ bridge, transcript });
+    // 登录 / 选 profile / 填 Key 之后的那一次重读。与上面开局那一跳是同一条链，
+    // 只是发起者从"挂载"换成了"宿主刚把机器配置好"。
+    const reinit = (): void => {
+      void (async () => {
+        try {
+          const result = await (window as unknown as EmrgWindow).emrg?.init?.();
+          if (result) bridge.applyInit(result);
+        } catch (e) {
+          console.error("[emrg] gui reinit failed", e);
+        }
+      })();
+    };
+    setValue({ bridge, transcript, reinit });
     return () => bridge.dispose();
   }, []);
 
