@@ -1493,7 +1493,7 @@ function main() {
         15000,
       );
       if (!res || res.ok === false) {
-        return { ok: false, message: settingsStore.refusalMessage(res && res.kind) };
+        return { ok: false, message: settingsStore.refusalMessage(res && res.kind, res && res.status) };
       }
       // The daemon fetches the profile again and applies it in place, so this waits for no timer
       // and writes no local copy (design §06).

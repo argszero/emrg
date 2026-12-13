@@ -6450,7 +6450,11 @@ def test_set_config_dispatch_passes_the_keys_the_client_named(monkeypatch):
     monkeypatch.setattr(config_service, "command_set_config", fake_set_config)
 
     payload = {"profile": "default", "set": {"llm.model": "a"}, "unset": ["llm.temperature"]}
-    asyncio.run(server._process_message({"type": "set_config", "payload": payload}, writer))
+    # The frame a client builds: `daemon_client.js` `sendCommand` writes `{...params, type}`, so
+    # the three keys sit beside `type`, as `put_profile`'s `name`/`body` do. This test used a
+    # nested `payload` — a shape no client sends — so a dispatch that read nothing stayed green
+    # while every save was answered `bad_request` (measured 2026-12-13, v0.3.106).
+    asyncio.run(server._process_message({"type": "set_config", **payload}, writer))
 
     reply = json.loads(writer._frames[0])
     assert reply["type"] == "set_config_result"

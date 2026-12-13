@@ -206,16 +206,17 @@ def _log_config_command(name: str, result: dict) -> None:
     The login flow got its own lines because a host pressed a button and nothing
     happened. The rest of the configuration screen reaches the service through the
     same socket and failed into the same silence, so each of these answers its own
-    line: which command, which ``kind``, and the service's own words in ``detail``.
+    line: which command, and which ``kind``.
+
+    Not the reason: the frame cannot carry one. `RemoteConfigError.as_dict` withholds
+    ``detail`` because it quotes response text, so a ``detail=`` printed here was
+    structurally always empty — five refusal lines on a live install named nothing
+    (measured 2026-12-13). The exception logs its own sentence as it is dropped; this
+    line names the command it belonged to.
     """
     if result.get("ok"):
         return
-    logger.warning(
-        "%s → failed kind=%s detail=%s",
-        name,
-        result.get("kind") or "(none)",
-        result.get("detail") or "",
-    )
+    logger.warning("%s → failed kind=%s", name, result.get("kind") or "(none)")
 
 #: The rolling 24-hour token ledger's file (rant 2026-11-19T09:31:00). Module level, and
 #: read per call by `_usage_ledger` rather than captured in `__init__`: a ledger instance
@@ -4101,8 +4102,18 @@ class EmrgServer:
             # The keys the caller names, and nothing else (design §07): `{set, unset,
             # profile}` travels, with no revision — the service refuses none and whoever
             # writes last wins.
+            #
+            # Read from the frame's own fields, because that is how a client spells them:
+            # `daemon_client.js` `sendCommand` writes `{...params, type}`, so the three keys
+            # are siblings of `type`, exactly as `put_profile`'s `name`/`body` and
+            # `switch_profile`'s `name` are. Reading a nested `payload` object instead
+            # answered every save `bad_request` while the daemon was otherwise healthy
+            # (measured 2026-12-13 on a live install, v0.3.106: the settings page and the
+            # API-key save both failed, and the test that covered this dispatch built the
+            # frame the client never sends).
             result = await asyncio.to_thread(
-                config_service.command_set_config, msg.get("payload")
+                config_service.command_set_config,
+                {key: msg[key] for key in ("set", "unset", "profile") if key in msg},
             )
             await self._send(ws, {"type": "set_config_result", **result})
             _log_config_command("set_config", result)

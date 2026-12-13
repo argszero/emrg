@@ -263,7 +263,15 @@ class RemoteConfigError(Exception):
         A client needs the kind to choose its words, the status to show, and — for the
         login flow — the interval to wait. It never needs ``detail``, which quotes
         response text and is for the daemon's log.
+
+        So the log is written here, at the one point where ``detail`` stops existing: a
+        line per failed configuration command printed ``detail=`` empty because the only
+        copy had already been withheld (measured 2026-12-13 on a live v0.3.106 install,
+        where every settings save was answered ``bad_request`` and nothing in the log
+        named the reason). A step of the login flow carries no detail and logs nothing.
         """
+        if self.detail:
+            logger.warning("config refusal: %s", self)
         out: dict[str, Any] = {"ok": False, "kind": self.kind, "status": self.status}
         if self.retry_after is not None:
             out["retry_after"] = self.retry_after
