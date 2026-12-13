@@ -218,11 +218,13 @@ describe("词典完整性守卫（防漂移）", () => {
   // 同日第四次：宿主按「继续」既没反应也不报错。服务连不上 GitHub 时回的是 502（客户端
   // 已按它的话重试），界面要给这件事一句自己的话，而不是甩出 kind；中英各加一条
   // → 653 + 1 = 654。
-  it("zh/en 各 654 个 key 且完全对齐", () => {
+  // 同日第五次：取码失败后自己开下一轮、并写明这是第几次；卡片上的码再带一句它是什么
+  // 时候换的，中英各加两条 → 654 + 2 = 656。
+  it("zh/en 各 656 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(654);
-    expect(enKeys.length).toBe(654);
+    expect(zhKeys.length).toBe(656);
+    expect(enKeys.length).toBe(656);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);

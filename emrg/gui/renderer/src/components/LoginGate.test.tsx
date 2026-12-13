@@ -236,6 +236,35 @@ describe("LoginGate", () => {
     ).toBe(0);
   });
 
+  it("取码失败后自己开下一轮，不用人按", async () => {
+    // 宿主 2026-12-13 定的规矩：每次最多 25 秒报一次失败，然后自己开始下一次，轮数不限。
+    // 一次失败就停在原地等人再按，等于把「服务刚才不通」说成「你得自己一直点」。
+    const channels = install({
+      configLoginStart: vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, kind: "unreachable" })
+        .mockResolvedValueOnce({
+          ok: true,
+          deviceCode: "dev-9",
+          userCode: "WXYZ-9999",
+          verificationUri: "https://example.test/device",
+          interval: 900,
+          expiresIn: 900,
+        }),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    // 这一轮失败写在卡片上，并说清是第几次、还会自己再试。
+    const said = ZH_DICT["gate.startRetrying"]
+      .replace("{kind}", "unreachable")
+      .replace("{n}", "1");
+    expect(await screen.findByText(said)).toBeInTheDocument();
+    // 两秒后那一轮自己发出去了，码因此出现。
+    expect(await screen.findByText("WXYZ-9999", undefined, { timeout: 4000 })).toBeInTheDocument();
+    expect((channels.configLoginStart as ReturnType<typeof vi.fn>).mock.calls.length).toBe(2);
+  });
+
   it("登录了但没选配置：列出账号里的配置，点一个就选它", async () => {
     const channels = install({
       configState: vi.fn(async () => ({

@@ -81,8 +81,17 @@ LOGIN_ATTEMPT_TIMEOUT = 12.0
 #: (the screen allows 30 s, the daemon 25 s), so the refusal is the answer instead. Racing
 #: it is the defect #3369 fixed one layer down.
 LOGIN_RETRY_FLOOR_SECONDS = 3.0
-#: At most this many attempts, whatever the budget leaves.
-LOGIN_ATTEMPTS = 3
+#: No attempt cap: the budget is the only bound. A cap on top of it answered the host's
+#: click with two tries (12 s + 12 s of a 25 s budget, the third leaving 1 s under the
+#: floor) and then said the login had failed — measured 2026-12-13, where a degraded
+#: service failed about four attempts in five and two tries therefore succeeded under half
+#: the time. Retrying until the budget is spent costs the same 25 s and uses all of it.
+#:
+#: The least time between two attempts. A refusal that comes back at once costs no time,
+#: so without this one click could send dozens of requests — and what they reach is the
+#: service's own call to GitHub, which answers them with 429 (measured 2026-12-13). A
+#: failure that already took longer than this waits for nothing.
+LOGIN_RETRY_MIN_GAP_SECONDS = 1.0
 
 #: The service refuses a profile over 200 KB. Stated on this side too, so a whole-document
 #: write that would certainly be refused says so before it is sent.
@@ -427,6 +436,24 @@ def _send(
             http.close()
 
 
+def _gap_before_retry(attempt_started: float, left: float) -> None:
+    """Space two attempts apart, without spending budget on a wait that cannot fit.
+
+    A refusal that came back at once is the case this exists for: without it one click
+    sends as many requests as the budget allows and every one of them lands on the
+    service's own GitHub call. A failure that already took longer than the gap waits for
+    nothing.
+
+    The wait is capped so it never eats :data:`LOGIN_RETRY_FLOOR_SECONDS`: a pause that
+    spent the rest of the budget would end the login with the retry that pause existed to
+    make worth having.
+    """
+    room = left - LOGIN_RETRY_FLOOR_SECONDS
+    pause = min(LOGIN_RETRY_MIN_GAP_SECONDS - (time.monotonic() - attempt_started), room)
+    if pause > 0:
+        time.sleep(pause)
+
+
 def _send_login(
     method: str,
     url: str,
@@ -436,7 +463,7 @@ def _send_login(
     json_body: Optional[dict] = None,
     what: str = "",
 ) -> httpx.Response:
-    """One login request, obeying the service's own "try again" — once or twice, in budget.
+    """One login request, obeying the service's own "try again" until the budget is spent.
 
     The bound it must respect is the *caller's*: the screen allows 30 s, the daemon 25 s
     (:data:`LOGIN_TIMEOUT_SECONDS`). So ``timeout`` is the whole budget here, not one
@@ -444,6 +471,9 @@ def _send_login(
     :data:`LOGIN_ATTEMPT_TIMEOUT`, and a retry that would leave less than
     :data:`LOGIN_RETRY_FLOOR_SECONDS` is not started. Racing the caller's bound is exactly
     the defect #3369 closed, one layer up.
+
+    Nothing caps the number of attempts: the budget does. A count on top of it threw the
+    rest of the budget away — see :data:`LOGIN_RETRY_MIN_GAP_SECONDS`.
 
     Only two shapes are retried, and both mean "the request did not get through": a
     network error this side (:data:`RemoteConfigError` kinds ``timeout``/``unreachable``)
@@ -455,6 +485,7 @@ def _send_login(
     attempt = 0
     while True:
         attempt += 1
+        attempt_started = time.monotonic()
         response: Optional[httpx.Response] = None
         try:
             response = _send(
@@ -466,11 +497,7 @@ def _send_login(
             )
         except RemoteConfigError as exc:
             left = deadline - time.monotonic()
-            if (
-                exc.kind not in ("timeout", "unreachable")
-                or attempt >= LOGIN_ATTEMPTS
-                or left <= LOGIN_RETRY_FLOOR_SECONDS
-            ):
+            if exc.kind not in ("timeout", "unreachable") or left <= LOGIN_RETRY_FLOOR_SECONDS:
                 raise
             logger.warning(
                 "%s: %s on attempt %d, asking again (%.1fs of the budget left)",
@@ -479,10 +506,11 @@ def _send_login(
                 attempt,
                 left,
             )
+            _gap_before_retry(attempt_started, left)
             continue
         if response.status_code in (502, 504):
             left = deadline - time.monotonic()
-            if attempt < LOGIN_ATTEMPTS and left > LOGIN_RETRY_FLOOR_SECONDS:
+            if left > LOGIN_RETRY_FLOOR_SECONDS:
                 logger.warning(
                     "%s: HTTP %d on attempt %d, asking again (%.1fs of the budget left)",
                     what or url,
@@ -490,6 +518,7 @@ def _send_login(
                     attempt,
                     left,
                 )
+                _gap_before_retry(attempt_started, left)
                 continue
             # Its body says "github did not answer usefully — try again". Named `upstream`
             # and not `bad_response`: the request was right, GitHub was not answering the
