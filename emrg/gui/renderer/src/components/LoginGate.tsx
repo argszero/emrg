@@ -43,11 +43,21 @@ interface SimpleAnswer {
   kind?: string;
 }
 
+/**
+ * 一次登录轮询的回包。
+ *
+ * `retryAfter` 是 `main.js` 把帧里的 `retry_after` 改成的拼写：服务嫌问得太快时会连秒数一起
+ * 给，界面据它决定下一跳等多久。没给就是 `null`。
+ */
+export interface PollAnswer extends SimpleAnswer {
+  retryAfter?: number | null;
+}
+
 /** 这一屏要用的通道，只声明它读的那几条（preload 里的全名单不在这里重复）。 */
 interface GateChannels {
   configState?: () => Promise<ConfigState | null>;
   configLoginStart?: () => Promise<LoginStartAnswer | null>;
-  configLoginPoll?: (p: { deviceCode: string }) => Promise<SimpleAnswer | null>;
+  configLoginPoll?: (p: { deviceCode: string }) => Promise<PollAnswer | null>;
   configSwitchProfile?: (p: { name: string }) => Promise<SimpleAnswer | null>;
   configCreateProfile?: (p: { name: string }) => Promise<SimpleAnswer | null>;
   configSaveKey?: (p: { apiKey: string }) => Promise<SimpleAnswer | null>;
@@ -106,10 +116,7 @@ const SLOW_DOWN_STEP_MS = 5000;
  * 情况照旧。宿主 2026-12-13 的服务端日志里连着五条 `slow_down`，而界面按最早的 5 秒一直
  * 撞：固定 `setInterval` 没有地方放这个变化，于是每一跳都在同一个太快的位置上重来。
  */
-export function nextPollDelayMs(
-  frame: { kind?: string; retryAfter?: number | null } | undefined,
-  current: number,
-): number {
+export function nextPollDelayMs(frame: PollAnswer | null | undefined, current: number): number {
   const retryAfter = Number(frame?.retryAfter);
   const asked = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 0;
   // 问得太快：在**当前**间隔上加一步，而不是回到起点——不然每一跳都加在同一个数上。
