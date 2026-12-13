@@ -478,6 +478,44 @@ def test_each_login_answer_is_a_named_step(status, kind):
     assert caught.value.kind == kind
 
 
+def test_a_200_that_says_pending_is_a_step_of_the_login_not_a_failure():
+    """The service answers ``200 {"pending": true}`` while the host has not confirmed yet.
+
+    Read as a failure it closed the dialog about five seconds into a login that was going
+    fine, so this asserts the step: ``pending``, and the interval the service gave.
+    """
+    handler = lambda request: httpx.Response(200, json={"pending": True, "interval": 6})
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.poll_device_token("dc", client=client_for(handler))
+
+    assert caught.value.kind == "pending"
+    assert caught.value.retry_after == 6.0
+
+
+def test_a_200_carrying_neither_a_token_nor_pending_is_still_a_bad_response():
+    handler = lambda request: httpx.Response(200, json={})
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.poll_device_token("dc", client=client_for(handler))
+
+    assert caught.value.kind == "bad_response"
+
+
+@pytest.mark.parametrize("call", ["code", "poll"])
+def test_a_404_is_named_as_a_service_without_the_login_endpoint(call):
+    """404 is not "login failed": the endpoint is absent, which no retry changes."""
+    handler = lambda request: httpx.Response(404, json={"error": "no such page"})
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        if call == "code":
+            rc.request_device_code(client=client_for(handler))
+        else:
+            rc.poll_device_token("dc", client=client_for(handler))
+
+    assert caught.value.kind == "not_offered"
+
+
 def test_slow_down_carries_the_interval_the_service_gave():
     handler = lambda request: httpx.Response(429, json={"interval": 12})
 

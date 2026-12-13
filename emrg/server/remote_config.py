@@ -178,6 +178,10 @@ class RemoteConfigError(Exception):
     ``pending`` / ``slow_down`` / ``expired`` / ``denied`` / ``not_enabled``
         The device login's answers, which are steps of one flow rather than failures.
         ``retry_after`` carries the service's interval where it gave one.
+    ``not_offered``
+        The service answered 404 where the login endpoint belongs: it was deployed without
+        its login half, or the address is not this service. ``not_enabled`` is the other
+        refusal of the same shape — that one has the endpoint and lacks the GitHub app id.
     ``unreadable``
         A local file this call had to read exists and cannot be read (a directory or a
         FIFO in its place). Named rather than raised, because the command still answers.
@@ -651,6 +655,12 @@ def request_device_code(
     )
     if response.status_code == 503:
         raise RemoteConfigError("not_enabled", status=503, detail=response.text[:200])
+    if response.status_code == 404:
+        raise RemoteConfigError(
+            "not_offered",
+            status=404,
+            detail="the service at this address has no login endpoint",
+        )
     if response.status_code != 200:
         raise RemoteConfigError(
             "bad_response", status=response.status_code, detail=response.text[:200]
@@ -697,16 +707,34 @@ def poll_device_token(
     if response.status_code == 200:
         body = _json_object(response, what="POST device/token")
         token = body.get("token")
-        if not isinstance(token, str) or not token.strip():
+        if isinstance(token, str) and token.strip():
+            return token.strip()
+        # ``200 {"pending": true}`` is the service saying it is still waiting for the host
+        # to confirm in the browser. Read as a failure, it closes the dialog about five
+        # seconds into a login that was going fine.
+        if body.get("pending") is True:
             raise RemoteConfigError(
-                "bad_response", status=200, detail="device/token answered without a token"
+                "pending",
+                status=200,
+                retry_after=_optional_positive(body.get("interval")),
             )
-        return token.strip()
-    if response.status_code in (200, 202):
+        raise RemoteConfigError(
+            "bad_response", status=200, detail="device/token answered without a token"
+        )
+    if response.status_code == 202:
         raise RemoteConfigError(
             "pending",
             status=202,
             retry_after=_optional_positive(_json_or_empty(response).get("interval")),
+        )
+    if response.status_code == 404:
+        # No such endpoint at this address: the service was never deployed with the login
+        # half, or the address is not this service. Folding it into ``bad_response`` sent
+        # the host chasing a login that could not exist.
+        raise RemoteConfigError(
+            "not_offered",
+            status=404,
+            detail="the service at this address has no login endpoint",
         )
     if response.status_code == 429:
         raise RemoteConfigError(
