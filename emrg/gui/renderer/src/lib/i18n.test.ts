@@ -213,11 +213,13 @@ describe("词典完整性守卫（防漂移）", () => {
   // → 626 + 20 = 646。数由这道守卫量，别处不再写这个数。
   // 2026-12-13：`/version` 在没拿到 daemon 读数时不再编版本号与次数，改用一句「次数未知」
   // 的模板 → 648 + 1 = 649。
-  it("zh/en 各 649 个 key 且完全对齐", () => {
+  // 同日第二次：登录门的轮询一次答不上来时要说清这一跳为什么没问到，并给一个人按的
+  // 「继续」出口，中英各加两条 → 649 + 2 = 651。
+  it("zh/en 各 651 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(649);
-    expect(enKeys.length).toBe(649);
+    expect(zhKeys.length).toBe(651);
+    expect(enKeys.length).toBe(651);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);
