@@ -223,6 +223,18 @@ function planSave(read, payload) {
   const next = JSON.parse(JSON.stringify(parsed.doc));
   next.llm = isTable(next.llm) ? next.llm : {};
   if (cfg.apiKey !== undefined) next.llm.api_key = cfg.apiKey;
+  // The interface address travels with the save like every other key. It did not (measured
+  // 2026-12-14 on an installed 0.3.107: the form reported the save, the service answered
+  // `ok` with a new revision, and the profile held no `base_url` at all), because this
+  // function names the custom entries one by one and this one was never named.
+  //
+  // A cleared box is the key's **absence**, not an empty string: the service takes `unset`
+  // for the first and the daemon then uses its default, while `""` is a value it would try
+  // to reach.
+  if (cfg.baseUrl !== undefined) {
+    if (cfg.baseUrl.trim() === "") delete next.llm.base_url;
+    else next.llm.base_url = cfg.baseUrl.trim();
+  }
   if (cfg.model !== undefined) next.llm.model = cfg.model;
   if (cfg.theme !== undefined) {
     // One key (issue #3013): `[client] theme` is written and the legacy `[gui] theme` is cleared —
