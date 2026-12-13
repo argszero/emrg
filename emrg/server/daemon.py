@@ -4164,7 +4164,7 @@ class EmrgServer:
             # 里那一次确认。少了这一行，一次「按了没反应」的登录在 emrgd.log 里读不出
             # 任何东西。device_code 是凭据，绝不打印。
             if result.get("ok"):
-                logger.info("login_poll → ok login=%s", result.get("login") or "(unread)")
+                logger.info("login_poll → ok login=%s", result.get("login") or "(not given)")
             else:
                 logger.info("login_poll → kind=%s", result.get("kind"))
             await self._send(ws, {"type": "login_poll_result", **result})

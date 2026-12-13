@@ -112,6 +112,22 @@ class AuthRecord:
 
 
 @dataclass(frozen=True)
+class LoginGrant:
+    """What a granted device-token poll answers: the key, and whose it is.
+
+    The service names the account in the same reply (``{"token", "login", "user_id"}``).
+    Dropping it made the key file's ``login`` a literal ``""`` and the login log line read
+    ``(unread)`` for a login that had just succeeded, so nothing on this side could say
+    which account the machine was on. Reading it back with a second request is not a
+    substitute: the answer was already in hand when the token arrived.
+    """
+
+    token: str
+    #: Empty only when the service did not name an account. Never invented here.
+    login: str = ""
+
+
+@dataclass(frozen=True)
 class Profile:
     """One named configuration as the service holds it: a whole TOML document plus its ``rev``."""
 
@@ -789,11 +805,13 @@ def poll_device_token(
     *,
     client: Optional[httpx.Client] = None,
     timeout: float = LOGIN_TIMEOUT_SECONDS,
-) -> str:
-    """``POST /emrg/api/auth/device/token`` — one step of the login, answering the token.
+) -> LoginGrant:
+    """``POST /emrg/api/auth/device/token`` — one step of the login, answering the grant.
 
     One question and one answer, never a loop: the interval belongs to the service and the
-    timer to the caller (a command answers one poll, so the screen can cancel it).
+    timer to the caller (a command answers one poll, so the screen can cancel it). The
+    answer carries the key *and* the account the service says it belongs to, because both
+    arrive in the same reply and whoever writes the key file needs both.
     """
     response = _send_login(
         "POST",
@@ -807,7 +825,11 @@ def poll_device_token(
         body = _json_object(response, what="POST device/token")
         token = body.get("token")
         if isinstance(token, str) and token.strip():
-            return token.strip()
+            login = body.get("login")
+            return LoginGrant(
+                token=token.strip(),
+                login=login.strip() if isinstance(login, str) else "",
+            )
         # ``200 {"pending": true}`` is the service saying it is still waiting for the host
         # to confirm in the browser. Read as a failure, it closes the dialog about five
         # seconds into a login that was going fine.
@@ -1194,29 +1216,22 @@ def command_login_poll(
             "bad_request", detail="login_poll needs the device_code login_start answered"
         ).as_dict()
     try:
-        token = poll_device_token(device_code.strip(), client=client)
+        grant = poll_device_token(device_code.strip(), client=client)
     except RemoteConfigError as exc:
         return exc.as_dict()
+    # The account name travels from the service straight into the key file, so the settings
+    # screen and the login log can name who logged in without asking the service again.
     record = AuthRecord(
-        token=token, machine_id=_machine_id_for_login(), login=""
+        token=grant.token, machine_id=_machine_id_for_login(), login=grant.login
     )
     try:
         write_auth(record)
     except (NotARegularFile, OSError) as exc:
         return RemoteConfigError("unwritable", detail=str(exc)).as_dict()
-    # The login flow answers the account name; a failure to read it back is not a login
-    # failure, so the greeting is simply empty this once.
-    try:
-        auth = read_auth()
-        snapshot = RemoteConfig(auth, client=client).fetch() if auth else None
-        login = ""
-    except (RemoteConfigError, OSError, ValueError):
-        snapshot = None
-        login = ""
     migration = migrate_local_config(client=client)
     return {
         "ok": True,
-        "login": login,
+        "login": record.login,
         "machine_id": record.machine_id,
         "migration": migration,
     }

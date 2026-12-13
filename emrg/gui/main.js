@@ -1717,7 +1717,7 @@ function main() {
           retryAfter: frame && Number.isFinite(frame.retry_after) ? frame.retry_after : null,
         };
       }
-      logger.info(`[gui:login] poll ok login=${frame.login || ""} in ${took}ms`);
+      logger.info(`[gui:login] poll ok login=${frame.login || "(none)"} in ${took}ms`);
       return { ok: true, login: frame.login || "", migration: frame.migration ?? null };
     });
 
