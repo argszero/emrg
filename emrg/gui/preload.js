@@ -136,6 +136,18 @@ const api = {
   openFile: (payload) => ipcRenderer.invoke("emrg:openFile", payload),
   saveSettings: (payload) => ipcRenderer.invoke("emrg:saveSettings", payload),
   getSettings: () => ipcRenderer.invoke("emrg:getSettings"),
+  // design §04/§06：登录与选 profile 是界面上必须能做的事。daemon 侧 #3365 就备好了
+  // `login_start` / `login_poll` / `switch_profile`，但 renderer 没有网络也没有 socket，
+  // 所以每一步都要一条通道——这里少了它们，界面就只剩一个"未配置"的死角。
+  configState: () => ipcRenderer.invoke("emrg:configState"),
+  configLoginStart: () => ipcRenderer.invoke("emrg:configLoginStart"),
+  configLoginPoll: (payload) => ipcRenderer.invoke("emrg:configLoginPoll", payload),
+  // 设备码要跨窗口搬运：浏览器一弹出来就盖住 EMRG，手抄那一行是白丢一次登录。
+  copyText: (payload) => ipcRenderer.invoke("emrg:copyText", payload),
+  configSwitchProfile: (payload) => ipcRenderer.invoke("emrg:configSwitchProfile", payload),
+  configCreateProfile: (payload) => ipcRenderer.invoke("emrg:configCreateProfile", payload),
+  configSaveKey: (payload) => ipcRenderer.invoke("emrg:configSaveKey", payload),
+  configLogout: () => ipcRenderer.invoke("emrg:configLogout"),
   cancel: (sessionId) => ipcRenderer.invoke("emrg:cancel", sessionId),
   // issue #3204：撤掉**一条**排队消息。此前每条删除路径都 pop 整个列表，客户端只能表达
   // 「整队丢掉」——所以界面上连一个删除控件都没有：按钮没有协议可发，就是按下去什么

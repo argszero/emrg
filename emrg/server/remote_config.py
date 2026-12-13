@@ -63,6 +63,12 @@ API_PREFIX = "/emrg/api"
 #: One request's bound. A save that has not answered in ten seconds is a network that is
 #: not answering; the caller says so instead of blocking the thread on it.
 REQUEST_TIMEOUT_SECONDS = 10.0
+#: The login endpoints wait on GitHub on this side of the wire, and the service gives that
+#: wait ten seconds of its own before it answers. A client bound of the same ten seconds
+#: therefore races the service and reports ``timeout`` for a login that is merely slow —
+#: measured 2026-12-13 against app version 0.1.126, where a slow GitHub made the device
+#: code request take 10.08 s and answer 502 while the client had already given up.
+LOGIN_TIMEOUT_SECONDS = 25.0
 
 #: The service refuses a profile over 200 KB. Stated on this side too, so a whole-document
 #: write that would certainly be refused says so before it is sent.
@@ -178,6 +184,10 @@ class RemoteConfigError(Exception):
     ``pending`` / ``slow_down`` / ``expired`` / ``denied`` / ``not_enabled``
         The device login's answers, which are steps of one flow rather than failures.
         ``retry_after`` carries the service's interval where it gave one.
+    ``not_offered``
+        The service answered 404 where the login endpoint belongs: it was deployed without
+        its login half, or the address is not this service. ``not_enabled`` is the other
+        refusal of the same shape — that one has the endpoint and lacks the GitHub app id.
     ``unreadable``
         A local file this call had to read exists and cannot be read (a directory or a
         FIFO in its place). Named rather than raised, because the command still answers.
@@ -634,7 +644,7 @@ class RemoteConfig:
 def request_device_code(
     *,
     client: Optional[httpx.Client] = None,
-    timeout: float = REQUEST_TIMEOUT_SECONDS,
+    timeout: float = LOGIN_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """``POST /emrg/api/auth/device/code`` — the code to show the host.
 
@@ -651,6 +661,12 @@ def request_device_code(
     )
     if response.status_code == 503:
         raise RemoteConfigError("not_enabled", status=503, detail=response.text[:200])
+    if response.status_code == 404:
+        raise RemoteConfigError(
+            "not_offered",
+            status=404,
+            detail="the service at this address has no login endpoint",
+        )
     if response.status_code != 200:
         raise RemoteConfigError(
             "bad_response", status=response.status_code, detail=response.text[:200]
@@ -680,7 +696,7 @@ def poll_device_token(
     device_code: str,
     *,
     client: Optional[httpx.Client] = None,
-    timeout: float = REQUEST_TIMEOUT_SECONDS,
+    timeout: float = LOGIN_TIMEOUT_SECONDS,
 ) -> str:
     """``POST /emrg/api/auth/device/token`` — one step of the login, answering the token.
 
@@ -697,16 +713,34 @@ def poll_device_token(
     if response.status_code == 200:
         body = _json_object(response, what="POST device/token")
         token = body.get("token")
-        if not isinstance(token, str) or not token.strip():
+        if isinstance(token, str) and token.strip():
+            return token.strip()
+        # ``200 {"pending": true}`` is the service saying it is still waiting for the host
+        # to confirm in the browser. Read as a failure, it closes the dialog about five
+        # seconds into a login that was going fine.
+        if body.get("pending") is True:
             raise RemoteConfigError(
-                "bad_response", status=200, detail="device/token answered without a token"
+                "pending",
+                status=200,
+                retry_after=_optional_positive(body.get("interval")),
             )
-        return token.strip()
-    if response.status_code in (200, 202):
+        raise RemoteConfigError(
+            "bad_response", status=200, detail="device/token answered without a token"
+        )
+    if response.status_code == 202:
         raise RemoteConfigError(
             "pending",
             status=202,
             retry_after=_optional_positive(_json_or_empty(response).get("interval")),
+        )
+    if response.status_code == 404:
+        # No such endpoint at this address: the service was never deployed with the login
+        # half, or the address is not this service. Folding it into ``bad_response`` sent
+        # the host chasing a login that could not exist.
+        raise RemoteConfigError(
+            "not_offered",
+            status=404,
+            detail="the service at this address has no login endpoint",
         )
     if response.status_code == 429:
         raise RemoteConfigError(

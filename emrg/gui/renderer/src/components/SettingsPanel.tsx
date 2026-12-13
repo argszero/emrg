@@ -921,7 +921,8 @@ export function SettingsPanel({
           res?.error === "probe_failed"
             ? res.unreachable
               ? t("settings.atpUnreachable", { base: atpBase })
-              : t("settings.atpProbeFailed", { status: res?.status ?? 0 })
+              // 状态码没有来源时不写数字：`?? 0` 会把"没量到"印成 HTTP 0，那是编的读数。
+              : t("settings.atpProbeFailed", { status: res?.status == null ? "—" : String(res.status) })
             : t("settings.atpFailUnknown", { msg: res?.error || "" });
         setAtp((cur) => (cur ? { ...cur, waiting: false, error: text } : cur));
         setMsg({ kind: "err", text });
@@ -1368,11 +1369,18 @@ export function SettingsPanel({
           <div className="panel-tab-body" data-settings-body="about" data-testid="settings-body-about">
             <div className="settings-group">
               <div className="about-box">
+                {/* 两句读数各有一个来源，也都可能没有来源：`version` 是 daemon 的 pong
+                    报的进程版本，`evolutionCount` 是同一个 pong 报的次数。没登录、断线或
+                    pong 还没到时它们是 "" 和 null——那时这里就不写，而不是拿 "0.2.8" 和
+                    0 顶上（那样界面会显示一个从没人量过的版本号和次数）。 */}
                 <div className="about-line" data-testid="about-line">
-                  EMRG <span>v{version || "0.2.8"}</span> ·{" "}
-                  <span>
-                    🌱 {t("copy.growthCountPrefix")} {evolutionCount ?? 0} {t("copy.times")}
-                  </span>
+                  EMRG
+                  {version ? <span> v{version}</span> : null}
+                  {evolutionCount === null ? null : (
+                    <span>
+                      {" · "}🌱 {t("copy.growthCountPrefix")} {evolutionCount} {t("copy.times")}
+                    </span>
+                  )}
                 </div>
                 <div className="hint" style={{ marginTop: 6 }}>{t("settings.aboutDesc")}</div>
               </div>

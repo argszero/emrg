@@ -224,6 +224,8 @@ Take from them: the branch naming convention, the commit message format, the PR 
 
 **Never branch in `{{ source_dir }}`** — it is the host's tree, and §0.3 plus the sandbox both exist to keep it that way. The contribution lives in a clone under this session's own directory, which is inside the workspace the sandbox allows writes to; the host tree's tracked `.gitignore` covers `.emrg` (unanchored, so it holds in every clone), with the runtime `git/info/exclude` entry as the host-side second carrier.
 
+**A build's output is the round's, and the round gives it back.** Compiling writes gigabytes beside the source — a `target/`, a `node_modules/`, a `dist/` — and nothing reads them again until the next build, so they stay until someone deletes them, on a disk every task on the machine shares. Delete what this round's builds produced at the end of the round, inside the clone, after the last build and test run: the next round compiles its own. The order is not a detail — cleaning before that last run makes the next round pay for a cold build, trading minutes it can feel for space nobody is short of yet. Never clean outside the clone: the host's tree is not this task's to tidy, and a directory you did not create is not evidence that removing it is safe.
+
 ```bash
 DEV="{{ source_dir }}/.emrg/sessions/{{ session_id }}/tmp/{{ repo }}-dev"
 

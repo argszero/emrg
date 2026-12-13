@@ -3,12 +3,12 @@
  * preload-api.test.js — window.emrg preload 桥 API 面守卫测试（React 迁移红线 #1）。
  *
  * 背景（cycle cyc20260826-131007 发现）：React 迁移设计文档 §2.2 声称 preload
- * API 46 个方法，实际 preload.js 已增长到 58 个 invoke 方法 + onEvent 订阅
+ * API 46 个方法，实际 preload.js 已增长到远超它的一条清单
  * （设计文档口径过时）。此前 build-config.test.js 只抽查 listFiles/readFile 两个
  * API——没有完整 API 面的回归守卫。React 化迁移（Batch 0-5）的红线就是
  * "window.emrg 方法集合原样保留"，本测试把整个契约钉死：
  *
- *   1. 全部 58 个 invoke 方法 + onEvent 必须存在（防误删/改名）
+ *   1. `EXPECTED_INVOKE_METHODS` 里的每一个 invoke 方法 + onEvent 必须存在（防误删/改名）
  *   2. 每个方法必须调用 ipcRenderer.invoke("emrg:<同名频道>")（防频道漂移）
  *   3. onEvent 必须订阅 emrg:event 广播（防事件通道漂移）
  *
@@ -123,6 +123,18 @@ const EXPECTED_INVOKE_METHODS = [
   "revealPath",
   "readClipboardImage",
   "log",
+  // design §04/§06：配置服务的登录与选 profile。0.3.98 的 daemon 已经不接受未登录的
+  // 机器（`unconfigured:`），而 preload 里没有这几条通道，界面就没有任何办法登录——
+  // 全新安装是一台打不开的机器。七条各管一步，所以七条都在冻结清单里。
+  "configState",
+  "configLoginStart",
+  "configLoginPoll",
+  // 设备码跨窗口搬运：先写剪贴板，再开浏览器。
+  "copyText",
+  "configSwitchProfile",
+  "configCreateProfile",
+  "configSaveKey",
+  "configLogout",
 ];
 
 const EXPECTED_EVENT_SUBSCRIPTIONS = {

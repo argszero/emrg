@@ -249,20 +249,20 @@ describe("DaemonBridgeProvider (Batch 5 slice 2)", () => {
     await waitFor(() => expect(reported).toBeNull());
   });
 
-  it("挂载时调用 window.emrg.init() 并把结果融合进 bridge store（connected/会话/model）", async () => {
+  it("挂载时调用 window.emrg.init() 并把结果融合进 bridge store（configured/会话/model）", async () => {
     const m = mockEmrg();
-    let connected = false;
+    let configured = false;
     let model = "";
     function Probe() {
       const { bridge } = useDaemonBridge();
       const appState = useSnapshotStore(bridge.store);
-      connected = appState.connected;
+      configured = appState.configured;
       model = appState.model;
       return <div />;
     }
     render(wrapper(<Probe />));
     await waitFor(() => expect(m.init).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(connected).toBe(true));
+    await waitFor(() => expect(configured).toBe(true));
     expect(model).toBe("gpt-4o");
   });
 

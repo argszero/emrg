@@ -13,6 +13,7 @@ one purpose: the log line that says which revision was applied.
 
 import json
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -478,6 +479,44 @@ def test_each_login_answer_is_a_named_step(status, kind):
     assert caught.value.kind == kind
 
 
+def test_a_200_that_says_pending_is_a_step_of_the_login_not_a_failure():
+    """The service answers ``200 {"pending": true}`` while the host has not confirmed yet.
+
+    Read as a failure it closed the dialog about five seconds into a login that was going
+    fine, so this asserts the step: ``pending``, and the interval the service gave.
+    """
+    handler = lambda request: httpx.Response(200, json={"pending": True, "interval": 6})
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.poll_device_token("dc", client=client_for(handler))
+
+    assert caught.value.kind == "pending"
+    assert caught.value.retry_after == 6.0
+
+
+def test_a_200_carrying_neither_a_token_nor_pending_is_still_a_bad_response():
+    handler = lambda request: httpx.Response(200, json={})
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.poll_device_token("dc", client=client_for(handler))
+
+    assert caught.value.kind == "bad_response"
+
+
+@pytest.mark.parametrize("call", ["code", "poll"])
+def test_a_404_is_named_as_a_service_without_the_login_endpoint(call):
+    """404 is not "login failed": the endpoint is absent, which no retry changes."""
+    handler = lambda request: httpx.Response(404, json={"error": "no such page"})
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        if call == "code":
+            rc.request_device_code(client=client_for(handler))
+        else:
+            rc.poll_device_token("dc", client=client_for(handler))
+
+    assert caught.value.kind == "not_offered"
+
+
 def test_slow_down_carries_the_interval_the_service_gave():
     handler = lambda request: httpx.Response(429, json={"interval": 12})
 
@@ -487,7 +526,39 @@ def test_slow_down_carries_the_interval_the_service_gave():
     assert caught.value.retry_after == 12.0
 
 
+def test_the_login_bound_outlives_the_wait_the_service_owes_github():
+    """A client bound equal to the service's own would report ``timeout`` for a slow login.
+
+    Measured 2026-12-13: the service gives its GitHub call ten seconds and then answers, so
+    a ten-second client bound gave up first and named a merely slow login a timeout.
+    """
+    assert rc.LOGIN_TIMEOUT_SECONDS > rc.REQUEST_TIMEOUT_SECONDS
+
+
 # --------------------------------------------------------------------------- health
+
+
+def test_the_gui_bound_outlives_the_daemons_login_wait():
+    """The window's bound must outlast the daemon's, or a slow login reads as unreachable.
+
+    Measured 2026-12-13: the daemon waits up to ``LOGIN_TIMEOUT_SECONDS`` for the service
+    (25 s), and ``main.js`` gave the same two channels 20 s. The window therefore gave up
+    first and reported ``unreachable`` for a login that was still in flight — the same race
+    #3369 removed between this client and the service, one layer up.
+    """
+    main_js = Path(__file__).resolve().parents[1] / "emrg" / "gui" / "main.js"
+    source = main_js.read_text(encoding="utf-8")
+    bounds: dict[str, float] = {}
+    for name in ("login_start", "login_poll"):
+        match = re.search(rf'configCommand\("{name}", \{{[^}}]*\}}, (\d+)\)', source)
+        assert match, f"main.js must send {name} through configCommand with an explicit bound"
+        bounds[name] = int(match.group(1)) / 1000.0
+    assert bounds, "no login bound was read out of main.js"
+    for name, seconds in bounds.items():
+        assert seconds > rc.LOGIN_TIMEOUT_SECONDS, (
+            f"the GUI gives {name} {seconds}s but the daemon's own wait is "
+            f"{rc.LOGIN_TIMEOUT_SECONDS}s, so the window gives up on a live login"
+        )
 
 
 def test_health_asks_the_documented_address_without_a_token():

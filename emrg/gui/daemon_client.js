@@ -251,6 +251,15 @@ const RESPONSE_TYPES = {
   // for the full timeout and then reports a failure the daemon had already answered.
   get_config: "get_config_result", // daemon.py `_process_message` → config_service.command_get_config
   set_config: "set_config_result", // daemon.py `_process_message` → config_service.command_set_config
+  // design §04/§06: the login and the profile choice are commands too, and each answers a
+  // frame named after itself. Without these lines the client waits for `login_start`,
+  // `login_poll`, `switch_profile` — names nothing emits — so the login screen sits on
+  // "checking" for the whole timeout while the daemon answered in a fraction of a second.
+  login_start: "login_start_result",
+  login_poll: "login_poll_result",
+  switch_profile: "switch_profile_result",
+  put_profile: "put_profile_result",
+  logout: "logout_result",
 };
 
 /** The response types the renderer reads as a `command_result` (issue #2982).

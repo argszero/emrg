@@ -92,6 +92,7 @@ Inside that directory:
 
   The same applies to archives and exports (`-archivePath`, `-exportPath`) — put both inside the workspace.
 - **Keep that output out of version control.** The app's directory is a repository (§0.6), so its `.gitignore` covers the derived-data directory, `build/` and exported archives from the first commit: a committed `DerivedData` is hundreds of megabytes the app's history then carries for ever.
+- **Delete that output when the round's last build is done.** Derived data, archives and exports inside the workspace are the round's own cost, and each runs to hundreds of megabytes: keeping them out of git stops the history carrying them for ever, and only deleting them gives the space back to the host. Do it after the last build and test run — cleaning before that makes the next round pay for a cold build — and delete nothing outside the app's own directory (§0.6), another app's `build/` included.
 - **Long builds, test runs and uploads run foreground, one at a time.** Never run one in the background, never detach one, never start one and check on it later: this host forbids background processes in every phase, and a detached child here kills the round that started it.
 
 ---
