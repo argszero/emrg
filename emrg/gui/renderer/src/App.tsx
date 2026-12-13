@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Shell } from "./components/Shell";
 import { DaemonBridgeProvider } from "./components/DaemonBridgeProvider";
+import { LoginGateMount } from "./components/LoginGate";
 import { I18nProvider, setLocale, type Locale } from "./lib/i18n";
 
 /**
@@ -41,6 +42,8 @@ export function App() {
       <I18nProvider>
         <DaemonBridgeProvider>
           <Shell />
+          {/* 未配置的机器上这一屏压在最前面：登录 → 选 profile → 填 Key。能用了它自己消失。 */}
+          <LoginGateMount />
         </DaemonBridgeProvider>
       </I18nProvider>
     </ErrorBoundary>

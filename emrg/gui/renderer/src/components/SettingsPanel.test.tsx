@@ -450,6 +450,17 @@ describe("SettingsPanel", () => {
     expect(line).toContain("115");
   });
 
+  // 这两句读数的来源是 daemon 的 pong（进程版本 / 自进化次数）。登录闸门放行前、或断线时
+  // 它们不存在 —— 那时界面必须什么都不写。曾用 `version || "0.2.8"` 与 `evolutionCount ?? 0`
+  // 顶上，于是界面显示一个从没人量过的版本号和次数，看着像读数、实际是编的。
+  it("without a reading, the about line invents no version and no count", async () => {
+    setup({}, { version: "", evolutionCount: null });
+    await screen.findByTestId("settings-tab-about");
+    fireEvent.click(screen.getByTestId("settings-tab-about"));
+    const line = (screen.getByTestId("about-line").textContent || "").trim();
+    expect(line).toBe("EMRG");
+  });
+
   // 关于页那句自带承诺（settings.aboutDesc：「每次改进都会自动汇报，你可以随时在这里看到
   // 它的成长」）指向的就是下面这块列表。React 迁移（#1024 删掉 vanilla 渲染层）之后，
   // 数据通路（daemon `evolution_summary` 帧 → main.js IPC → preload）与文案都还在，

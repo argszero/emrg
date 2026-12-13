@@ -12,7 +12,7 @@ except ImportError:  # pragma: no cover - Windows
 from datetime import datetime
 from pathlib import Path, PurePath
 from emrg._win import win32_no_window_kwargs
-from emrg.client import daemon_manager
+from emrg.client import daemon_manager, login_flow
 from emrg.client.python_tui import ChatRow, Diff, InputParser, StatusLine, Terminal, ToolCard
 from emrg.client.python_tui.pending_rows import ParkedUserRows
 from emrg.client.python_tui.widgets.markdown import StreamingMarkdown
@@ -1448,6 +1448,14 @@ async def interactive(init_auto_evolve: bool = False, console=None):
     # session exists — a task that has never run must not move the client's cwd.
     _task_list_intent: str = "trigger"
     _task_open_pending: tuple[str, str] | None = None
+    # /login 正在等授权的那一次：设备码、服务给的间隔、下一次该问的时刻（design §04）。
+    # 时钟挂在下面收帧循环里——它本来就每 0.1 秒醒一次——不再起第二个时间源。
+    _login_pending: dict | None = None
+    # `get_config_result` 的两种来意：开局那句提示（"gate"）与 `/profile` 的列表（"profiles"）。
+    _config_intent: str = "gate"
+    # `/profile <name>` 点名了一个账号里还没有的 profile 时，那次切换按"建一个再选它"来办；
+    # 名字留在这里，等 daemon 的 `not_found` 回来认领。
+    _profile_create_name: str = ""
     # The session a `resolve_session_cwd` was asked about, waiting for its answer
     # (rant 2026-09-29T15:52:49, requirement 6). Held separately from the tuple
     # above because the cwd is exactly what is not yet known when the question is
@@ -1498,6 +1506,8 @@ async def interactive(init_auto_evolve: bool = False, console=None):
         nonlocal _resume_pending_sid
         nonlocal _replay_pending
         nonlocal _rewind_fill, _rewind_replay
+        nonlocal _login_pending, _config_intent
+        nonlocal _profile_create_name
 
         async def _reconnect():
             """Attempt reconnection — blocks until successful."""
@@ -1555,6 +1565,15 @@ async def interactive(init_auto_evolve: bool = False, console=None):
             except ConnectionClosed:
                 await _reconnect()
                 continue
+            # /login 的轮询时钟：这个循环本来就每 0.1 秒醒一次，迟到一步就补问一次。
+            # 计时器属于客户端（daemon 一次只答一次轮询），所以取消也就是把这个字典清空。
+            if _login_pending is not None and time.monotonic() >= _login_pending["next_at"]:
+                _login_pending["next_at"] = time.monotonic() + _login_pending["interval"]
+                try:
+                    await conn.send_command("login_poll", device_code=_login_pending["device_code"])
+                except ConnectionClosed:
+                    await _reconnect()
+                    continue
             if data is None:
                 continue
             try:
@@ -1577,6 +1596,11 @@ async def interactive(init_auto_evolve: bool = False, console=None):
                         import emrg
                         ver = getattr(emrg, "__version__", "dev")
                         chat.add("system", f"EMRG {ver}  |  {server_id}\nType /help for shortcuts, or just start chatting.")
+                        # 未登录的机器连任务都发不出去（daemon 用 `unconfigured:` 拒绝），
+                        # 所以开局问一次配置，把该走的命令说出来；只问这一次，之后的提示
+                        # 由 /login 与 /profile 给。
+                        _config_intent = "gate"
+                        await conn.send_command("get_config")
                     status.update(left=_status_left(session_title, session_id, current_model, current_vision, current_sandbox), center=server_id)
                     term.set_title(f"{session_title or session_id} @ {agent_name}")
                     term.render(); continue
@@ -2367,6 +2391,76 @@ async def interactive(init_auto_evolve: bool = False, console=None):
                     term.render()
                     continue
 
+                # ── The configuration login（design §04）──────────────────────
+                # 四帧一条流程：要显示的码、一次轮询的答复（计时器在上面那个循环里）、
+                # profile 列表、切换的回执。文字全在 `login_flow` 里，所以两个客户端读到
+                # 的是同一句话，而且不需要 daemon 就能测。
+                if data.get("type") == "login_start_result":
+                    for line in login_flow.device_lines(data):
+                        chat.add("system", line)
+                    if data.get("ok") and data.get("device_code"):
+                        interval = float(data.get("interval") or login_flow.DEFAULT_INTERVAL)
+                        if interval <= 0:
+                            interval = login_flow.DEFAULT_INTERVAL
+                        _login_pending = {
+                            "device_code": data["device_code"],
+                            "interval": interval,
+                            "next_at": time.monotonic() + interval,
+                        }
+                    else:
+                        _login_pending = None
+                    chat.dirty = True; term.render()
+                    continue
+
+                if data.get("type") == "login_poll_result":
+                    for line in login_flow.poll_lines(data):
+                        chat.add("system", line)
+                    delay = login_flow.poll_delay(data)
+                    if delay is None:
+                        _login_pending = None
+                        if data.get("ok"):
+                            # 登录成功就是这台机器不再"未配置"的那一刻：daemon 已经取回并
+                            # 应用了它跑的 profile，这里只需要再问一次配置，好把还差什么
+                            # （通常是 API Key）说出来。
+                            _config_intent = "gate"
+                            await conn.send_command("get_config")
+                    elif _login_pending is not None:
+                        _login_pending["interval"] = delay
+                        _login_pending["next_at"] = time.monotonic() + delay
+                    chat.dirty = True; term.render()
+                    continue
+
+                if data.get("type") == "get_config_result":
+                    intent = _config_intent
+                    _config_intent = "gate"
+                    if intent == "profiles":
+                        for line in login_flow.profile_lines(data):
+                            chat.add("system", line)
+                    else:
+                        hint = login_flow.gate_hint(data)
+                        if hint:
+                            chat.add("system", hint)
+                    chat.dirty = True; term.render()
+                    continue
+
+                if data.get("type") == "switch_profile_result":
+                    err = data.get("error", "")
+                    if err:
+                        chat.add("system", login_flow.switched_line(data))
+                    elif data.get("ok") is False and data.get("kind") == "not_found" and _profile_create_name:
+                        # 账号里还没有这个名字：建一个空的再选它。空 profile 不阻碍登录，
+                        # 它只是还没有 API Key——选上之后 /login 之后那句提示会说清楚。
+                        name = _profile_create_name
+                        _profile_create_name = ""
+                        await conn.send_command("put_profile", name=name, body="")
+                        await conn.send_command("switch_profile", name=name)
+                        status.update(center=f"creating profile {name}...")
+                    else:
+                        _profile_create_name = ""
+                        chat.add("system", login_flow.switched_line(data))
+                    chat.dirty = True; term.render()
+                    continue
+
                 # Model set response
                 if data.get("type") == "model_set":
                     err = data.get("error", "")
@@ -2888,6 +2982,7 @@ async def interactive(init_auto_evolve: bool = False, console=None):
         nonlocal _rewind_fill
         nonlocal sandbox_sel, tool_sel
         nonlocal _task_list_intent, _task_open_pending
+        nonlocal _login_pending, _config_intent, _profile_create_name
         nonlocal _resume_pending_sid
         nonlocal history_index, history_saved_input
         nonlocal _autocomplete_active, _autocomplete_widget
@@ -3725,6 +3820,8 @@ Commands
   /rant @<agent> <msg>  Rant to a specific agent
   /rant               Interactive agent picker, then type message
   /model [name]        Switch LLM model (no args = interactive picker)
+  /login               Log in to the configuration service (device code)
+  /profile [name]      Switch the configuration profile (no args = list them)
   /trigger             List scheduled tasks (type name to trigger)
   /trigger <name>      Manually trigger a scheduled task now
   /task-session        Open a scheduled task's session (↑↓/j/k picker, Enter opens)
@@ -3855,6 +3952,31 @@ Streaming
                             "set_sandbox_roots",
                             session_id=session_id, cwd=cwd, op="list", path="",
                         )
+                    inp.text = ""; inp.cursor = 0; inp.dirty = True; term.render()
+                    return True
+
+                # /login 与 /profile（design §04/§06）：没有登录的机器连一条任务都发不出去，
+                # 所以这两条命令是这台机器从"什么都跑不了"到"能跑"的唯一入口。
+                if text.lower().startswith("/login"):
+                    _login_pending = None
+                    await conn.send_command("login_start")
+                    status.update(center="starting login...")
+                    inp.text = ""; inp.cursor = 0; inp.dirty = True; term.render()
+                    return True
+
+                if text.lower().startswith("/profile"):
+                    parts = text.split(None, 1)
+                    name = parts[1].strip() if len(parts) > 1 else ""
+                    if name:
+                        # 账号里还没有这个名字时，daemon 的 `not_found` 会让收帧那边先建
+                        # 一个空的再选它——宿主只需要说一次想要的后果。
+                        _profile_create_name = name
+                        await conn.send_command("switch_profile", name=name)
+                        status.update(center=f"switching to profile {name}...")
+                    else:
+                        _config_intent = "profiles"
+                        await conn.send_command("get_config")
+                        status.update(center="reading profiles...")
                     inp.text = ""; inp.cursor = 0; inp.dirty = True; term.render()
                     return True
 
