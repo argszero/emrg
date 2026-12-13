@@ -851,7 +851,8 @@ def test_set_config_defaults_to_the_profile_this_machine_runs():
         ({"unset": "llm.model"}, "unset is not a list"),
         ({"set": {"": 1}}, "an empty key path"),
         ({"set": {"llm..model": "x"}}, "an empty segment"),
-        ({"set": {"llm.models": [{"name": "x"}]}}, "a nested value, not a leaf"),
+        ({"set": {"llm": {"model": "x"}}}, "a nested value, not a leaf"),
+        ({"set": {"llm.models": [{"name": "x"}, "y"]}}, "a mixed array is not one shape"),
         ({"set": {}}, "no key named"),
         ({"profile": 4, "set": {"llm.model": "x"}}, "profile is not a name"),
     ],
@@ -1228,3 +1229,45 @@ def test_a_machine_that_has_not_logged_in_keeps_its_file_for_the_next_login(tmp_
 
     assert got is None
     assert local.exists(), "not being logged in is not a reason to lose the file"
+
+
+def test_a_table_array_is_a_leaf_the_service_can_write():
+    """``[[llm.models]]`` is one field on the settings page, so it travels as one path.
+
+    2026-12-13: the daemon answered `bad_request` for exactly this shape — its own leaf check
+    admitted arrays of scalars only — while the service builds an array of tables out of the
+    same JSON (`array_item` takes objects and refuses a mixed array). The settings page showed
+    that refusal as "the configuration service refused one of these keys", named the wrong
+    side, and the model list was not stored.
+    """
+    assert rc._is_leaf([{"name": "a", "vision": True}, {"name": "b"}]) is True
+    assert rc._is_leaf(["a", "b"]) is True
+    assert rc._is_leaf([]) is True, "an empty array is how every model is removed"
+    assert rc._is_leaf([{"name": "a"}, "x"]) is False, "a mixed array is neither shape"
+    assert rc._is_leaf({"name": "a"}) is False, "an object is not a value at a path"
+
+
+def test_set_config_sends_a_table_array_instead_of_refusing_it(monkeypatch):
+    """The key the check admits has to reach the request, or the check proves nothing."""
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(200, json={"rev": 8})
+
+    monkeypatch.setattr(rc, "_logged_in", lambda *, client=None: (auth(), None))
+
+    got = rc.command_set_config(
+        {
+            "profile": "p",
+            "set": {"llm.models": [{"name": "a", "vision": True}, {"name": "b"}]},
+            "unset": [],
+        },
+        client=client_for(handler),
+    )
+
+    assert got == {"ok": True, "profile": "p", "rev": 8}
+    assert json.loads(asked[0].content)["set"]["llm.models"] == [
+        {"name": "a", "vision": True},
+        {"name": "b"},
+    ]
