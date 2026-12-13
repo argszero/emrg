@@ -52,7 +52,6 @@
       "nav-policy.js",
     "browser-policy.js",
     "frame-route.js",
-      "atp_login.js",
       "theme_setting.js",
       "config_fields.js",
       "settings_store.js",

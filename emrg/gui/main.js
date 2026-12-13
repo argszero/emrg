@@ -44,9 +44,6 @@ const {
   annotationAllowed,
 } = require("./browser-policy");
 const { frameSessionId } = require("./frame-route");
-// issue #2774：aitokenpool 的 GitHub 账号登录。协议与 config 合并全在这个纯模块里
-// （main.js 只被 `node --check` 看、不被单测跑），这里只把 fetch 与 fs 接上去。
-const atpLogin = require("./atp_login");
 // 主题的唯一读写（issue #3013）：`[client] theme` 是唯一真源，面板上的 `system` 即 `auto`。
 const themeSetting = require("./theme_setting");
 // 配置字段清单（issue #3221）：`config-fields.json` 是唯一一份，本文件只照它校验、读回和落盘。
@@ -1341,95 +1338,6 @@ function main() {
       // GUI / 指令 P3：自进化可见化 — daemon evolution_summary（count + 最近改进）
       const frame = await requireConn().sendCommandAndWait("evolution_summary", { limit }, 5000);
       return { count: frame.count ?? 0, recent: frame.recent || [] };
-    });
-
-    ipcMain.handle("emrg:githubStatus", async () => {
-      // Windows GCM rant Stage 2：设置页 GitHub 连接状态（daemon github_status）
-      const frame = await requireConn().sendCommandAndWait("github_status", {}, 10000);
-      return { authenticated: Boolean(frame.authenticated), user: frame.user || null };
-    });
-
-    ipcMain.handle("emrg:githubConnect", async (_e, { token }) => {
-      // Windows GCM rant Stage 2：PAT 授权 + setup-git（daemon github_connect）
-      const frame = await requireConn().sendCommandAndWait("github_connect", { token: String(token || "").trim() }, 40000);
-      return { ok: Boolean(frame.ok), user: frame.user || null, error: frame.error || null };
-    });
-
-    ipcMain.handle("emrg:githubDisconnect", async () => {
-      // Windows GCM rant Stage 2：断开 GitHub（daemon github_disconnect）
-      const frame = await requireConn().sendCommandAndWait("github_disconnect", {}, 40000);
-      return { ok: Boolean(frame.ok), error: frame.error || null };
-    });
-
-    // ── aitokenpool 账号（issue #2774）────────────────────────────
-    // 网络与写盘都在 main：renderer 是 sandbox + contextIsolation，没有网络权限
-    // （preload.js 头注释）。协议、轮询语义与 config 合并全在 atp_login.js，
-    // 那里也是「先探测后写入」唯一的实现点。
-    ipcMain.handle("emrg:atpBases", async () => atpLogin.bases());
-
-    ipcMain.handle("emrg:atpDeviceStart", async (_e, { base } = {}) => {
-      return atpLogin.startDevice({ fetchImpl: fetch, base });
-    });
-
-    ipcMain.handle("emrg:atpDevicePoll", async (_e, { base, deviceCode, currentInterval } = {}) => {
-      if (typeof deviceCode !== "string" || !deviceCode) throw new Error("invalid device code");
-      return atpLogin.pollToken({
-        fetchImpl: fetch,
-        base,
-        deviceCode,
-        currentInterval: Number(currentInterval) || 5,
-      });
-    });
-
-    ipcMain.handle("emrg:atpApply", async (_e, { base, apiKey } = {}) => {
-      // 要求 4：先用新 key 打一次受保护的 /api/models，非 200 则一个字节都不写。
-      // 顺序住在 atp_login.completeLogin 里，所以单测数的是那里的写入次数。
-      if (typeof apiKey !== "string" || !apiKey.trim()) throw new Error("invalid api key");
-      const wasRunning = Boolean(connManager?.daemonConn()?.connected);
-      const out = await atpLogin.completeLogin({
-        fetchImpl: fetch,
-        base,
-        apiKey: apiKey.trim(),
-        // The daemon is the only reader and the only writer (design §01), so the login rewrites
-        // four keys of the profile it read and sends back only those keys.
-        readConfig: async () => {
-          const read = await settingsRead();
-          return read.ok && read.loggedIn ? read.text : "";
-        },
-        writeConfig: async (text) => {
-          const read = await settingsRead();
-          const plan = settingsStore.planWrite(read, text || "");
-          if (!plan.ok || !plan.changed) return;
-          const conn = connManager?.daemonConn();
-          if (!conn || !conn.connected) return;
-          await conn.sendCommandAndWait(
-            "set_config",
-            { profile: plan.profile, set: plan.set, unset: plan.unset },
-            15000,
-          );
-        },
-      });
-      // 写完 daemon 自己重取 active profile 并原地应用（design §06），所以这里不等定时器；
-      // 从没起来过的，照 G123「首启保存 → 主动拉起」的老规矩。
-      if (out.ok && !wasRunning) await ensureConnected();
-      return out;
-    });
-
-    ipcMain.handle("emrg:githubConnectWeb", async () => {
-      // Windows GCM rant Stage 2b：device flow 启动（daemon github_connect_web）
-      const frame = await requireConn().sendCommandAndWait("github_connect_web", {}, 15000);
-      // `user` is forwarded because the daemon answers an already-authenticated request with
-      // the login and no code/url (`github_connect_web_start`'s short-circuit), and the
-      // renderer's device-flow panel reads exactly that field to say "connected" instead of
-      // reporting a failure (#2113's wiring; the field was dropped here until 2026-10-11,
-      // which made an already-connected install print "already_authenticated" as an error).
-      return {
-        ok: Boolean(frame.ok),
-        code: frame.code || null,
-        url: frame.url || null,
-        user: frame.user || null,
-        error: frame.error || null,
-      };
     });
 
     ipcMain.handle("emrg:openExternal", async (_e, { url }) => {

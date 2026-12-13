@@ -222,11 +222,17 @@ describe("词典完整性守卫（防漂移）", () => {
   // 时候换的，中英各加两条 → 654 + 2 = 656。
   // 同日第六次：服务把 GitHub 的「你问得太快」单独答出来，卡片要写明下一次等多久，
   // 中英各加一条 → 656 + 1 = 657。这个数由下面这道守卫量，别处不再写。
-  it("zh/en 各 657 个 key 且完全对齐", () => {
+  // 同日第七次：设置页接上配置（profile）列表——登录之后换配置原本没有入口，中英各加
+  // 十五条（标题、说明、当前项、读不到、没登录、空态、切换成/失败、新建/占位/成/失败、
+  // 无通道、读取中）→ 657 + 15 = 672。
+  // 同日第八次：宿主「进来之后不该还有第二个 GitHub 登录入口」。设置页的 GitHub 与
+  // aitokenpool 两块连同它们的对话框、主进程通道一起删掉，另有三个再没有组件渲染的横幅
+  // 文案，中英各减 45 条 → 672 - 45 = 627。这个数由下面这道守卫量，别处不再写。
+  it("zh/en 各 627 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(657);
-    expect(enKeys.length).toBe(657);
+    expect(zhKeys.length).toBe(627);
+    expect(enKeys.length).toBe(627);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);

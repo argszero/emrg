@@ -112,16 +112,8 @@ const api = {
   // issue #2959 item 7: rant 面板的行内删除（与 agent / task 行同一个确认手势）
   deleteRant: (payload) => ipcRenderer.invoke("emrg:deleteRant", payload),
   evolutionSummary: (payload) => ipcRenderer.invoke("emrg:evolutionSummary", payload),
-  githubStatus: () => ipcRenderer.invoke("emrg:githubStatus"),
-  githubConnect: (payload) => ipcRenderer.invoke("emrg:githubConnect", payload),
-  githubDisconnect: () => ipcRenderer.invoke("emrg:githubDisconnect"),
-  // issue #2774：aitokenpool 用 GitHub 账号登录。出码 / 轮询 / 写配置都在 main
-  // （renderer 无网络权限），这里只开通道；服务地址有几处也由 main 说，界面不另存常量。
-  atpBases: () => ipcRenderer.invoke("emrg:atpBases"),
-  atpDeviceStart: (payload) => ipcRenderer.invoke("emrg:atpDeviceStart", payload),
-  atpDevicePoll: (payload) => ipcRenderer.invoke("emrg:atpDevicePoll", payload),
-  atpApply: (payload) => ipcRenderer.invoke("emrg:atpApply", payload),
-  githubConnectWeb: () => ipcRenderer.invoke("emrg:githubConnectWeb"),
+  // 2026-12-13：GitHub 与 aitokenpool 那两条「用 GitHub 账号登录」的通道随界面入口一起删了。
+  // 登录只剩服务自己那一条（configLoginStart/configLoginPoll 与下面的配置通道）。
   openExternal: (payload) => ipcRenderer.invoke("emrg:openExternal", payload),
   listModels: () => ipcRenderer.invoke("emrg:listModels"),
   openFile: (payload) => ipcRenderer.invoke("emrg:openFile", payload),
