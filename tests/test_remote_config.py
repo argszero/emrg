@@ -15,6 +15,7 @@ import json
 import os
 import re
 import stat
+import time
 from pathlib import Path
 
 import httpx
@@ -469,7 +470,18 @@ def test_a_service_that_could_not_reach_github_is_asked_again():
     assert len(seen) == 2
 
 
-def test_a_service_that_keeps_failing_is_upstream_and_the_tries_are_bounded():
+def test_a_service_that_keeps_failing_is_upstream_and_asks_until_the_budget_is_gone(
+    monkeypatch,
+):
+    """No count caps the tries; the budget does.
+
+    2026-12-13 a cap of three sat on top of a 25 s budget and answered the host's click
+    with two tries: 12 s + 12 s left 1 s, under the floor, so the third never started and
+    the screen said the login had failed. A service failing about four attempts in five
+    therefore succeeded under half the time. Retrying until the budget is spent costs the
+    same 25 s and uses all of it.
+    """
+    monkeypatch.setattr(rc, "LOGIN_RETRY_MIN_GAP_SECONDS", 0.05)
     calls: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -477,13 +489,39 @@ def test_a_service_that_keeps_failing_is_upstream_and_the_tries_are_bounded():
         return httpx.Response(502, text="nope")
 
     with pytest.raises(rc.RemoteConfigError) as caught:
-        rc.request_device_code(client=client_for(handler))
+        rc.request_device_code(
+            client=client_for(handler), timeout=rc.LOGIN_RETRY_FLOOR_SECONDS + 1.0
+        )
 
     # `upstream`, not `bad_response`: the request was right, the service's own GitHub call
     # was not, and the screen has a different sentence for each.
     assert caught.value.kind == "upstream"
     assert caught.value.status == 502
-    assert len(calls) == rc.LOGIN_ATTEMPTS
+    # More than the old cap of three: the loop stops because the budget is spent, not
+    # because a count ran out.
+    assert len(calls) > 3
+    # And not a tight loop either: every retry reaches the service's own GitHub call,
+    # which answered 429 on 2026-12-13 when they arrived too fast.
+    assert len(calls) < 200
+
+
+def test_a_failure_that_already_took_longer_than_the_gap_waits_for_nothing():
+    """A 502 that cost 10 s has already spaced itself; waiting again only burns budget."""
+    started = time.monotonic()
+    rc._gap_before_retry(time.monotonic() - rc.LOGIN_RETRY_MIN_GAP_SECONDS - 1.0, 12.0)
+
+    assert time.monotonic() - started < 0.05
+
+
+def test_the_retry_gap_does_not_spend_the_room_a_retry_needs():
+    """The pause is capped near the floor: spending it would end the login it exists for."""
+    left = rc.LOGIN_RETRY_FLOOR_SECONDS + 0.1
+    started = time.monotonic()
+    rc._gap_before_retry(started, left)
+
+    waited = time.monotonic() - started
+    assert waited > 0.0
+    assert waited < rc.LOGIN_RETRY_FLOOR_SECONDS
 
 
 def test_an_answer_is_never_asked_again():

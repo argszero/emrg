@@ -53,6 +53,8 @@ interface GateChannels {
   configSaveKey?: (p: { apiKey: string }) => Promise<SimpleAnswer | null>;
   openExternal?: (p: { url: string }) => Promise<unknown>;
   copyText?: (p: { text: string }) => Promise<SimpleAnswer | null>;
+  /** 渲染进程的日志桥，写进 main 那份日志文件。可选：测试的替身不一定给。 */
+  log?: (level: string, msg: string) => Promise<unknown>;
 }
 
 function channels(): GateChannels | undefined {
@@ -82,12 +84,26 @@ const STOPPING_KINDS = new Set([
   "bad_token_file",
 ]);
 
+/**
+ * 取码失败里自己能好的那几种：请求没通上、服务那一刻连不上 GitHub。
+ *
+ * 宿主 2026-12-13 定下的规矩：每次最多 25 秒报一次失败，然后开始下一次，总次数不限。所以
+ * 这几种失败之后不等人按，两秒后自动重开一轮。反过来 `not_enabled`/`not_offered` 是服务
+ * 明说给不了，再问一万次也是同一句话，只白烧请求。
+ */
+const RETRYABLE_START_KINDS = new Set(["timeout", "unreachable", "upstream"]);
+
+/** 自动重开下一轮之前等多久：接得上一轮 25 秒的失败，又不至于连成一片。 */
+const START_RETRY_DELAY_MS = 2000;
+
 /** 一个带秒的时刻。宿主报「没反应」时，这个数就是他按下去的那一刻。 */
-function clockNow(): string {
-  const d = new Date();
+function clockAt(when: number = Date.now()): string {
+  const d = new Date(when);
   const two = (n: number) => String(n).padStart(2, "0");
   return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
 }
+
+const clockNow = (): string => clockAt();
 
 const OVERLAY: React.CSSProperties = {
   position: "fixed",
@@ -147,6 +163,8 @@ export function LoginGate({ configured, onReady }: GateProps) {
   const [state, setState] = useState<ConfigState | null>(null);
   const [error, setError] = useState("");
   const [code, setCode] = useState<{ deviceCode: string; userCode: string; uri: string } | null>(null);
+  /** 这个码是什么时候换来的。卡片上只有码没有时刻，人分不清浏览器里那个是不是新的。 */
+  const [codeAt, setCodeAt] = useState(0);
   const [name, setName] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState(false);
@@ -155,11 +173,23 @@ export function LoginGate({ configured, onReady }: GateProps) {
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
   /** 这次设备码的到期时刻：码一死，轮询必须停，不能让界面永远问下去。 */
   const deadline = useRef(0);
+  /** 排着的那一轮自动取码，和已经连着失败了几轮。 */
+  const startRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rounds = useRef(0);
+  /** 让排着的那一轮调到最新的 `startLogin`，而不必把它塞进自己的依赖里。 */
+  const startLoginRef = useRef<() => Promise<void>>(async () => {});
 
   const stopPolling = useCallback(() => {
     if (timer.current !== null) {
       clearInterval(timer.current);
       timer.current = null;
+    }
+  }, []);
+
+  const clearStartRetry = useCallback(() => {
+    if (startRetry.current !== null) {
+      clearTimeout(startRetry.current);
+      startRetry.current = null;
     }
   }, []);
 
@@ -199,7 +229,14 @@ export function LoginGate({ configured, onReady }: GateProps) {
     void refresh();
   }, [configured, refresh, stopPolling]);
 
-  useEffect(() => stopPolling, [stopPolling]);
+  // 卸载时两个定时器都要停：一个还在问登录结果，一个还在自己重开下一轮。
+  useEffect(
+    () => () => {
+      stopPolling();
+      clearStartRetry();
+    },
+    [clearStartRetry, stopPolling],
+  );
 
   const finish = useCallback(() => {
     stopPolling();
@@ -262,19 +299,36 @@ export function LoginGate({ configured, onReady }: GateProps) {
   const startLogin = useCallback(async () => {
     const c = channels();
     if (!c?.configLoginStart) return;
+    // 人自己按了一下，就按人的来：先撤掉排着的那一轮，免得两个请求叠在一起。
+    clearStartRetry();
     setBusy(true);
     setError("");
     try {
       const answer = await c.configLoginStart();
       if (!answer || !answer.ok || !answer.deviceCode) {
-        setError(gateFailure(t, (answer && answer.kind) || "unknown"));
+        const kind = (answer && answer.kind) || "unknown";
+        setError(gateFailure(t, kind));
+        // 一次失败就写在卡片上，然后自己开下一轮 —— 宿主 2026-12-13 定下的规矩：
+        // 每次最多 25 秒报一次失败，总次数不限。轮次也进日志，报障时能数清试了几轮。
+        if (RETRYABLE_START_KINDS.has(kind)) {
+          rounds.current += 1;
+          setNote(t("gate.startRetrying", { kind, n: rounds.current }));
+          void c.log?.("warn", `login_start retry round=${rounds.current} kind=${kind}`);
+          startRetry.current = setTimeout(() => {
+            startRetry.current = null;
+            void startLoginRef.current();
+          }, START_RETRY_DELAY_MS);
+        }
         return;
       }
+      rounds.current = 0;
+      setNote("");
       setCode({
         deviceCode: answer.deviceCode,
         userCode: answer.userCode || "",
         uri: answer.verificationUri || "",
       });
+      setCodeAt(Date.now());
       // 先复制再开浏览器：浏览器一弹出来就盖住这一屏，宿主回到 EMRG 时按 Ctrl+V 就行。
       if (answer.userCode && c.copyText) {
         void c.copyText({ text: answer.userCode });
@@ -300,7 +354,12 @@ export function LoginGate({ configured, onReady }: GateProps) {
     } finally {
       setBusy(false);
     }
-  }, [finish, stopPolling]);
+  }, [clearStartRetry, finish, stopPolling]);
+
+  // 排着的那一轮两秒后才用到它，所以在 effect 里赋就来得及，也不会让 startLogin 引用自己。
+  useEffect(() => {
+    startLoginRef.current = startLogin;
+  }, [startLogin]);
 
   /**
    * 「我已经授权了，继续」——由人按下的一次推进。
@@ -405,13 +464,17 @@ export function LoginGate({ configured, onReady }: GateProps) {
                 <div style={{ fontSize: 22, letterSpacing: 3, fontFamily: "ui-monospace, monospace" }}>
                   {code.userCode}
                 </div>
+                <div style={{ opacity: 0.7 }} data-testid="login-gate-issued">
+                  {t("gate.codeIssued", { at: clockAt(codeAt) })}
+                </div>
                 <div style={{ opacity: 0.7 }}>{t("gate.waiting")}</div>
-                {note ? (
-                  <div style={{ opacity: 0.85 }} data-testid="login-gate-note">
-                    {note}
-                  </div>
-                ) : null}
               </>
+            ) : null}
+            {/* 这一行在两种状态下都画：没有码的时候，它正是"为什么没有码、还要不要等"的出口。 */}
+            {note ? (
+              <div style={{ opacity: 0.85 }} data-testid="login-gate-note">
+                {note}
+              </div>
             ) : null}
             <div style={{ display: "flex", gap: 8 }}>
               <button style={PRIMARY} onClick={() => void startLogin()} disabled={busy}>
