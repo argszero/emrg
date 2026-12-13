@@ -95,6 +95,16 @@ const STOPPING_KINDS = new Set([
 ]);
 
 /**
+ * 一次询问没问到答案的几种：界面这一侧超时、daemon 那一刻没连上。
+ *
+ * 它们不是「登录失败」，只是这一跳没有回包——授权可能已经在浏览器里过了，下一跳就会知道。
+ * 实测 2026-12-13：登录成功（服务端 `device login granted login=pm25coder`）之后，卡片上仍
+ * 挂着「登录没能完成（unreachable）」，宿主于是分不清到底成没成。这一句换掉，红字留给真
+ * 正停下来的原因。
+ */
+const UNANSWERED_POLL_KINDS = new Set(["unreachable", "daemon_unreachable", "timeout"]);
+
+/**
  * 取码失败里自己能好的那几种：请求没通上、服务那一刻连不上 GitHub。
  *
  * 宿主 2026-12-13 定下的规矩：每次最多 25 秒报一次失败，然后开始下一次，总次数不限。所以
@@ -242,6 +252,14 @@ export function LoginGate({ configured, onReady }: GateProps) {
         return;
       }
       setState(answer);
+      // 服务说这台机器已经有账号了：之前某一跳的失败属于那一次尝试，而它已经成功了。
+      // 实测 2026-12-13：卡片自己走到「选配置」这一步时，上面仍挂着
+      // 「登录没能完成（unreachable）」——宿主只能问「到底是成功了还是失败」。
+      // 走到这一步的是 refresh（重读状态），不是某一条轮询回包，所以清在这里才盖得住。
+      if (answer.loggedIn) {
+        setError("");
+        setNote("");
+      }
     } catch (e) {
       setState({
         ok: false,
@@ -277,6 +295,11 @@ export function LoginGate({ configured, onReady }: GateProps) {
   const finish = useCallback(() => {
     stopPolling();
     setCode(null);
+    // 走到这一步说明登录已经成了。之前那几跳失败留下的红字必须一起抹掉：留着它，宿主的
+    // 屏幕上就同时写着「登录没能完成（unreachable）」和下一步要选的配置——实测 2026-12-13
+    // 就是这样，他只能问「到底是成功了还是失败」。
+    setError("");
+    setNote("");
     onReady();
     // 走完一步要重读这一屏自己的状态。等 `configured` 触发是不行的：登录和选 profile
     // 之后这台机器仍然缺 Key，`configured` 一直是 false，界面就永远停在这一步。
@@ -330,6 +353,10 @@ export function LoginGate({ configured, onReady }: GateProps) {
             setNote(t("gate.pollPending", { at: clockNow() }));
           }
           setError("");
+        } else if (UNANSWERED_POLL_KINDS.has(kind)) {
+          // 这一跳没问到，不等于登录失败：轮询还在跑，下一跳就会知道结果。
+          setError("");
+          setNote(t("gate.pollFailed", { msg: kind }));
         } else {
           setNote("");
           setError(gateFailure(t, kind));

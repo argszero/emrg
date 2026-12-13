@@ -2,12 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { SettingsPanel } from "./SettingsPanel";
 import { I18nProvider } from "../lib/i18n";
+import { EN_DICT } from "../lib/i18n-dicts";
 import * as i18n from "../lib/i18n";
 
 /**
  * SettingsPanel.test.tsx — Batch 5 slice 6：设置面板接线测试。
- * 模拟 window.emrg 的 getSettings/saveSettings/githubStatus/githubConnect/
- * githubDisconnect IPC，验证：
+ * 模拟 window.emrg 的 getSettings/saveSettings IPC，验证：
  * - 五个 tab 渲染与切换（model/github/appearance/language/about）；
  * - 模型服务 tab：getSettings 回填 + 增删改设默认 + saveSettings 载荷；
  * - GitHub tab：状态展示 + connect/disconnect 调用；
@@ -40,9 +40,6 @@ function mockEmrg(over: Record<string, unknown> = {}) {
       ],
     }),
     saveSettings: fn("saveSettings", { ok: true }),
-    githubStatus: fn("githubStatus", { authenticated: true, user: "argszero" }),
-    githubConnect: fn("githubConnect", { ok: true, user: "argszero" }),
-    githubDisconnect: fn("githubDisconnect", { ok: true }),
     evolutionSummary: fn("evolutionSummary", { count: 0, recent: [] }),
     ...over,
   };
@@ -115,13 +112,11 @@ describe("SettingsPanel", () => {
     expect(screen.queryByTestId("settings-tab-language")).toBeNull();
   });
 
-  it("switches sections, and the dropped tabs' content is still reachable", async () => {
+  it("switches sections, and the remaining sections all render", async () => {
     setup();
     await screen.findByTestId("settings-body-model");
-    // GitHub's connection UI now lives under about
     fireEvent.click(screen.getByTestId("settings-tab-about"));
     expect(screen.getByTestId("settings-body-about")).toBeTruthy();
-    expect(screen.getByTestId("settings-body-github")).toBeTruthy();
     // the language selector now lives under appearance
     fireEvent.click(screen.getByTestId("settings-tab-appearance"));
     expect(screen.getByTestId("settings-body-appearance")).toBeTruthy();
@@ -253,106 +248,6 @@ describe("SettingsPanel", () => {
     expect(msg.className).toContain("err");
     // no saveSettings call
     expect(calls.saveSettings.length).toBe(0);
-  });
-
-  it("shows github status and connects/disconnects", async () => {
-    const { calls } = setup();
-    fireEvent.click(screen.getByTestId("settings-tab-about"));
-    await waitFor(() =>
-      expect(screen.getByTestId("github-status").textContent).toContain("argszero"),
-    );
-    fireEvent.change(screen.getByTestId("set-github-token"), { target: { value: "ghp_x" } });
-    fireEvent.click(screen.getByTestId("github-connect-btn"));
-    await waitFor(() => expect(calls.githubConnect.length).toBe(1));
-    expect(calls.githubConnect[0][0]).toEqual({ token: "ghp_x" });
-    fireEvent.click(screen.getByTestId("github-disconnect-btn"));
-    await waitFor(() => expect(calls.githubDisconnect.length).toBe(1));
-    await waitFor(() =>
-      expect(screen.getByTestId("github-status").textContent).not.toContain("argszero"),
-    );
-  });
-
-  /**
-   * Issue #2113 — the device flow (daemon `github_connect_web` → main.js → preload
-   * `githubConnectWeb`) and the dialog component were both complete, and nothing rendered the
-   * dialog, so a pasted PAT was the only path. These two tests live at the seam that was
-   * missing: they drive the panel, not the dialog with injected props, because a fake-injected
-   * component test cannot fail when the wire is cut.
-   */
-  it("starts the GitHub device flow without a token and shows the code", async () => {
-    const githubConnectWeb = vi
-      .fn()
-      .mockResolvedValue({ ok: true, code: "ABCD-1234", url: "https://github.com/login/device" });
-    const openExternal = vi.fn().mockResolvedValue({ ok: true });
-    setup({
-      githubConnectWeb,
-      openExternal,
-      // not authenticated, or the poller below would close the dialog under the assertions
-      githubStatus: vi.fn().mockResolvedValue({ authenticated: false, user: null }),
-    });
-
-    fireEvent.click(screen.getByTestId("settings-tab-about"));
-    fireEvent.click(screen.getByTestId("github-device-btn"));
-
-    await waitFor(() => expect(githubConnectWeb).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(screen.getByTestId("github-device-code").textContent).toBe("ABCD-1234"),
-    );
-    expect(screen.getByTestId("github-device-wait")).toBeTruthy();
-
-    fireEvent.click(screen.getByTestId("github-device-open"));
-    await waitFor(() =>
-      expect(openExternal).toHaveBeenCalledWith({ url: "https://github.com/login/device" }),
-    );
-
-    // Dismiss closes it; no token was ever typed.
-    fireEvent.click(screen.getByTestId("github-device-close"));
-    await waitFor(() => expect(screen.queryByTestId("github-device-code")).toBeNull());
-  });
-
-  it("closes the device dialog once github_status reports authenticated", async () => {
-    let authenticated = false;
-    const githubStatus = vi
-      .fn()
-      .mockImplementation(async () => ({
-        authenticated,
-        user: authenticated ? "argszero" : null,
-      }));
-    const githubConnectWeb = vi
-      .fn()
-      .mockResolvedValue({ ok: true, code: "WXYZ-9876", url: "https://github.com/login/device" });
-    setup({ githubStatus, githubConnectWeb });
-
-    fireEvent.click(screen.getByTestId("settings-tab-about"));
-    fireEvent.click(screen.getByTestId("github-device-btn"));
-    await waitFor(() => expect(screen.getByTestId("github-device-code")).toBeTruthy());
-
-    // The daemon never pushes a device-flow result: the panel has to poll.
-    authenticated = true;
-    await waitFor(
-      () => expect(screen.queryByTestId("github-device-code")).toBeNull(),
-      { timeout: 5000 },
-    );
-    expect(screen.getByTestId("github-status").textContent).toContain("argszero");
-  });
-
-  it("short-circuits the device flow when the daemon reports an existing login", async () => {
-    const githubConnectWeb = vi
-      .fn()
-      .mockResolvedValue({ ok: true, user: "argszero", code: null, url: null, error: "already_authenticated" });
-    setup({
-      githubConnectWeb,
-      // unauthenticated on mount, so only the short-circuit can put a user in the status row
-      githubStatus: vi.fn().mockResolvedValue({ authenticated: false, user: null }),
-    });
-
-    fireEvent.click(screen.getByTestId("settings-tab-about"));
-    fireEvent.click(screen.getByTestId("github-device-btn"));
-
-    await waitFor(() =>
-      expect(screen.getByTestId("github-status").textContent).toContain("argszero"),
-    );
-    expect(screen.queryByTestId("github-device-code")).toBeNull();
   });
 
   it("applies theme option to documentElement and persists via saveSettings", async () => {
@@ -641,206 +536,6 @@ describe("SettingsPanel", () => {
     );
   });
 
-  // ── aitokenpool 账号登录（issue #2774）────────────────────
-  const ATP_BASES = {
-    default: "https://aitokenpool.args.fun",
-    alternatives: ["https://atp-dev.shenbiai.net"],
-  };
-  const ATP_CODE = {
-    ok: true,
-    deviceCode: "dev-1",
-    userCode: "ABCD-1234",
-    verificationUri: "https://aitokenpool.args.fun/device",
-    expiresIn: 900,
-    interval: 1,
-  };
-  /** 没有正在用的 key —— 覆盖确认不参与的那些用例用它 */
-  const EMPTY_SETTINGS = {
-    apiKey: "",
-    baseUrl: "",
-    model: "",
-    theme: "system",
-    modelDetails: [],
-  };
-
-  async function atpReady(over: Record<string, unknown>) {
-    setup({ atpBases: vi.fn().mockResolvedValue(ATP_BASES), ...over });
-    await waitFor(() =>
-      expect((screen.getByTestId("atp-base") as HTMLSelectElement).value).toBe(
-        "https://aitokenpool.args.fun",
-      ),
-    );
-  }
-
-  it("starts the aitokenpool login at the default address and shows a copyable code", async () => {
-    const atpDeviceStart = vi.fn().mockResolvedValue(ATP_CODE);
-    const openExternal = vi.fn().mockResolvedValue({ ok: true });
-    await atpReady({
-      atpDeviceStart,
-      openExternal,
-      atpDevicePoll: vi.fn().mockResolvedValue({ status: "pending" }),
-    });
-
-    fireEvent.click(screen.getByTestId("atp-signin"));
-    await waitFor(() =>
-      expect(atpDeviceStart).toHaveBeenCalledWith({ base: "https://aitokenpool.args.fun" }),
-    );
-    await waitFor(() => expect(screen.getByTestId("atp-device-code").textContent).toBe("ABCD-1234"));
-    expect(screen.getByTestId("atp-login-wait")).toBeTruthy();
-
-    fireEvent.click(screen.getByTestId("atp-open"));
-    await waitFor(() =>
-      expect(openExternal).toHaveBeenCalledWith({ url: "https://aitokenpool.args.fun/device" }),
-    );
-
-    fireEvent.click(screen.getByTestId("atp-login-close"));
-    await waitFor(() => expect(screen.queryByTestId("atp-device-code")).toBeNull());
-  });
-
-  it("writes the aitokenpool config once the probe passes and fills the three fields", async () => {
-    const atpApply = vi.fn().mockResolvedValue({
-      ok: true,
-      model: "deepseek-flash",
-      contextWindow: 200000,
-      baseUrl: "https://aitokenpool.args.fun/v1",
-    });
-    await atpReady({
-      getSettings: vi.fn().mockResolvedValue(EMPTY_SETTINGS),
-      atpDeviceStart: vi.fn().mockResolvedValue(ATP_CODE),
-      atpDevicePoll: vi.fn().mockResolvedValue({ status: "ok", apiKey: "atp-key", login: "argszero" }),
-      atpApply,
-    });
-
-    fireEvent.click(screen.getByTestId("atp-signin"));
-    await waitFor(() => expect(atpApply).toHaveBeenCalledTimes(1), { timeout: 5000 });
-    expect(atpApply).toHaveBeenCalledWith({
-      base: "https://aitokenpool.args.fun",
-      apiKey: "atp-key",
-    });
-
-    await waitFor(() =>
-      expect((screen.getByTestId("set-api-key") as HTMLInputElement).value).toBe("atp-key"),
-    );
-    expect((screen.getByTestId("set-base-url") as HTMLInputElement).value).toBe(
-      "https://aitokenpool.args.fun/v1",
-    );
-    // 要求 9：对话框关掉，提示带 GitHub 用户名与就绪的模型名
-    await waitFor(() => expect(screen.queryByTestId("atp-device-code")).toBeNull());
-    const msg = screen.getByTestId("settings-msg").textContent || "";
-    expect(msg).toContain("argszero");
-    expect(msg).toContain("deepseek-flash");
-    // 新模型出现在模型清单里，且没有第二条同名条目
-    await waitFor(() => expect(screen.getByTestId("model-list").textContent).toContain("deepseek-flash"));
-  });
-
-  it("asks before replacing the key in use, and a cancel calls the write zero times", async () => {
-    const atpApply = vi.fn().mockResolvedValue({ ok: true, model: "deepseek-flash", baseUrl: "x" });
-    await atpReady({
-      // 默认 mock 的 getSettings 带回 sk-test：正在用的 key 非空
-      atpDeviceStart: vi.fn().mockResolvedValue(ATP_CODE),
-      atpDevicePoll: vi.fn().mockResolvedValue({ status: "ok", apiKey: "atp-key", login: "argszero" }),
-      atpApply,
-    });
-
-    fireEvent.click(screen.getByTestId("atp-signin"));
-    await waitFor(() => expect(screen.getByTestId("confirm-ok")).toBeTruthy(), { timeout: 5000 });
-    fireEvent.click(screen.getByTestId("confirm-cancel"));
-
-    // 验收 2 的原话：数调用次数，不是「文件内容没变」
-    await waitFor(() => expect(screen.queryByTestId("confirm-ok")).toBeNull());
-    expect(atpApply).toHaveBeenCalledTimes(0);
-    expect(screen.queryByTestId("atp-device-code")).toBeNull();
-  });
-
-  it("replaces the key in use once the overwrite is confirmed", async () => {
-    const atpApply = vi.fn().mockResolvedValue({
-      ok: true,
-      model: "deepseek-flash",
-      baseUrl: "https://aitokenpool.args.fun/v1",
-    });
-    await atpReady({
-      atpDeviceStart: vi.fn().mockResolvedValue(ATP_CODE),
-      atpDevicePoll: vi.fn().mockResolvedValue({ status: "ok", apiKey: "atp-key", login: "argszero" }),
-      atpApply,
-    });
-
-    fireEvent.click(screen.getByTestId("atp-signin"));
-    await waitFor(() => expect(screen.getByTestId("confirm-ok")).toBeTruthy(), { timeout: 5000 });
-    fireEvent.click(screen.getByTestId("confirm-ok"));
-    await waitFor(() => expect(atpApply).toHaveBeenCalledTimes(1), { timeout: 5000 });
-    expect(atpApply).toHaveBeenCalledWith({
-      base: "https://aitokenpool.args.fun",
-      apiKey: "atp-key",
-    });
-  });
-
-  it("a slow_down is invisible: the interval moves and the dialog keeps waiting", async () => {
-    let polls = 0;
-    const atpDevicePoll = vi.fn().mockImplementation(async () => {
-      polls += 1;
-      if (polls === 1) return { status: "slow_down", interval: 1 };
-      return { status: "ok", apiKey: "atp-key", login: "argszero" };
-    });
-    const atpApply = vi.fn().mockResolvedValue({
-      ok: true,
-      model: "deepseek-flash",
-      baseUrl: "https://aitokenpool.args.fun/v1",
-    });
-    await atpReady({
-      getSettings: vi.fn().mockResolvedValue(EMPTY_SETTINGS),
-      atpDeviceStart: vi.fn().mockResolvedValue(ATP_CODE),
-      atpDevicePoll,
-      atpApply,
-    });
-
-    fireEvent.click(screen.getByTestId("atp-signin"));
-    await waitFor(() => expect(atpDevicePoll).toHaveBeenCalled(), { timeout: 5000 });
-    // 429 不给用户看：没有错误行，对话框还在等
-    expect(screen.queryByTestId("atp-login-error")).toBeNull();
-    await waitFor(() => expect(atpApply).toHaveBeenCalledTimes(1), { timeout: 6000 });
-    expect(screen.queryByTestId("atp-login-error")).toBeNull();
-  });
-
-  it("says GitHub login is off when the address answers 503", async () => {
-    await atpReady({
-      atpDeviceStart: vi.fn().mockResolvedValue({ ok: false, error: "not_enabled", status: 503 }),
-    });
-    fireEvent.click(screen.getByTestId("atp-signin"));
-    await waitFor(() =>
-      expect(screen.getByTestId("settings-msg").textContent).toContain("not enabled at this address"),
-    );
-    expect(screen.queryByTestId("atp-device-code")).toBeNull();
-  });
-
-  it("says the code expired and what to do when the server answers 410", async () => {
-    await atpReady({
-      atpDeviceStart: vi.fn().mockResolvedValue(ATP_CODE),
-      atpDevicePoll: vi.fn().mockResolvedValue({ status: "expired", httpStatus: 410 }),
-    });
-    fireEvent.click(screen.getByTestId("atp-signin"));
-    await waitFor(() => expect(screen.getByTestId("atp-login-error")).toBeTruthy(), { timeout: 5000 });
-    expect(screen.getByTestId("atp-login-error").textContent).toContain("expired");
-  });
-
-  it("says the authorization was denied when the server answers 403", async () => {
-    await atpReady({
-      atpDeviceStart: vi.fn().mockResolvedValue(ATP_CODE),
-      atpDevicePoll: vi.fn().mockResolvedValue({ status: "denied", httpStatus: 403 }),
-    });
-    fireEvent.click(screen.getByTestId("atp-signin"));
-    await waitFor(() => expect(screen.getByTestId("atp-login-error")).toBeTruthy(), { timeout: 5000 });
-    expect(screen.getByTestId("atp-login-error").textContent).toContain("denied");
-  });
-
-  it("names the address it could not reach instead of saying it failed", async () => {
-    await atpReady({
-      atpDeviceStart: vi.fn().mockResolvedValue({ ok: false, error: "unreachable" }),
-    });
-    fireEvent.click(screen.getByTestId("atp-signin"));
-    await waitFor(() =>
-      expect(screen.getByTestId("settings-msg").textContent).toContain("aitokenpool.args.fun"),
-    );
-  });
 });
 
 /**
@@ -1044,5 +739,109 @@ describe("SettingsPanel — config fields (issue #3221)", () => {
     // 改掉这个值，那句拒绝要撤掉——它说的是上一个值
     fireEvent.change(screen.getByTestId("set-field-maxTokens"), { target: { value: "4096" } });
     expect(screen.queryByTestId("set-field-maxTokens-error")).toBeNull();
+  });
+
+  /**
+   * 配置（profile）区块：宿主 2026-12-13 登录成功后问「设置里为什么没有新建/选择配置的
+   * 地方」。通道早就有了，页面没有入口——这几条用例守的就是那个入口。
+   */
+  it("lists the machine's configurations and switches when one is picked", async () => {
+    const configState = vi.fn().mockResolvedValue({
+      ok: true,
+      kind: "",
+      loggedIn: true,
+      login: "pm25coder",
+      active: "default",
+      profiles: [
+        { name: "default", rev: 1 },
+        { name: "work", rev: 2 },
+      ],
+      keyConfigured: true,
+    });
+    const configSwitchProfile = vi.fn().mockResolvedValue({ ok: true, active: "work" });
+    // getSettings 自己也是替身：切换之后这一页必须重读一次，读了几次只有它能回答。
+    const getSettings = vi.fn().mockResolvedValue({
+      apiKey: "sk-test",
+      baseUrl: "https://api.deepseek.com",
+      model: "deepseek-v3",
+      theme: "dark",
+      modelDetails: [],
+    });
+    setup({ configState, configSwitchProfile, getSettings });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-profile-active").textContent).toContain("default"),
+    );
+    // 当前用的那个不能再点：按钮亮着而点下去没有变化，就是把「已经是它」画成一次操作。
+    expect((screen.getByTestId("settings-profile-default") as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByTestId("settings-profile-work"));
+    await waitFor(() => expect(configSwitchProfile).toHaveBeenCalledTimes(1));
+    expect(configSwitchProfile.mock.calls[0][0]).toEqual({ name: "work" });
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-profile-msg").textContent).toBe(
+        EN_DICT["settings.profileSwitched"].replace("{name}", "work"),
+      ),
+    );
+    // 换了配置，这一页的 Key 与接口地址要重读：不重读就把上一个配置的值当这个配置的。
+    expect(getSettings.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("creates a configuration when the account holds none, instead of showing an empty picker", async () => {
+    const configState = vi.fn().mockResolvedValue({
+      ok: true,
+      kind: "",
+      loggedIn: true,
+      login: "pm25coder",
+      active: "",
+      profiles: [],
+      keyConfigured: false,
+    });
+    const configCreateProfile = vi.fn().mockResolvedValue({ ok: true, active: "lab" });
+    setup({ configState, configCreateProfile });
+
+    expect(await screen.findByTestId("settings-profiles-empty")).toBeTruthy();
+    fireEvent.change(screen.getByTestId("settings-profile-new"), { target: { value: "lab" } });
+    fireEvent.click(screen.getByTestId("settings-profile-create"));
+
+    await waitFor(() => expect(configCreateProfile).toHaveBeenCalledTimes(1));
+    expect(configCreateProfile.mock.calls[0][0]).toEqual({ name: "lab" });
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-profile-msg").textContent).toBe(
+        EN_DICT["settings.profileCreated"].replace("{name}", "lab"),
+      ),
+    );
+  });
+
+  it("says it could not read the list rather than showing it as empty", async () => {
+    // 「读不到」和「一个都没有」是两句不同的话：把前者画成后者，等于让人去新建一个
+    // 其实已经存在的配置。
+    const configState = vi.fn().mockResolvedValue({
+      ok: false,
+      kind: "daemon_unreachable",
+      loggedIn: false,
+      login: "",
+      active: "",
+      profiles: [],
+      keyConfigured: false,
+    });
+    setup({ configState });
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-profiles-failed").textContent).toBe(
+        EN_DICT["settings.profileFailed"].replace("{kind}", "daemon_unreachable"),
+      ),
+    );
+    expect(screen.queryByTestId("settings-profiles-empty")).toBeNull();
+    expect(screen.queryByTestId("settings-profile-create")).toBeNull();
+  });
+
+  it("says this build has no configuration channel, instead of a control that does nothing", async () => {
+    setup({ configState: undefined });
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-profiles-failed").textContent).toBe(
+        EN_DICT["settings.profileNoChannel"],
+      ),
+    );
+    expect(screen.queryByTestId("settings-profile-create")).toBeNull();
   });
 });

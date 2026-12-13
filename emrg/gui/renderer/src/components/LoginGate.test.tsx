@@ -192,6 +192,58 @@ describe("LoginGate", () => {
     expect(screen.getByText("ABCD-1234")).toBeInTheDocument();
   });
 
+  it("登录成功之后，上一跳失败的红字不留在屏幕上", async () => {
+    // 实测 2026-12-13：服务端已经 `device login granted login=pm25coder`，卡片上却同时写着
+    // 「登录没能完成（unreachable）」和「选一个这台机器使用的配置」。宿主只能问一句
+    // 「到底是成功了还是失败」。红字属于那一跳，不属于这一屏的现在。
+    const loggedIn = {
+      ...GATE_STATE,
+      loggedIn: true,
+      login: "pm25coder",
+      profiles: [{ name: "default", rev: 1 }],
+    };
+    // 第一跳的失败必须看得见（账号那时还没在里面），第二次问到了才消失——两次都断言，
+    // 否则「清得太早」和「一直不清」在屏幕上是同一张卡片。
+    let polls = 0;
+    install({
+      configState: vi.fn(async () => (polls >= 2 ? loggedIn : GATE_STATE)),
+      configLoginPoll: vi.fn(async () => {
+        polls += 1;
+        return polls === 1 ? { ok: false, kind: "upstream" } : { ok: true, login: "pm25coder" };
+      }),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    await screen.findByText("ABCD-1234");
+    await userEvent.click(screen.getByTestId("login-gate-resume"));
+    // 第一跳：服务连不上 GitHub，这一句是红的。
+    expect(await screen.findByText(ZH_DICT["gate.upstream"])).toBeInTheDocument();
+    // 同一跳之后的重读发现账号已经在了：卡片走到选配置，红字必须跟着消失。
+    expect(await screen.findByText(ZH_DICT["gate.pick"])).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(ZH_DICT["gate.upstream"])).toBeNull());
+  });
+
+  it("一次询问没问到答案，算还在等，不算登录失败", async () => {
+    // 界面这一侧三十秒没等到 daemon 的回包时，kind 是 `unreachable`。把这一跳印成
+    // 「登录没能完成」，等于让一次还在飞的登录看起来已经死了。
+    install({
+      configLoginPoll: vi.fn(async () => ({ ok: false, kind: "unreachable" })),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    await screen.findByText("ABCD-1234");
+    await userEvent.click(screen.getByTestId("login-gate-resume"));
+    const note = await screen.findByTestId("login-gate-note");
+    expect(note.textContent).toBe(
+      ZH_DICT["gate.pollFailed"].replace("{msg}", "unreachable"),
+    );
+    expect(screen.queryByText(ZH_DICT["gate.loginFailed"].replace("{kind}", "unreachable"))).toBeNull();
+    // 码还在，轮询也还在：这一步随时可以再问一次。
+    expect(screen.getByText("ABCD-1234")).toBeInTheDocument();
+  });
+
   it("服务说问得太快时，卡片写明下一次等多久", async () => {
     // 2026-12-13 服务端日志：连着五条 slow_down、间隔正好 5 秒——按固定间隔问的轮询在同一个
     // 「太快」上反复撞。服务把这件事单独答出来之后，卡片必须把新的等待说出口。

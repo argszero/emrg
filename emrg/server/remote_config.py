@@ -533,18 +533,48 @@ def _send_login(
 _TOML_LEAVES = (str, int, float, bool)
 
 
+def _row_ok(row: Any) -> bool:
+    """Whether ``row`` is one ``[[table]]`` row the service can write.
+
+    A row is named leaves — ``{name = "a", vision = true}`` — and the service builds the array
+    of tables out of exactly that shape. A value that is itself a table is refused there
+    ("an object is not a value at a path"), so it is refused here too: one rule, answered
+    before the request leaves the daemon.
+    """
+    if not isinstance(row, dict):
+        return False
+    return all(
+        isinstance(value, _TOML_LEAVES)
+        or (
+            isinstance(value, (list, tuple))
+            and all(isinstance(item, _TOML_LEAVES) for item in value)
+        )
+        for value in row.values()
+    )
+
+
 def _is_leaf(value: Any) -> bool:
     """Whether ``value`` is something the service can write at one path.
 
-    An array is a leaf here on purpose: ``[[llm.models]]`` is one field from the form's
-    side (the model list), so editing one row re-sends the whole array. Nested objects are
-    not — the design's write path names a path and a leaf, and a nested write would be two
-    paths fighting over one table.
+    An array is a leaf here on purpose, in **both** shapes the service takes: a list of
+    scalars, and a list of tables. ``[[llm.models]]`` is one field from the form's side (the
+    model list), so editing one row re-sends the whole array.
+
+    2026-12-13: only the first shape was admitted, so every save that moved the model list
+    was answered ``bad_request`` by this daemon while the service was ready to take it. The
+    settings page turned that into "the configuration service refused one of these keys" and
+    the value was not stored — the refusal named the wrong side, and the key it refused
+    (``llm.models``) is the one the page is for.
+
+    A mixed array is neither shape, and a bare object is not a value at a path: both stay
+    refused.
     """
     if isinstance(value, _TOML_LEAVES):
         return True
     if isinstance(value, (list, tuple)):
-        return all(isinstance(item, _TOML_LEAVES) for item in value)
+        return all(isinstance(item, _TOML_LEAVES) for item in value) or all(
+            _row_ok(item) for item in value
+        )
     return False
 
 
