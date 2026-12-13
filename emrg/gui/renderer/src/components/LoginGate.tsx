@@ -66,6 +66,9 @@ function gateFailure(t: Translate, kind: string): string {
   if (kind === "not_enabled") return t("gate.notEnabled");
   if (kind === "not_offered") return t("gate.notOffered");
   if (kind === "expired") return t("gate.expired");
+  // 服务自己连不上 GitHub（502/504），客户端已经按它的话又问过一两次。这不是宿主的操作
+  // 出错，所以不能只说一句「登录没能完成（upstream）」——那会让人去检查自己的网络。
+  if (kind === "upstream") return t("gate.upstream");
   return t("gate.loginFailed", { kind: kind || "unknown" });
 }
 

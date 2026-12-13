@@ -442,6 +442,78 @@ def test_the_device_code_is_returned_with_its_defaults():
     assert str(seen[0].url) == f"{rc.DEFAULT_BASE_URL}{rc.API_PREFIX}/auth/device/code"
 
 
+def test_a_service_that_could_not_reach_github_is_asked_again():
+    """Measured 2026-12-13 against app 0.1.126: three 502s at 10.1 s, then 540 ms.
+
+    The service's own words in that answer are "github did not answer usefully — try
+    again". A client that takes it as a dead login reports a wait that healed itself.
+    """
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if len(seen) == 1:
+            return httpx.Response(502, text="github did not answer usefully — try again")
+        return httpx.Response(
+            200,
+            json={
+                "device_code": "dc",
+                "user_code": "ABCD-1234",
+                "verification_uri": "https://github.com/login/device",
+            },
+        )
+
+    got = rc.request_device_code(client=client_for(handler))
+
+    assert got["device_code"] == "dc"
+    assert len(seen) == 2
+
+
+def test_a_service_that_keeps_failing_is_upstream_and_the_tries_are_bounded():
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(502, text="nope")
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.request_device_code(client=client_for(handler))
+
+    # `upstream`, not `bad_response`: the request was right, the service's own GitHub call
+    # was not, and the screen has a different sentence for each.
+    assert caught.value.kind == "upstream"
+    assert caught.value.status == 502
+    assert len(calls) == rc.LOGIN_ATTEMPTS
+
+
+def test_an_answer_is_never_asked_again():
+    """404 is the service saying it has no login half — a second ask says it twice."""
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(404, text="no such page")
+
+    with pytest.raises(rc.RemoteConfigError) as caught:
+        rc.request_device_code(client=client_for(handler))
+
+    assert caught.value.kind == "not_offered"
+    assert len(calls) == 1
+
+
+def test_a_poll_whose_request_timed_out_is_asked_again():
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            raise httpx.TimeoutException("no answer")
+        return httpx.Response(200, json={"token": "tok-9"})
+
+    assert rc.poll_device_token("dc", client=client_for(handler)) == "tok-9"
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize(
     "body",
     [{}, {"device_code": "dc"}, {"device_code": "", "user_code": "u", "verification_uri": "v"}],

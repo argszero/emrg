@@ -219,6 +219,23 @@ describe("LoginGate", () => {
     await screen.findByTestId("login-gate-note");
   });
 
+  it("服务连不上 GitHub 时说的是这件事，而不是甩出一个 kind", async () => {
+    // 2026-12-13 实测：服务自己连不上 GitHub，回的是 502「github did not answer usefully」，
+    // 客户端已经按它的话重试过一次。把这个 kind 原样印在卡片上，等于让宿主去查一件
+    // 不是他做的事。
+    const channels = install({
+      configLoginStart: vi.fn(async () => ({ ok: false, kind: "upstream" })),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    expect(await screen.findByText(ZH_DICT["gate.upstream"])).toBeInTheDocument();
+    // 没有码就没有下一跳：这一屏不能落到一片空白上。
+    expect(
+      (channels.configLoginPoll as ReturnType<typeof vi.fn>).mock.calls.length,
+    ).toBe(0);
+  });
+
   it("登录了但没选配置：列出账号里的配置，点一个就选它", async () => {
     const channels = install({
       configState: vi.fn(async () => ({
