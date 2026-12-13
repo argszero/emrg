@@ -133,6 +133,8 @@ const api = {
   configState: () => ipcRenderer.invoke("emrg:configState"),
   configLoginStart: () => ipcRenderer.invoke("emrg:configLoginStart"),
   configLoginPoll: (payload) => ipcRenderer.invoke("emrg:configLoginPoll", payload),
+  // 设备码要跨窗口搬运：浏览器一弹出来就盖住 EMRG，手抄那一行是白丢一次登录。
+  copyText: (payload) => ipcRenderer.invoke("emrg:copyText", payload),
   configSwitchProfile: (payload) => ipcRenderer.invoke("emrg:configSwitchProfile", payload),
   configCreateProfile: (payload) => ipcRenderer.invoke("emrg:configCreateProfile", payload),
   configSaveKey: (payload) => ipcRenderer.invoke("emrg:configSaveKey", payload),

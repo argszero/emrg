@@ -110,6 +110,15 @@ export interface DaemonEventFrame {
 export interface DaemonAppState {
   /** 连接状态（status.connected / disconnected 事件驱动） */
   connected: boolean;
+  /**
+   * 这台机器能不能干活：配置存在、并且里面配了 Key（只由 `applyInit` 写）。
+   *
+   * 与 `connected` 是两个问题，所以是两个字段：`connected` 说的是"和 daemon 的线连着"，
+   * main 每次恢复/重连都会发 `status{connected:true}`；`configured` 说的是"这台机器配好了"。
+   * 曾经两者共用一个字段，于是一次重连就把登录卡判成"已经能用"而收起来——宿主点完登录
+   * 切回界面，码和轮询一起没了。
+   */
+  configured: boolean;
   /** status 附带的诊断标记 */
   authFailed: boolean;
   reconnecting: boolean;
@@ -447,6 +456,7 @@ export function resumeSandboxGrants(meta: unknown): SandboxGrant[] | null {
 export function createDaemonAppStore(): SnapshotStore<DaemonAppState> {
   return createSnapshotStore<DaemonAppState>({
     connected: false,
+    configured: false,
     authFailed: false,
     reconnecting: false,
     installing: false,
@@ -1601,8 +1611,9 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     const installedVersion = result.installed_version || "";
     store.update((s) => ({
       ...s,
-      // init 成功=配置存在+key 已配置（main.js 仅在两者均满足时才走到 ensureConnected）
-      connected: Boolean(result.config_exists && result.api_key_configured),
+      // 「这台机器配好了」= 配置存在 + 配了 Key。它写在 `configured` 而不是 `connected`：
+      // 后者由 status 帧驱动，说的是连接，两者混用会让登录卡在重连时自己消失。
+      configured: Boolean(result.config_exists && result.api_key_configured),
       serverId: result.server_id || s.serverId,
       model: result.model || s.model,
       vision: typeof result.vision === "boolean" ? result.vision : s.vision,

@@ -921,7 +921,8 @@ export function SettingsPanel({
           res?.error === "probe_failed"
             ? res.unreachable
               ? t("settings.atpUnreachable", { base: atpBase })
-              : t("settings.atpProbeFailed", { status: res?.status ?? 0 })
+              // 状态码没有来源时不写数字：`?? 0` 会把"没量到"印成 HTTP 0，那是编的读数。
+              : t("settings.atpProbeFailed", { status: res?.status == null ? "—" : String(res.status) })
             : t("settings.atpFailUnknown", { msg: res?.error || "" });
         setAtp((cur) => (cur ? { ...cur, waiting: false, error: text } : cur));
         setMsg({ kind: "err", text });

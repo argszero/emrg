@@ -52,6 +52,7 @@ interface GateChannels {
   configCreateProfile?: (p: { name: string }) => Promise<SimpleAnswer | null>;
   configSaveKey?: (p: { apiKey: string }) => Promise<SimpleAnswer | null>;
   openExternal?: (p: { url: string }) => Promise<unknown>;
+  copyText?: (p: { text: string }) => Promise<SimpleAnswer | null>;
 }
 
 function channels(): GateChannels | undefined {
@@ -125,13 +126,13 @@ const INPUT: React.CSSProperties = {
 };
 
 interface GateProps {
-  /** 界面已经可以用了 —— 门就不出现（init 说配置、profile 与 key 都齐了）。 */
-  connected: boolean;
-  /** 三步走完之后重新读一次启动状态，这才是 `connected` 变成 true 的地方。 */
+  /** 这台机器配好了（配置 + Key）——门就不出现。不是"连着 daemon"，那由 `connected` 说。 */
+  configured: boolean;
+  /** 三步走完之后重新读一次启动状态，这才是 `configured` 变成 true 的地方。 */
   onReady: () => void;
 }
 
-export function LoginGate({ connected, onReady }: GateProps) {
+export function LoginGate({ configured, onReady }: GateProps) {
   const { t } = useI18n();
   const [state, setState] = useState<ConfigState | null>(null);
   const [error, setError] = useState("");
@@ -177,14 +178,14 @@ export function LoginGate({ connected, onReady }: GateProps) {
     }
   }, []);
 
-  // 只有"界面还用不了"的时候才去问一次；能用了就把这一屏收起来（并停掉轮询）。
+  // 只有"这台机器还配不上"的时候才去问一次；配好了就把这一屏收起来（并停掉轮询）。
   useEffect(() => {
-    if (connected) {
+    if (configured) {
       stopPolling();
       return;
     }
     void refresh();
-  }, [connected, refresh, stopPolling]);
+  }, [configured, refresh, stopPolling]);
 
   useEffect(() => stopPolling, [stopPolling]);
 
@@ -192,7 +193,10 @@ export function LoginGate({ connected, onReady }: GateProps) {
     stopPolling();
     setCode(null);
     onReady();
-  }, [onReady, stopPolling]);
+    // 走完一步要重读这一屏自己的状态。等 `configured` 触发是不行的：登录和选 profile
+    // 之后这台机器仍然缺 Key，`configured` 一直是 false，界面就永远停在这一步。
+    void refresh();
+  }, [onReady, refresh, stopPolling]);
 
   const startLogin = useCallback(async () => {
     const c = channels();
@@ -210,6 +214,10 @@ export function LoginGate({ connected, onReady }: GateProps) {
         userCode: answer.userCode || "",
         uri: answer.verificationUri || "",
       });
+      // 先复制再开浏览器：浏览器一弹出来就盖住这一屏，宿主回到 EMRG 时按 Ctrl+V 就行。
+      if (answer.userCode && c.copyText) {
+        void c.copyText({ text: answer.userCode });
+      }
       if (answer.verificationUri && c.openExternal) {
         void c.openExternal({ url: answer.verificationUri });
       }
@@ -231,9 +239,9 @@ export function LoginGate({ connected, onReady }: GateProps) {
           }
           const poll = await now.configLoginPoll({ deviceCode: answer.deviceCode as string });
           if (poll?.ok) {
-            stopPolling();
-            setCode(null);
-            onReady(); // 登录会让 daemon 重取并应用它跑的 profile
+            // 登录成功只说明"有账号了"，profile 与 Key 还差着。这一步的收尾要重读一次
+            // 配置，界面才能从"没登录"走到"列出 profile"。
+            finish();
             return;
           }
           const kind = poll?.kind || "";
@@ -254,7 +262,7 @@ export function LoginGate({ connected, onReady }: GateProps) {
     } finally {
       setBusy(false);
     }
-  }, [onReady, stopPolling]);
+  }, [finish, stopPolling]);
 
   const pickProfile = useCallback(
     async (target: string) => {
@@ -310,7 +318,7 @@ export function LoginGate({ connected, onReady }: GateProps) {
     }
   }, [apiKey, finish]);
 
-  if (connected) return null;
+  if (configured) return null;
   // 还没问出结果就先不画：闪一下"正在检查"只是噪音。
   if (state === null) return null;
 
@@ -405,5 +413,5 @@ export function LoginGate({ connected, onReady }: GateProps) {
 export function LoginGateMount() {
   const { bridge, reinit } = useDaemonBridge();
   const app = useSnapshotStore(bridge.store);
-  return <LoginGate connected={app.connected} onReady={reinit} />;
+  return <LoginGate configured={app.configured} onReady={reinit} />;
 }

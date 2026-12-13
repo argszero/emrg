@@ -576,7 +576,7 @@ describe("createDaemonBridge", () => {
       open_sessions: [{ sid: "s1", projectName: "p" }],
     });
     let st = bridge.store.get();
-    expect(st.connected).toBe(true);
+    expect(st.configured).toBe(true);
     expect(st.serverId).toBe("inst-1");
     expect(st.model).toBe("gpt-4o");
     expect(st.evolutionCount).toBe(42);
@@ -585,12 +585,24 @@ describe("createDaemonBridge", () => {
     expect(st.openSessions).toHaveLength(1);
   });
 
-  it("applyInit 在 config/key 缺失时保持 connected=false（未配置降级，不崩）", () => {
+  it("applyInit 在 config/key 缺失时保持 configured=false（未配置降级，不崩）", () => {
     const { bridge } = setup();
     bridge.applyInit({ config_exists: false, api_key_configured: false });
     const st = bridge.store.get();
-    expect(st.connected).toBe(false);
+    expect(st.configured).toBe(false);
     expect(st.sessions).toHaveLength(0);
+  });
+
+  it("重连的 status 帧说的是「线连着」，不许把未配置翻成已配置（登录卡因此不能消失）", () => {
+    // 宿主 2026-12-13：点登录、浏览器一弹出来，卡就没了，码与轮询一起消失。
+    // 原因是这一个字段有两个写入者：applyInit 写"配好了"，status 写"连着"。
+    const { emit, bridge } = setup();
+    bridge.applyInit({ config_exists: false, api_key_configured: false });
+    expect(bridge.store.get().configured).toBe(false);
+    emit({ type: "status", data: { connected: true, model: "m1" }, sid: null });
+    const st = bridge.store.get();
+    expect(st.connected).toBe(true); // 连接指示牌该亮就亮
+    expect(st.configured).toBe(false); // 但这台机器仍然没配好，门必须还在
   });
 
   it("upgrade → store.upgradeBanner；同 installed 心跳重发不重建（dedupe）", () => {

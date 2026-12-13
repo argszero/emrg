@@ -13,6 +13,7 @@ one purpose: the log line that says which revision was applied.
 
 import json
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -535,6 +536,29 @@ def test_the_login_bound_outlives_the_wait_the_service_owes_github():
 
 
 # --------------------------------------------------------------------------- health
+
+
+def test_the_gui_bound_outlives_the_daemons_login_wait():
+    """The window's bound must outlast the daemon's, or a slow login reads as unreachable.
+
+    Measured 2026-12-13: the daemon waits up to ``LOGIN_TIMEOUT_SECONDS`` for the service
+    (25 s), and ``main.js`` gave the same two channels 20 s. The window therefore gave up
+    first and reported ``unreachable`` for a login that was still in flight — the same race
+    #3369 removed between this client and the service, one layer up.
+    """
+    main_js = Path(__file__).resolve().parents[1] / "emrg" / "gui" / "main.js"
+    source = main_js.read_text(encoding="utf-8")
+    bounds: dict[str, float] = {}
+    for name in ("login_start", "login_poll"):
+        match = re.search(rf'configCommand\("{name}", \{{[^}}]*\}}, (\d+)\)', source)
+        assert match, f"main.js must send {name} through configCommand with an explicit bound"
+        bounds[name] = int(match.group(1)) / 1000.0
+    assert bounds, "no login bound was read out of main.js"
+    for name, seconds in bounds.items():
+        assert seconds > rc.LOGIN_TIMEOUT_SECONDS, (
+            f"the GUI gives {name} {seconds}s but the daemon's own wait is "
+            f"{rc.LOGIN_TIMEOUT_SECONDS}s, so the window gives up on a live login"
+        )
 
 
 def test_health_asks_the_documented_address_without_a_token():
