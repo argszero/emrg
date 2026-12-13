@@ -18,6 +18,7 @@ import type { DaemonAppState, SessionSummary } from "../lib/daemonBridge";
 function appState(over: Partial<DaemonAppState> = {}): DaemonAppState {
   return {
     connected: true,
+    configured: true,
     authFailed: false,
     reconnecting: false,
     installing: false,

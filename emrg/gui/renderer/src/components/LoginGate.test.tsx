@@ -52,7 +52,7 @@ function install(overrides: Partial<Channels> = {}): Channels {
 }
 
 /** 这一屏固定在中文里：文案比对读的就是 ZH_DICT，两边不会各说各的。 */
-function renderGate(props: { connected: boolean; onReady: () => void }) {
+function renderGate(props: { configured: boolean; onReady: () => void }) {
   return render(
     <I18nProvider lang="zh">
       <LoginGate {...props} />
@@ -68,13 +68,13 @@ afterEach(() => {
 describe("LoginGate", () => {
   it("界面已经能用时不画任何东西", () => {
     install();
-    renderGate({ connected: true, onReady: () => {} });
+    renderGate({ configured: true, onReady: () => {} });
     expect(screen.queryByTestId("login-gate")).toBeNull();
   });
 
   it("没登录时只说登录这一件事，并给出登录按钮", async () => {
     install();
-    renderGate({ connected: false, onReady: () => {} });
+    renderGate({ configured: false, onReady: () => {} });
     expect(await screen.findByTestId("login-gate")).toBeInTheDocument();
     expect(screen.getByText(ZH_DICT["gate.notLoggedIn"])).toBeInTheDocument();
     expect(screen.getByText(ZH_DICT["gate.login"])).toBeInTheDocument();
@@ -86,7 +86,7 @@ describe("LoginGate", () => {
     install({
       configState: vi.fn(async () => ({ ...GATE_STATE, ok: false, kind: "daemon_unreachable" })),
     });
-    renderGate({ connected: false, onReady: () => {} });
+    renderGate({ configured: false, onReady: () => {} });
     await screen.findByTestId("login-gate");
     expect(screen.getByText(ZH_DICT["gate.daemonDown"])).toBeInTheDocument();
     await userEvent.click(screen.getByText(ZH_DICT["gate.retry"]));
@@ -96,7 +96,7 @@ describe("LoginGate", () => {
   it("点登录出设备码，轮询成功后重新读一次启动状态", async () => {
     const channels = install();
     const onReady = vi.fn();
-    renderGate({ connected: false, onReady });
+    renderGate({ configured: false, onReady });
     await screen.findByTestId("login-gate");
     await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
     // 码和地址都要看得见：宿主得把码抄到浏览器里，所以它是这一屏的主体。
@@ -120,7 +120,7 @@ describe("LoginGate", () => {
       })),
     });
     const onReady = vi.fn();
-    renderGate({ connected: false, onReady });
+    renderGate({ configured: false, onReady });
     await screen.findByTestId("login-gate");
     expect(screen.getByText(ZH_DICT["gate.pick"])).toBeInTheDocument();
     await userEvent.click(screen.getByText("work"));
@@ -133,7 +133,7 @@ describe("LoginGate", () => {
       configState: vi.fn(async () => ({ ...GATE_STATE, loggedIn: true, login: "argszero" })),
     });
     const onReady = vi.fn();
-    renderGate({ connected: false, onReady });
+    renderGate({ configured: false, onReady });
     await screen.findByTestId("login-gate");
     expect(screen.getByText(ZH_DICT["gate.none"].replace("{name}", "default"))).toBeInTheDocument();
     await userEvent.click(screen.getByText(ZH_DICT["gate.createAndPick"]));
@@ -152,7 +152,7 @@ describe("LoginGate", () => {
       })),
     });
     const onReady = vi.fn();
-    renderGate({ connected: false, onReady });
+    renderGate({ configured: false, onReady });
     await screen.findByTestId("login-gate");
     const input = screen.getByTestId("login-gate-key");
     await userEvent.type(input, "  sk-test-key  ");
@@ -174,7 +174,7 @@ describe("LoginGate", () => {
       configSaveKey: vi.fn(async () => ({ ok: false, kind: "bad_request" })),
     });
     const onReady = vi.fn();
-    renderGate({ connected: false, onReady });
+    renderGate({ configured: false, onReady });
     await screen.findByTestId("login-gate");
     await userEvent.type(screen.getByTestId("login-gate-key"), "sk-nope");
     await userEvent.click(screen.getByText(ZH_DICT["gate.save"]));

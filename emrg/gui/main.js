@@ -1650,8 +1650,18 @@ function main() {
 
     ipcMain.handle("emrg:configState", async () => configState());
 
+    // 设备码先落到剪贴板，再开浏览器：窗口被浏览器盖住时，宿主回到 EMRG 也只需要粘贴。
+    ipcMain.handle("emrg:copyText", async (_e, { text } = {}) => {
+      if (typeof text !== "string" || !text) return { ok: false, kind: "bad_request" };
+      clipboard.writeText(text);
+      return { ok: true };
+    });
+
     ipcMain.handle("emrg:configLoginStart", async () => {
-      const frame = await configCommand("login_start", {}, 20000);
+      // 30 秒，而不是 20：daemon 自己给服务端的等待是 25 秒（remote_config
+      // LOGIN_TIMEOUT_SECONDS），窗口若先放弃，就会把一次还在飞的登录报成 unreachable
+      // ——这正是 #3369 在客户端与服务端之间修掉的那个赛跑，只是高了一层。
+      const frame = await configCommand("login_start", {}, 30000);
       if (!frame || frame.ok === false) return { ok: false, kind: (frame && frame.kind) || "unreachable" };
       return {
         ok: true,
@@ -1666,7 +1676,7 @@ function main() {
     ipcMain.handle("emrg:configLoginPoll", async (_e, { deviceCode } = {}) => {
       if (typeof deviceCode !== "string" || !deviceCode) return { ok: false, kind: "bad_request" };
       // One poll per call: the timer belongs to the window that can also cancel it.
-      const frame = await configCommand("login_poll", { device_code: deviceCode }, 20000);
+      const frame = await configCommand("login_poll", { device_code: deviceCode }, 30000);
       if (!frame || frame.ok === false) {
         return {
           ok: false,
