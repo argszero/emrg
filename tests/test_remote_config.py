@@ -525,6 +525,15 @@ def test_slow_down_carries_the_interval_the_service_gave():
     assert caught.value.retry_after == 12.0
 
 
+def test_the_login_bound_outlives_the_wait_the_service_owes_github():
+    """A client bound equal to the service's own would report ``timeout`` for a slow login.
+
+    Measured 2026-12-13: the service gives its GitHub call ten seconds and then answers, so
+    a ten-second client bound gave up first and named a merely slow login a timeout.
+    """
+    assert rc.LOGIN_TIMEOUT_SECONDS > rc.REQUEST_TIMEOUT_SECONDS
+
+
 # --------------------------------------------------------------------------- health
 
 

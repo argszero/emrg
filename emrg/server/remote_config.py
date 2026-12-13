@@ -63,6 +63,12 @@ API_PREFIX = "/emrg/api"
 #: One request's bound. A save that has not answered in ten seconds is a network that is
 #: not answering; the caller says so instead of blocking the thread on it.
 REQUEST_TIMEOUT_SECONDS = 10.0
+#: The login endpoints wait on GitHub on this side of the wire, and the service gives that
+#: wait ten seconds of its own before it answers. A client bound of the same ten seconds
+#: therefore races the service and reports ``timeout`` for a login that is merely slow —
+#: measured 2026-12-13 against app version 0.1.126, where a slow GitHub made the device
+#: code request take 10.08 s and answer 502 while the client had already given up.
+LOGIN_TIMEOUT_SECONDS = 25.0
 
 #: The service refuses a profile over 200 KB. Stated on this side too, so a whole-document
 #: write that would certainly be refused says so before it is sent.
@@ -638,7 +644,7 @@ class RemoteConfig:
 def request_device_code(
     *,
     client: Optional[httpx.Client] = None,
-    timeout: float = REQUEST_TIMEOUT_SECONDS,
+    timeout: float = LOGIN_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """``POST /emrg/api/auth/device/code`` — the code to show the host.
 
@@ -690,7 +696,7 @@ def poll_device_token(
     device_code: str,
     *,
     client: Optional[httpx.Client] = None,
-    timeout: float = REQUEST_TIMEOUT_SECONDS,
+    timeout: float = LOGIN_TIMEOUT_SECONDS,
 ) -> str:
     """``POST /emrg/api/auth/device/token`` — one step of the login, answering the token.
 
