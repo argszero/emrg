@@ -1632,20 +1632,42 @@ function main() {
       };
     }
 
-    /** One command to the daemon, or the reason no answer came back. */
+    /**
+     * One command to the daemon, or the reason no answer came back.
+     *
+     * 宿主 2026-12-13：「日志要记全面，方便报错时找原因。」配置这一屏的六个通道都从这一处
+     * 出去，所以它的失败在这里第一次有记录：哪条命令、什么 kind、花了多久。成功不记——
+     * `configState` 每几秒重读一次，记成功会把这个文件变成一份计数表。
+     */
     async function configCommand(type, payload, timeoutMs) {
+      const askedAt = Date.now();
       try {
         await ensureConnected();
-      } catch {
+      } catch (e) {
+        logger.warn(`[gui:config] ${type} → daemon_unreachable after ${Date.now() - askedAt}ms (${e?.message || e})`);
         return { ok: false, kind: "daemon_unreachable" };
       }
       const conn = connManager?.daemonConn() || null;
-      if (!conn || !conn.connected) return { ok: false, kind: "daemon_unreachable" };
+      if (!conn || !conn.connected) {
+        logger.warn(`[gui:config] ${type} → daemon_unreachable after ${Date.now() - askedAt}ms (no connection)`);
+        return { ok: false, kind: "daemon_unreachable" };
+      }
+      let frame;
       try {
-        return await conn.sendCommandAndWait(type, payload, timeoutMs);
+        frame = await conn.sendCommandAndWait(type, payload, timeoutMs);
       } catch (e) {
+        logger.warn(`[gui:config] ${type} → unreachable after ${Date.now() - askedAt}ms (${e?.message || e})`);
         return { ok: false, kind: "unreachable", message: e.message };
       }
+      // 服务的拒绝也是一次回答，带着它自己的 kind 与 detail；漏掉这一行，界面上的红字
+      // 就是这份日志里唯一没有出处的断言。
+      if (frame && frame.ok === false) {
+        logger.warn(
+          `[gui:config] ${type} → kind=${frame.kind || "(none)"} after ${Date.now() - askedAt}ms`
+            + `${frame.detail ? ` detail=${frame.detail}` : ""}`,
+        );
+      }
+      return frame;
     }
 
     ipcMain.handle("emrg:configState", async () => configState());
@@ -1661,8 +1683,15 @@ function main() {
       // 30 秒，而不是 20：daemon 自己给服务端的等待是 25 秒（remote_config
       // LOGIN_TIMEOUT_SECONDS），窗口若先放弃，就会把一次还在飞的登录报成 unreachable
       // ——这正是 #3369 在客户端与服务端之间修掉的那个赛跑，只是高了一层。
+      const askedAt = Date.now();
       const frame = await configCommand("login_start", {}, 30000);
-      if (!frame || frame.ok === false) return { ok: false, kind: (frame && frame.kind) || "unreachable" };
+      const took = Date.now() - askedAt;
+      if (!frame || frame.ok === false) {
+        // 这一次为什么没问到，`configCommand` 已经写了那一行（`[gui:config] login_start`）；
+        // 两个地方各写一遍，只会让宿主读的那份文件多一行同样的字。
+        return { ok: false, kind: (frame && frame.kind) || "unreachable" };
+      }
+      logger.info(`[gui:login] start ok user_code=${frame.user_code || ""} in ${took}ms`);
       return {
         ok: true,
         deviceCode: frame.device_code || "",
@@ -1676,14 +1705,19 @@ function main() {
     ipcMain.handle("emrg:configLoginPoll", async (_e, { deviceCode } = {}) => {
       if (typeof deviceCode !== "string" || !deviceCode) return { ok: false, kind: "bad_request" };
       // One poll per call: the timer belongs to the window that can also cancel it.
+      const askedAt = Date.now();
       const frame = await configCommand("login_poll", { device_code: deviceCode }, 30000);
+      const took = Date.now() - askedAt;
       if (!frame || frame.ok === false) {
+        // `pending` 与 `slow_down` 都走这一支，也都在 `configCommand` 里留了行——宿主按下
+        // 「继续」时服务怎么答的，只有那份文件能回答。
         return {
           ok: false,
           kind: (frame && frame.kind) || "unreachable",
           retryAfter: frame && Number.isFinite(frame.retry_after) ? frame.retry_after : null,
         };
       }
+      logger.info(`[gui:login] poll ok login=${frame.login || ""} in ${took}ms`);
       return { ok: true, login: frame.login || "", migration: frame.migration ?? null };
     });
 
@@ -2475,4 +2509,7 @@ function main() {
   });
 
   process.on("uncaughtException", (e) => logger.error("[gui] uncaughtException", e));
+  // 没人接的 promise 不会走上面那一条：Electron 主进程里它默认沉进控制台，而打包后的应用
+  // 没有终端。宿主 2026-12-13 报「点了没反应」，能查下去靠的就是这一行落进 emrg-gui.log。
+  process.on("unhandledRejection", (reason) => logger.error("[gui] unhandledRejection", reason));
 }

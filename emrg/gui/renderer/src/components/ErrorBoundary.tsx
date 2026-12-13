@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { logError } from "../lib/log";
 
 /**
  * ErrorBoundary — 全局错误边界（React 版，rant 2026-08-25T21:13:18 的 vanilla
@@ -51,6 +52,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   componentDidCatch(error: Error, info: ErrorInfo): void {
     // 保留 console.error 原样日志（与 vanilla error-boundary.js 一致）
     console.error("React renderer error:", error, info.componentStack);
+    // 宿主 2026-12-13：「日志要记全面」。打包后的应用没有终端，上面那行字进不了任何
+    // 文件——一次渲染崩溃于是只留下屏幕上一张覆盖层，宿主报「坏了」时日志里干干净净。
+    logError("render crashed", `${error.message}${info.componentStack ?? ""}`);
     this.setState({ info });
   }
 

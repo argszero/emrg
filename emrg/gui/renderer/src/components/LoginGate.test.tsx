@@ -164,6 +164,61 @@ describe("LoginGate", () => {
     );
   });
 
+  it("服务说还在等时，卡片写出这一跳的时刻，而不是一片安静", async () => {
+    // 宿主 2026-12-13：按了「我已经授权了，继续」，界面不动也不报错。授权之前服务
+    // 的正常回答就是 pending，而这一支原来把 error 清成空字符串——这一跳于是消失。
+    install({
+      configLoginStart: vi.fn(async () => ({
+        ok: true,
+        deviceCode: "dev-123",
+        userCode: "ABCD-1234",
+        verificationUri: "https://example.test/device",
+        interval: 900,
+        expiresIn: 900,
+      })),
+      configLoginPoll: vi.fn(async () => ({ ok: false, kind: "pending" })),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    await screen.findByText("ABCD-1234");
+    await userEvent.click(screen.getByTestId("login-gate-resume"));
+    const note = await screen.findByTestId("login-gate-note");
+    // 模板里的 {at} 必须是真实的时分秒：不带时刻的「还在等你确认」，宿主仍分不清自己
+    // 按的那一下有没有问出去。拆模板而不是抄一份中文，两边才不会各说各的。
+    const [head, tail] = ZH_DICT["gate.pollPending"].split("{at}");
+    expect(note.textContent).toMatch(new RegExp(`^${head}\\d{2}:\\d{2}:\\d{2}${tail}$`));
+    // 码还在：服务还在等，重新获取是另一步。
+    expect(screen.getByText("ABCD-1234")).toBeInTheDocument();
+  });
+
+  it("按下的当下先说在问，不让人以为按空了", async () => {
+    // 一次询问最长可以等三十秒。这三十秒里按钮只是变灰，没有一个字就等于没按。
+    let release: (v: unknown) => void = () => {};
+    const inflight = new Promise((resolve) => {
+      release = resolve;
+    });
+    install({
+      configLoginStart: vi.fn(async () => ({
+        ok: true,
+        deviceCode: "dev-123",
+        userCode: "ABCD-1234",
+        verificationUri: "https://example.test/device",
+        interval: 900,
+        expiresIn: 900,
+      })),
+      configLoginPoll: vi.fn(() => inflight),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    await screen.findByText("ABCD-1234");
+    await userEvent.click(screen.getByTestId("login-gate-resume"));
+    expect(await screen.findByText(ZH_DICT["gate.polling"])).toBeInTheDocument();
+    release({ ok: false, kind: "pending" });
+    await screen.findByTestId("login-gate-note");
+  });
+
   it("登录了但没选配置：列出账号里的配置，点一个就选它", async () => {
     const channels = install({
       configState: vi.fn(async () => ({
