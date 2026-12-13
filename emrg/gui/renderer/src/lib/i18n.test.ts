@@ -212,12 +212,12 @@ describe("词典完整性守卫（防漂移）", () => {
   // design §04/§06：未配置机器上的登录门（LoginGate）三步各有说法，中英各加二十条
   // → 626 + 20 = 646。数由这道守卫量，别处不再写这个数。
   // 2026-12-13：`/version` 在没拿到 daemon 读数时不再编版本号与次数，改用一句「次数未知」
-  // 的模板 → 646 + 1 = 647。
-  it("zh/en 各 647 个 key 且完全对齐", () => {
+  // 的模板 → 648 + 1 = 649。
+  it("zh/en 各 649 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(647);
-    expect(enKeys.length).toBe(647);
+    expect(zhKeys.length).toBe(649);
+    expect(enKeys.length).toBe(649);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);

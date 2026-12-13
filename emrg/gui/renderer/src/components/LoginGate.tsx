@@ -58,6 +58,26 @@ function channels(): GateChannels | undefined {
   return (window as unknown as { emrg?: GateChannels }).emrg;
 }
 
+type Translate = (key: string, vars?: Record<string, unknown>) => string;
+
+/** 一条失败原因：两种「这个服务给不了登录」各自有话说，其余照旧带 kind。 */
+function gateFailure(t: Translate, kind: string): string {
+  if (kind === "not_enabled") return t("gate.notEnabled");
+  if (kind === "not_offered") return t("gate.notOffered");
+  if (kind === "expired") return t("gate.expired");
+  return t("gate.loginFailed", { kind: kind || "unknown" });
+}
+
+/** 轮询到这里就该停下并丢掉设备码：码自己死了，或这个服务根本不认这次登录。 */
+const STOPPING_KINDS = new Set([
+  "expired",
+  "denied",
+  "not_enabled",
+  "not_offered",
+  "unauthorized",
+  "bad_token_file",
+]);
+
 const OVERLAY: React.CSSProperties = {
   position: "fixed",
   inset: 0,
@@ -120,6 +140,8 @@ export function LoginGate({ connected, onReady }: GateProps) {
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState(false);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  /** 这次设备码的到期时刻：码一死，轮询必须停，不能让界面永远问下去。 */
+  const deadline = useRef(0);
 
   const stopPolling = useCallback(() => {
     if (timer.current !== null) {
@@ -180,7 +202,7 @@ export function LoginGate({ connected, onReady }: GateProps) {
     try {
       const answer = await c.configLoginStart();
       if (!answer || !answer.ok || !answer.deviceCode) {
-        setError(t("gate.loginStartFailed", { kind: (answer && answer.kind) || "unknown" }));
+        setError(gateFailure(t, (answer && answer.kind) || "unknown"));
         return;
       }
       setCode({
@@ -193,11 +215,20 @@ export function LoginGate({ connected, onReady }: GateProps) {
       }
       // 一次一问，计时器在这一侧——daemon 只答一次轮询，取消也就是停掉这个 timer。
       const interval = Math.max(1, Number(answer.interval) || 5) * 1000;
+      // 服务给的寿命就是这次登录的上限：超时错误会被保留（码仍有效），所以停表的唯一依据
+      // 是时间，而不是某一次回包。
+      deadline.current = Date.now() + Math.max(60, Number(answer.expiresIn) || 900) * 1000;
       stopPolling();
       timer.current = setInterval(() => {
         void (async () => {
           const now = channels();
           if (!now?.configLoginPoll) return;
+          if (Date.now() > deadline.current) {
+            stopPolling();
+            setCode(null);
+            setError(t("gate.expired"));
+            return;
+          }
           const poll = await now.configLoginPoll({ deviceCode: answer.deviceCode as string });
           if (poll?.ok) {
             stopPolling();
@@ -206,14 +237,18 @@ export function LoginGate({ connected, onReady }: GateProps) {
             return;
           }
           const kind = poll?.kind || "";
-          if (kind === "pending" || kind === "slow_down") return;
-          stopPolling();
-          setCode(null);
-          setError(
-            kind === "expired"
-              ? t("gate.expired")
-              : t("gate.loginFailed", { kind: kind || "unknown" }),
-          );
+          if (kind === "pending" || kind === "slow_down") {
+            setError("");
+            return;
+          }
+          if (STOPPING_KINDS.has(kind)) {
+            stopPolling();
+            setCode(null);
+            setError(gateFailure(t, kind));
+            return;
+          }
+          // 这一跳没答上来（超时、连不上、回包不认识）：设备码还有效，留着它并写明原因。
+          setError(gateFailure(t, kind));
         })();
       }, interval);
     } finally {

@@ -33,7 +33,9 @@ DEFAULT_INTERVAL = 5.0
 SLOW_DOWN_STEP = 5.0
 
 #: Codes that end the wait: the host has to start a new login.
-STOPPING_KINDS = frozenset({"expired", "not_enabled", "unauthorized", "bad_token_file"})
+STOPPING_KINDS = frozenset(
+    {"expired", "not_enabled", "not_offered", "unauthorized", "bad_token_file"}
+)
 
 
 def _str(value: Any) -> str:
@@ -57,6 +59,11 @@ def device_lines(frame: dict[str, Any]) -> list[str]:
         kind = _str(frame.get("kind")) or "unknown"
         if kind == "not_enabled":
             return ["Login is not enabled on this service (no GitHub client configured there)."]
+        if kind == "not_offered":
+            return [
+                "This service has no login endpoint — the address is wrong, or it runs a "
+                "build without the login half."
+            ]
         return [f"Could not start the login ({kind})."]
     code = _str(frame.get("user_code"))
     uri = _str(frame.get("verification_uri"))

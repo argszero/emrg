@@ -46,6 +46,19 @@ def test_device_lines_name_a_service_with_no_github_client_instead_of_failing_fl
     assert "not enabled" in joined
 
 
+def test_device_lines_separate_a_missing_endpoint_from_a_disabled_login():
+    """404 与「没配 GitHub 应用」是两句不同的话：一个地址错或无此半，一个运营方没开。
+
+    合成一句会让宿主对着一个不可能成功的按钮反复点。
+    """
+    lines = login_flow.device_lines({"ok": False, "kind": "not_offered"})
+    joined = "\n".join(lines).lower()
+    assert "no login endpoint" in joined
+    assert login_flow.device_lines({"ok": False, "kind": "not_offered"}) != (
+        login_flow.device_lines({"ok": False, "kind": "not_enabled"})
+    )
+
+
 def test_device_lines_refuse_a_login_the_service_answered_without_a_code():
     lines = login_flow.device_lines({"ok": True})
     assert any("try again" in line.lower() for line in lines)
