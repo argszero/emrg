@@ -245,3 +245,61 @@ test("每种拒绝都有一句能读给人听的话", () => {
   assert.match(store.refusalMessage("not_logged_in"), /configuration service/);
   assert.match(store.refusalMessage("daemon_unreachable"), /daemon/);
 });
+
+/**
+ * 「新建配置」这一步的判据（measured 2026-12-14 on an installed 0.3.108）。
+ *
+ * `put_profile` writes the **whole** document, so an empty body sent under a name the account
+ * already holds erases that configuration — its key, its address and its model list. The host
+ * reported exactly that as "I set it and it did not save, switching back it is empty": he had
+ * typed an existing name into the new-profile box.
+ */
+test("createPlan: a name the account already holds is switched to, never written over", () => {
+  const read = store.readReply({
+    ok: true,
+    logged_in: true,
+    active: "default",
+    toml: "",
+    profiles: [
+      { name: "default", rev: 7 },
+      { name: "oMLX", rev: 5 },
+    ],
+  });
+  assert.deepEqual(store.createPlan(read, "oMLX"), { ok: true, profile: "oMLX", create: false });
+});
+
+test("createPlan: a name the account does not hold is created, trimmed", () => {
+  const read = store.readReply({
+    ok: true,
+    logged_in: true,
+    active: "default",
+    toml: "",
+    profiles: [{ name: "default", rev: 7 }],
+  });
+  assert.deepEqual(store.createPlan(read, "  oMLX "), { ok: true, profile: "oMLX", create: true });
+});
+
+test("createPlan: an account with no profile at all is still a create, not a refusal", () => {
+  // `active: null` is the state the new-profile box exists for, so the missing selection
+  // cannot be the refusal that keeps it out.
+  const read = store.readReply({
+    ok: true,
+    logged_in: true,
+    active: null,
+    toml: "",
+    profiles: [],
+  });
+  assert.deepEqual(store.createPlan(read, "default"), { ok: true, profile: "default", create: true });
+});
+
+test("createPlan: no login or no name is a refusal, and creates nothing", () => {
+  const out = store.createPlan(store.readReply({ ok: true, logged_in: false, toml: "" }), "oMLX");
+  assert.equal(out.ok, false);
+  assert.equal(out.kind, "not_logged_in");
+  const unnamed = store.createPlan(
+    store.readReply({ ok: true, logged_in: true, active: "default", toml: "", profiles: [] }),
+    "   ",
+  );
+  assert.equal(unnamed.ok, false);
+  assert.equal(unnamed.kind, "bad_request");
+});

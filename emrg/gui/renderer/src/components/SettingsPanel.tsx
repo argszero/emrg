@@ -107,7 +107,7 @@ interface EmrgBridge {
    */
   configState?(): Promise<ConfigState | null>;
   configSwitchProfile?(p: { name: string }): Promise<{ ok?: boolean; kind?: string; active?: string } | null>;
-  configCreateProfile?(p: { name: string }): Promise<{ ok?: boolean; kind?: string; active?: string } | null>;
+  configCreateProfile?(p: { name: string }): Promise<{ ok?: boolean; kind?: string; active?: string; created?: boolean } | null>;
   taskTemplateList(): Promise<TemplateRec[]>;
   taskTemplateCreate(p: { name: string; prompt: string }): Promise<unknown>;
   taskTemplateUpdate(p: { name: string; prompt: string }): Promise<unknown>;
@@ -506,7 +506,15 @@ export function SettingsPanel({
       }
       const made = res.active || newProfile.trim();
       setNewProfile("");
-      setProfileMsg({ kind: "ok", text: t("settings.profileCreated", { name: made }) });
+      // 「新建」敲的是账号里已有的名字时，主进程只切过去、不写任何东西（空文档会抹掉那份
+      // 配置）。屏幕照实说，宿主才不会以为原来的值还在。
+      setProfileMsg({
+        kind: "ok",
+        text:
+          res.created === false
+            ? t("settings.profileExisted", { name: made })
+            : t("settings.profileCreated", { name: made }),
+      });
       await loadProfiles();
       await loadSettings();
     } catch (e) {
@@ -687,7 +695,13 @@ export function SettingsPanel({
         return;
       }
       setBadField(null);
-      setMsg({ kind: "ok", text: t("dlg.saved") });
+      // 保存之后重读这一页：屏幕上的值就是服务端此刻持有的那份配置。少了这一步，一次写到
+      // 别处、或者一次根本没发出去的保存，在界面上和成功长得一模一样——宿主 2026-12-14 报
+      // 「设置了没保存住」时，他能看到的只有自己刚打的字。
+      const savedTo = (res as { profile?: string } | undefined)?.profile || profileState?.active || "";
+      setMsg({ kind: "ok", text: savedTo ? t("settings.savedTo", { name: savedTo }) : t("dlg.saved") });
+      await loadProfiles();
+      await loadSettings();
     } catch (e: unknown) {
       setMsg({ kind: "err", text: t("settings.saveFailed", { msg: (e as Error).message }) });
     } finally {

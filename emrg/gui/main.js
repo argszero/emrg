@@ -1421,10 +1421,22 @@ function main() {
       // configuration it would run on and names the source it took — the service for a machine
       // that has logged in, the file otherwise — so the page shows the copy that counts.
       const read = await settingsRead();
-      if (!read.ok) throw new Error(settingsStore.refusalMessage(read.kind));
-      if (!read.loggedIn) throw new Error(settingsStore.refusalMessage("not_logged_in"));
+      // 这一屏读失败时，页面拿到的是一个异常，而异常不写文件：宿主 2026-12-14 报「设置了没
+      // 保存住、切回来又是空的」时，日志里没有这一屏读到了什么、也没读失败过。三条拒绝各自留
+      // 一行，面板上的红字才有出处。
+      if (!read.ok) {
+        logger.warn(`[gui:getSettings] refused kind=${read.kind || "(none)"}`);
+        throw new Error(settingsStore.refusalMessage(read.kind));
+      }
+      if (!read.loggedIn) {
+        logger.warn("[gui:getSettings] refused kind=not_logged_in");
+        throw new Error(settingsStore.refusalMessage("not_logged_in"));
+      }
       const parsed = settingsStore.parse(read.text);
-      if (!parsed.ok) throw new Error(settingsStore.refusalMessage("bad_toml"));
+      if (!parsed.ok) {
+        logger.warn(`[gui:getSettings] refused kind=bad_toml len=${(read.text || "").length}`);
+        throw new Error(settingsStore.refusalMessage("bad_toml"));
+      }
       const cfg = parsed.cfg;
       const key = cfg.llm?.api_key || "";
       // G118：占位符返回空串；camelCase 形状
@@ -1485,7 +1497,16 @@ function main() {
       }
       if (!plan.changed) {
         // Nothing moved, so nothing is sent: a save of one unchanged control is not a write.
-        return { ok: true, daemon_was_running: wasRunning, source: "service", changed: 0 };
+        // 记一行，是因为「按了保存、屏幕上写着已保存、服务端却什么都没变」正是这一支，而它
+        // 在此之前和一次真的写进配置的保存长得一模一样（host 2026-12-14）。
+        logger.info(`[gui:saveSettings] profile=${plan.profile} changed=0 — nothing sent`);
+        return {
+          ok: true,
+          daemon_was_running: wasRunning,
+          source: "service",
+          changed: 0,
+          profile: plan.profile,
+        };
       }
       const res = await conn.sendCommandAndWait(
         "set_config",
@@ -1497,12 +1518,19 @@ function main() {
       }
       // The daemon fetches the profile again and applies it in place, so this waits for no timer
       // and writes no local copy (design §06).
+      // 这一行是「哪些键、写进了哪份配置、服务端给了第几版」的唯一记录：宿主的报告里缺的正是
+      // 它（2026-12-14）。
+      logger.info(
+        `[gui:saveSettings] profile=${plan.profile} changed=${plan.changed} rev=${res.rev}`
+          + ` keys=${[...Object.keys(plan.set), ...plan.unset.map((u) => `-${u}`)].join(",") || "(none)"}`,
+      );
       return {
         ok: true,
         daemon_was_running: wasRunning,
         source: "service",
         changed: plan.changed,
         rev: res.rev,
+        profile: plan.profile,
       };
     });
 
@@ -1643,11 +1671,21 @@ function main() {
       // over nothing is a dead end. `default` is the service's own name for the first one
       // (`remote_config.DEFAULT_PROFILE`); the key step follows on the same screen.
       const target = typeof name === "string" && name.trim() ? name.trim() : DEFAULT_PROFILE_NAME;
-      const wrote = await configCommand("put_profile", { name: target, body: "" }, 20000);
-      if (!wrote || wrote.ok === false) return { ok: false, kind: (wrote && wrote.kind) || "unreachable" };
-      const picked = await configCommand("switch_profile", { name: target }, 20000);
+      // `put_profile` 写的是整份文档，所以对一个**已有**的名字发空 body，就是把它连同 Key、
+      // 接口地址、模型一起抹掉。宿主的原话「我创建了 oMLX 的 profile，设置了……但是没保存住，
+      // 切换一下回来又空了」正是这一步：他点「新建」敲的是 `oMLX`，而 `oMLX` 早就在账号里。
+      // 名字要一个账号里没有的，才建；已经有的，只切过去。
+      const read = await settingsRead();
+      const plan = settingsStore.createPlan(read, target);
+      if (!plan.ok) return { ok: false, kind: plan.kind || "unreachable" };
+      if (plan.create) {
+        const wrote = await configCommand("put_profile", { name: plan.profile, body: "" }, 20000);
+        if (!wrote || wrote.ok === false) return { ok: false, kind: (wrote && wrote.kind) || "unreachable" };
+      }
+      const picked = await configCommand("switch_profile", { name: plan.profile }, 20000);
       if (!picked || picked.ok === false) return { ok: false, kind: (picked && picked.kind) || "unreachable" };
-      return { ok: true, active: target };
+      logger.info(`[gui:config] create name=${plan.profile} created=${plan.create}`);
+      return { ok: true, active: plan.profile, created: plan.create };
     });
 
     ipcMain.handle("emrg:configSaveKey", async (_e, { apiKey } = {}) => {

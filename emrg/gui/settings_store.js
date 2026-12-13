@@ -152,6 +152,37 @@ function routeRefusal(read) {
 }
 
 /**
+ * 「新建配置」这一步：这个名字是要新建，还是已经在了。
+ *
+ * 服务端的 `put_profile` 写的是**整份文档**，`body: ""` 就是一份空配置——所以对一个已有的
+ * 名字发它，等于把那份配置连同 Key、接口地址、模型一起抹掉。界面随后如实显示空，宿主读到的
+ * 却是「我设置了，没保存住」。这个动作在装了 0.3.108 的机器上被走过一遍（2026-12-14）：同一
+ * 个名字再点一次「新建」，配置从四个键变成零个，屏幕上写的是「已建好并切到 …」。
+ *
+ * 判存在性在这里，一次读就够：名字已在账号里 → 只切过去，一个字都不写。
+ */
+function createPlan(read, name) {
+  if (!read || !read.ok) {
+    return {
+      ok: false,
+      kind: (read && read.kind) || "unknown",
+      message: (read && read.message) || refusalMessage((read && read.kind) || "unknown"),
+    };
+  }
+  // 账号里一个配置都没有，正是新建的正当场景，所以这里不要求 `activeName`：`routeRefusal`
+  // 那条说的是「一次保存没有落点」，而这里正在造那个落点。
+  if (read.loggedIn !== true) {
+    return { ok: false, kind: "not_logged_in", message: refusalMessage("not_logged_in") };
+  }
+  if (typeof name !== "string" || !name.trim()) {
+    return { ok: false, kind: "bad_request", message: "a new profile needs a name" };
+  }
+  const target = name.trim();
+  const exists = (read.profiles || []).some((p) => p && p.name === target);
+  return { ok: true, profile: target, create: !exists };
+}
+
+/**
  * A whole document, diffed against the one that was read.
  *
  * This is what a caller that produces text rather than field values uses — the ATP login rewrites
@@ -310,6 +341,7 @@ module.exports = {
   flatten,
   readReply,
   documentOf,
+  createPlan,
   diff,
   parse,
   validate,
