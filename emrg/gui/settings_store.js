@@ -249,8 +249,16 @@ function planSave(read, payload) {
   return diff(parsed.doc, next, read.activeName);
 }
 
-/** What a client should tell the host about a refused save, in the refusal's own terms. */
-function refusalMessage(kind) {
+/** What a client should tell the host about a refused save, in the refusal's own terms.
+ *
+ * `status` separates the two sides a `bad_request` can come from, because the host's next
+ * move differs: a refusal with no status never left this machine — emrg read the request and
+ * would not send it — while a `400` is the service's own answer about the keys. Blaming the
+ * service for both was wrong exactly where it cost most: a v0.3.106 install answered every
+ * save from its own daemon and the screen said the service refused the keys (measured
+ * 2026-12-13).
+ */
+function refusalMessage(kind, status) {
   switch (kind) {
     case "not_logged_in":
       return "this machine has not logged in to the configuration service, so a save has nowhere to go";
@@ -263,7 +271,9 @@ function refusalMessage(kind) {
     case "bad_toml":
       return "the configuration service could not parse this configuration";
     case "bad_request":
-      return "the configuration service refused one of these keys";
+      return status === null || status === undefined
+        ? "emrg refused this save before sending it: the request did not carry a change it could read"
+        : "the configuration service refused one of these keys";
     case "not_found":
       return "the configuration service no longer holds this profile";
     case "timeout":

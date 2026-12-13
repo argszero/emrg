@@ -772,6 +772,27 @@ test("sendCommand payload + cancel 无多余字段（G24）", async () => {
   assert.deepStrictEqual(f2, { type: "set_model", model: "gpt-4o" });
 });
 
+test("sendCommand 帧形状：set_config 的三个键与 type 同级（v0.3.107）", async () => {
+  // The daemon reads `set`/`unset`/`profile` off the frame itself, the way it reads
+  // `put_profile`'s `name`/`body`. A nested `payload` is the shape it does not read, and with
+  // that shape every save from this client was answered `bad_request` while the frame looked
+  // right here (measured 2026-12-13, v0.3.106).
+  const client = new DaemonClient();
+  await connectClient(client);
+  client.sendCommand("set_config", {
+    profile: "default",
+    set: { "llm.model": "m" },
+    unset: ["llm.temperature"],
+  });
+  const frame = JSON.parse(currentMockWs.sent.at(-1));
+  assert.deepStrictEqual(frame, {
+    type: "set_config",
+    profile: "default",
+    set: { "llm.model": "m" },
+    unset: ["llm.temperature"],
+  });
+});
+
 test("sendCommand 帧形状：payload 带 type 字段不覆盖消息类型（rant 2026-08-14T21:48）", async () => {
   // task CRUD payload 含任务类型字段 type（如 "evolution"）——消息类型必须保留，
   // 否则 daemon 路由失败返回 unknown message type，GUI 保存无响应。
