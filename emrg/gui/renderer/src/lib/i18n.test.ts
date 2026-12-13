@@ -220,11 +220,13 @@ describe("词典完整性守卫（防漂移）", () => {
   // → 653 + 1 = 654。
   // 同日第五次：取码失败后自己开下一轮、并写明这是第几次；卡片上的码再带一句它是什么
   // 时候换的，中英各加两条 → 654 + 2 = 656。
-  it("zh/en 各 656 个 key 且完全对齐", () => {
+  // 同日第六次：服务把 GitHub 的「你问得太快」单独答出来，卡片要写明下一次等多久，
+  // 中英各加一条 → 656 + 1 = 657。这个数由下面这道守卫量，别处不再写。
+  it("zh/en 各 657 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(656);
-    expect(enKeys.length).toBe(656);
+    expect(zhKeys.length).toBe(657);
+    expect(enKeys.length).toBe(657);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);

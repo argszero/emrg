@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { LoginGate, type ConfigState } from "./LoginGate";
+import { LoginGate, nextPollDelayMs, type ConfigState } from "./LoginGate";
 import { ZH_DICT } from "../lib/i18n-dicts";
 import { I18nProvider } from "../lib/i18n";
 
@@ -190,6 +190,44 @@ describe("LoginGate", () => {
     expect(note.textContent).toMatch(new RegExp(`^${head}\\d{2}:\\d{2}:\\d{2}${tail}$`));
     // 码还在：服务还在等，重新获取是另一步。
     expect(screen.getByText("ABCD-1234")).toBeInTheDocument();
+  });
+
+  it("服务说问得太快时，卡片写明下一次等多久", async () => {
+    // 2026-12-13 服务端日志：连着五条 slow_down、间隔正好 5 秒——按固定间隔问的轮询在同一个
+    // 「太快」上反复撞。服务把这件事单独答出来之后，卡片必须把新的等待说出口。
+    install({
+      configLoginStart: vi.fn(async () => ({
+        ok: true,
+        deviceCode: "dev-123",
+        userCode: "ABCD-1234",
+        verificationUri: "https://example.test/device",
+        interval: 5,
+        expiresIn: 900,
+      })),
+      configLoginPoll: vi.fn(async () => ({ ok: false, kind: "slow_down" })),
+    });
+    renderGate({ configured: false, onReady: () => {} });
+    await screen.findByTestId("login-gate");
+    await userEvent.click(screen.getByText(ZH_DICT["gate.login"]));
+    await screen.findByText("ABCD-1234");
+    await userEvent.click(screen.getByTestId("login-gate-resume"));
+    const note = await screen.findByTestId("login-gate-note");
+    const [head, rest] = ZH_DICT["gate.pollSlowed"].split("{at}");
+    const [middle, tail] = rest.split("{wait}");
+    // 5 秒的间隔加一步就是 10 秒：模板里的数来自组件算出的间隔，不是抄来的常数。
+    expect(note.textContent).toMatch(
+      new RegExp(`^${head}\\d{2}:\\d{2}:\\d{2}${middle}10${tail}$`),
+    );
+  });
+
+  it("问得太快是在当前间隔上加一步，不是回到起点", () => {
+    // 每一跳都加在同一个数上，等于没有放慢：这是固定 setInterval 撞不出答案的原因。
+    expect(nextPollDelayMs({ kind: "slow_down" }, 5000)).toBe(10000);
+    expect(nextPollDelayMs({ kind: "slow_down" }, 10000)).toBe(15000);
+    expect(nextPollDelayMs({ kind: "pending" }, 5000)).toBe(5000);
+    // 服务直接给了秒数就用它，其余照旧。
+    expect(nextPollDelayMs({ kind: "pending", retryAfter: 8 }, 5000)).toBe(8000);
+    expect(nextPollDelayMs(undefined, 5000)).toBe(5000);
   });
 
   it("按下的当下先说在问，不让人以为按空了", async () => {

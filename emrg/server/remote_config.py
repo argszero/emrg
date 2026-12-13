@@ -863,8 +863,13 @@ def poll_device_token(
         # to confirm in the browser. Read as a failure, it closes the dialog about five
         # seconds into a login that was going fine.
         if body.get("pending") is True:
+            # ``slow_down`` is the service passing on GitHub's own complaint: this client is asking
+            # too fast, and RFC 8628 §3.5 adds five seconds to the interval for every such answer.
+            # Measured 2026-12-13: the login card asked every five seconds while GitHub answered
+            # ``slow_down`` five times in a row — folded into a plain ``pending``, that frame was
+            # identical to a healthy wait, so nothing told the client its rate was the problem.
             raise RemoteConfigError(
-                "pending",
+                "slow_down" if body.get("slow_down") is True else "pending",
                 status=200,
                 retry_after=_optional_positive(body.get("interval")),
             )
