@@ -57,8 +57,8 @@ class SendToSessionTool(ToolExecutor):
                 "(that is `subagent`). With `wait_s` at 0 the call returns once "
                 "the message is accepted, which is what sending means; name a "
                 "budget to get the target's final answer back. Session ids are in "
-                "`~/.emrg/sessions_index.json` (id → directory; the title is in "
-                "that directory's meta.json). For another machine, run "
+                "`~/.emrg/global/sessions_index.json` (id → directory; the title "
+                "is in that directory's meta.json). For another machine, run "
                 "`ssh <host> emrg send --session <id> \"<text>\"` with the bash "
                 "tool — same delivery, one hop away."
             ),
@@ -69,8 +69,8 @@ class SendToSessionTool(ToolExecutor):
                         "type": "string",
                         "description": (
                             "The target session's id, as listed in "
-                            "`~/.emrg/sessions_index.json`. Its directory comes "
-                            "from that index, so it may live under any project."
+                            "`~/.emrg/global/sessions_index.json`. Its directory "
+                            "comes from that index, so it may live under any project."
                         ),
                     },
                     "message": {
@@ -109,7 +109,8 @@ class SendToSessionTool(ToolExecutor):
             return ToolResult(
                 name="send_to_session", error=True,
                 content="send_to_session: `session_id` is required — the target "
-                        "session's id, as listed in `~/.emrg/sessions_index.json`.",
+                        "session's id, as listed in "
+                        "`~/.emrg/global/sessions_index.json`.",
             )
         if not isinstance(message, str) or not message.strip():
             return ToolResult(
