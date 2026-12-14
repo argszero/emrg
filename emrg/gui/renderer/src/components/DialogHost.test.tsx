@@ -44,6 +44,10 @@ function appState(over: Partial<DaemonAppState> = {}): DaemonAppState {
     // No frame has reported a session's sandbox tier to this fixture (rant
     // 2026-09-30T09:30:16, GUI half) — absent is "the daemon has not said".
     sandboxBySid: {},
+    // No frame has reported a session's model choice to this fixture either (host
+    // request, 2026-12-14, GUI half) — absent is "the daemon has not said", which
+    // is not the same as `null` ("this conversation follows the global model").
+    modelBySid: {},
     sandboxRootsBySid: {},
     // And the same surface typed, with provenance (issue #2492): absent is "the
     // daemon has not said", which is what a renderer holds until the first frame.

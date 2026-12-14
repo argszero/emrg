@@ -1030,6 +1030,22 @@ class DaemonClient {
     });
   }
 
+  /** Set this conversation's model; the daemon persists it and broadcasts `session_model_set`.
+   *
+   * Host request 2026-12-14, GUI half. Fire-and-forget for the same reason as
+   * `sendSetSandbox`: the answer *is* the event — the requester's own reply and
+   * every other connection's broadcast are the same frame shape — and pairing it
+   * through `_pending` would swallow the requester's own reply in `_resolvePending`
+   * before the renderer could see it.
+   *
+   * An empty `model` means "follow the global model again", which is a choice like
+   * any other: the daemon stores it as the *absence* of one, so the two part
+   * company the moment the global model moves.
+   */
+  sendSetSessionModel({ sessionId, cwd, model }) {
+    this.sendCommand("set_model", { session_id: sessionId, cwd, model });
+  }
+
   sendCommand(type, params = {}) {
     // Wire message type last: a payload field named "type" (e.g. the task type in
     // task CRUD) must never override the wire message type (rant 2026-08-14T21:48:00).
@@ -1186,6 +1202,24 @@ class DaemonClient {
       // the bottom of this function: a root added in the TUI was invisible in the
       // GUI, and the GUI could not name one at all.
       this._emit("sandbox_roots", frame);
+      return;
+    }
+
+    if (frame.type === "session_model_set") {
+      // One conversation's model choice (host request, 2026-12-14, GUI half). The
+      // daemon answers a session-scoped `set_model` with this type rather than
+      // `model_set`, and broadcasts it to that conversation's other connections —
+      // one shape covers the requester's own reply and every broadcast. Forwarded
+      // *here*, ahead of the `frame.error` catch-all, because a refusal (a
+      // `session_id` with no `cwd`) arrives as this same type carrying `error`: the
+      // reason belongs to the model surface, not to the generic error stream.
+      //
+      // Before this branch existed the frame matched nothing below (its keys are
+      // `type`/`session_id`/`model`/`inherits_global`), so it fell to the
+      // unknown-frame log: a model chosen for a conversation — here, in the TUI, or
+      // by the `session_model` tool — reached no renderer, and the chip kept
+      // showing the global model.
+      this._emit("session_model_set", frame);
       return;
     }
 

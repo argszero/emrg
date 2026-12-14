@@ -124,7 +124,9 @@ const api = {
   // 2026-12-13：GitHub 与 aitokenpool 那两条「用 GitHub 账号登录」的通道随界面入口一起删了。
   // 登录只剩服务自己那一条（configLoginStart/configLoginPoll 与下面的配置通道）。
   openExternal: (payload) => ipcRenderer.invoke("emrg:openExternal", payload),
-  listModels: () => ipcRenderer.invoke("emrg:listModels"),
+  // 模型清单（host request 2026-12-14, GUI half）：带 `sessionId` 问的是**这条会话**
+  // 当前用哪个、以及它是否跟随全局；不带就是 daemon 自己的模型。回帧是 `models_list`。
+  listModels: (payload) => ipcRenderer.invoke("emrg:listModels", payload),
   openFile: (payload) => ipcRenderer.invoke("emrg:openFile", payload),
   saveSettings: (payload) => ipcRenderer.invoke("emrg:saveSettings", payload),
   getSettings: () => ipcRenderer.invoke("emrg:getSettings"),

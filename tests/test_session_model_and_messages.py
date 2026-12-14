@@ -285,6 +285,44 @@ def test_an_empty_name_hands_the_session_back_to_the_global_model(tmp_path, monk
     assert Session.load("s_back", tmp_path).model is None
 
 
+def test_the_resume_snapshot_carries_the_sessions_model(tmp_path, monkeypatch):
+    """A client opening the conversation must learn its model, not wait to be told.
+
+    ``session_model_set`` is a broadcast and a broadcast is never replayed, so this
+    snapshot is the only frame a client that opens the session *later* — another
+    GUI, or this one after a restart — can learn the choice from. The GUI half of
+    the host's 2026-12-14 request reads it here.
+    """
+    server = _server(tmp_path, monkeypatch, models=[{"name": "big", "model": "api-big"}])
+    session = Session.create_with_id("s_resume_model", tmp_path)
+    session.append_message({"type": "message", "role": "user", "content": "hi"})
+    session.set_model("big")
+    ws = _FakeWS()
+
+    _run(server._handle_resume_session(session.session_id, tmp_path, ws))
+
+    frames = [f for f in ws.frames if f.get("type") == "resume_result"]
+    assert frames, ws.kinds
+    assert frames[-1]["meta"]["model"] == "big"
+
+
+def test_the_resume_snapshot_of_an_inheriting_session_says_none(tmp_path, monkeypatch):
+    """Following the global model is a fact, and it is not the global model's name.
+
+    Substituting the name would make the two states read the same until the global
+    model moved — which is the difference ``inherits_global`` exists to carry.
+    """
+    server = _server(tmp_path, monkeypatch)
+    session = Session.create_with_id("s_resume_inherit", tmp_path)
+    session.append_message({"type": "message", "role": "user", "content": "hi"})
+    ws = _FakeWS()
+
+    _run(server._handle_resume_session(session.session_id, tmp_path, ws))
+
+    frames = [f for f in ws.frames if f.get("type") == "resume_result"]
+    assert frames[-1]["meta"]["model"] is None
+
+
 # ── 5. delivery into another session ───────────────────────────────────────
 
 

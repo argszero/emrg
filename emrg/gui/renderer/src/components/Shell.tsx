@@ -14,6 +14,7 @@ import { resolveEntryTitle, type SessionInfo } from "../lib/sidebar";
 import { SessionColumn } from "./SessionColumn";
 import { IconRail } from "./IconRail";
 import { StatusBand } from "./StatusBand";
+import { ModelChip } from "./ModelChip";
 import { UsageRanking } from "./UsageRanking";
 import type { UsageSegment } from "../lib/usageRanking";
 import { SearchOverlay } from "./SearchOverlay";
@@ -1496,20 +1497,22 @@ export function Shell() {
                 // The band carries only what moves; the model and the connection do
                 // not, so they live where the model is switched — the composer's chip
                 // row (issue #2969). Same readings as before, one row lower.
+                //
+                // The chip is a control, not a label (host request, 2026-12-14, GUI
+                // half): it switches *this conversation's* model through the daemon,
+                // which already had the scope and already answered it — the GUI was
+                // the only client with no way to ask. The session's own choice comes
+                // from the store the daemon writes, never from a click.
                 modelChip={
-                  <span className="conn-chip" data-testid="conn-status" title={t("sidebar.statusTitle")}>
-                    <span className={`conn-dot ${appState.connected ? "green" : "gray"}`} />
-                    {appState.connected ? appState.model : t("copy.disconnected")}
-                    {appState.connected && appState.vision !== null ? (
-                      <span
-                        className={`conn-vision ${appState.vision ? "on" : "off"}`}
-                        data-testid="conn-vision"
-                        title={t("app.visionTitle")}
-                      >
-                        {appState.vision ? t("app.visionOn") : t("app.visionOff")}
-                      </span>
-                    ) : null}
-                  </span>
+                  <ModelChip
+                    connected={appState.connected}
+                    globalModel={appState.model}
+                    vision={appState.vision}
+                    sessionModel={activeSid ? appState.modelBySid[activeSid] : undefined}
+                    sid={activeSid}
+                    onList={() => bridge.listSessionModels(activeSid)}
+                    onChoose={(model) => bridge.setSessionModel(activeSid, model)}
+                  />
                 }
               />
             </>

@@ -203,6 +203,25 @@ export interface DaemonAppState {
    */
   sandboxBySid: Record<string, string>;
   /**
+   * The model this conversation chose, as the daemon last reported it (host
+   * request, 2026-12-14, GUI half).
+   *
+   * Same shape of authority as `sandboxBySid` and the same reason for it: the
+   * choice belongs to the *session*, the daemon persists it in that session's
+   * `meta.json` and is its only writer, so this map is a display and never a copy.
+   * It is written from two frames and never from a click — `session_model_set`
+   * (the requester's own reply and every other connection's broadcast carry the
+   * same payload) and `resume_result.meta.model`, the only way a session opened
+   * *later* can be told, because a broadcast is never replayed.
+   *
+   * Three states, deliberately not two: an **absent key** means "the daemon has
+   * not said", `null` means "this conversation follows the global model", and a
+   * name means it chose one. Folding `null` into the global model's *name* would
+   * lose the difference the daemon went out of its way to report — the moment the
+   * global model moves, "follows it" and "was set to what it happens to be" part.
+   */
+  modelBySid: Record<string, string | null>;
+  /**
    * The session's host-named extra writable roots, as the daemon last reported
    * them (rant 2026-10-09T09:43:39, GUI half).
    *
@@ -355,6 +374,11 @@ export interface ResumeResultData {
     turn?: { running?: boolean; started_at?: number | null } | null;
     /** 会话已存的 sandbox 档位（daemon `resolve_client_tier`；未设置过也会报默认档） */
     sandbox?: string | null;
+    /**
+     * 这条会话自己选的模型（daemon `session.model`）。`null` = 跟随全局；键**缺席**
+     * = 报这一帧的 daemon 早于这个字段，那是「没说」而不是「跟随全局」。
+     */
+    model?: string | null;
     /** 会话已存的额外可写根（daemon 每个快照都发；空列表 = 确实没有） */
     sandbox_roots?: string[] | null;
   } | null;
@@ -393,6 +417,27 @@ export function resumeTurnInstantMs(meta: unknown): number | null {
 export function resumeSandboxMode(meta: unknown): string | null {
   const mode = (meta as { sandbox?: unknown } | null | undefined)?.sandbox;
   return typeof mode === "string" && mode ? mode : null;
+}
+
+/**
+ * The model a conversation chose, from a `resume_result` snapshot (host request,
+ * 2026-12-14, GUI half).
+ *
+ * `undefined` means the snapshot did not carry the key at all — a daemon older
+ * than this field — and that is *not* the same as `null`, which is the daemon
+ * saying "this conversation follows the global model". Reading the absence as a
+ * choice would put a claim in the store the daemon never made, and the chip would
+ * then show the global model's name as though the session had picked it.
+ */
+export function resumeSessionModel(meta: unknown): string | null | undefined {
+  const m = meta as { model?: unknown } | null | undefined;
+  if (!m || typeof m !== "object" || !("model" in m)) return undefined;
+  const v = m.model;
+  if (v === null || v === undefined) return null;
+  // An empty name is how the wire spells "follow the global model" (the same
+  // spelling `session_model_set` uses), so it folds into `null` rather than
+  // becoming a model named "".
+  return typeof v === "string" && v ? v : null;
 }
 
 /**
@@ -476,6 +521,7 @@ export function createDaemonAppStore(): SnapshotStore<DaemonAppState> {
     rewoundBySid: {},
     disconnectedBySid: {},
     sandboxBySid: {},
+    modelBySid: {},
     sandboxRootsBySid: {},
     sandboxGrantsBySid: {},
     sandboxRootsNoticeBySid: {},
@@ -709,6 +755,26 @@ export interface DaemonBridgeDeps {
      */
     setSandbox?(p: { sessionId: string; mode: string }): Promise<unknown>;
     /**
+     * Switch one conversation's model, or hand it back to the global one with an
+     * empty `model` (preload.setModel with a `sessionId`；未接线时为 undefined）。
+     *
+     * Only the intent crosses: main resolves the session's cwd and the daemon
+     * stores the choice and broadcasts `session_model_set`.
+     */
+    setModel?(p: { model: string; sessionId?: string }): Promise<unknown>;
+    /**
+     * The model table plus which one a conversation is on (preload.listModels；
+     * 未接线时为 undefined）。
+     *
+     * The answer is `unknown` on purpose: this channel has returned a bare array
+     * (a build from before a session could be named) and now returns an object,
+     * and the reader below accepts either and answers `null` for anything else. A
+     * narrow type here would be a claim the channel cannot keep, and the wrapper in
+     * `DaemonBridgeProvider` could not satisfy it without a cast — which is the
+     * same claim, only unverified.
+     */
+    listModels?(p?: { sessionId?: string }): Promise<unknown>;
+    /**
      * Add, remove or list a session's extra writable roots (preload.setSandboxRoots；
      * 未接线时为 undefined）。
      *
@@ -815,6 +881,31 @@ export interface DaemonBridge {
    * by this call — see the implementation.
    */
   setSandbox(sid: string | null, mode: string): Promise<boolean>;
+  /**
+   * Switch this conversation's model, or hand it back to the global one with an
+   * empty name (host request, 2026-12-14, GUI half).
+   *
+   * The store is updated by the `session_model_set` frame that comes back, not by
+   * this call — same rule as `setSandbox`, and the reason is the same: a client
+   * that moved its own copy first would be right about itself and wrong whenever
+   * the daemon refused.
+   */
+  setSessionModel(sid: string | null, model: string): Promise<boolean>;
+  /**
+   * Ask the daemon which models exist and which one this conversation is on.
+   *
+   * Nothing is cached here: the model table comes from configuration and
+   * configuration hot-reloads, so a picker holding a list it read once would offer
+   * a model that no longer exists. `null` means the question could not be asked —
+   * no session, a build whose preload predates this API, or a daemon that refused —
+   * and the picker says so rather than showing an empty list as though there were
+   * nothing to choose.
+   */
+  listSessionModels(sid: string | null): Promise<{
+    models: { name: string; context_window?: number }[];
+    current: string;
+    inheritsGlobal: boolean;
+  } | null>;
   /** 会话的额外可写根：add / remove / list（daemon 裁定并回帧，客户端不自己记） */
   setSandboxRoots(sid: string | null, op: "add" | "remove" | "list", path?: string): Promise<boolean>;
   /**
@@ -1112,6 +1203,12 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         // `sandbox_set` is broadcast and never replayed, so this snapshot is the only
         // way a session opened *after* the change can show it.
         const storedTier = resumeSandboxMode(resume.meta);
+        // And the model this conversation chose (host request, 2026-12-14, GUI
+        // half), for the same reason: `session_model_set` is a broadcast and is
+        // never replayed, so a session opened after the switch — by the TUI, by
+        // another GUI, or by this one before a restart — has no other way to learn
+        // it. `undefined` (a daemon older than the field) leaves the store alone.
+        const storedModel = resumeSessionModel(resume.meta);
         // The roots ride the same snapshot and for the same reason (rant
         // 2026-10-09T09:43:39, GUI half): the `sandbox_roots` frame is a broadcast
         // that is never replayed, so a session opened *after* a root was added —
@@ -1129,6 +1226,9 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
           ...(storedTier === null
             ? {}
             : { sandboxBySid: { ...s.sandboxBySid, [k]: storedTier } }),
+          ...(storedModel === undefined
+            ? {}
+            : { modelBySid: { ...s.modelBySid, [k]: storedModel } }),
           ...(storedRoots === null
             ? {}
             : { sandboxRootsBySid: { ...s.sandboxRootsBySid, [k]: storedRoots } }),
@@ -1154,6 +1254,32 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
           rewoundBySid: {
             ...s.rewoundBySid,
             [rwSid]: (s.rewoundBySid[rwSid] ?? 0) + 1,
+          },
+        }));
+        break;
+      }
+      case "session_model_set": {
+        // One conversation's model, from whichever path carried it: this client's
+        // own reply to a switch, or another connection's broadcast of one made in
+        // the TUI or by the `session_model` tool (host request, 2026-12-14, GUI
+        // half). A refusal is this same type carrying `error` and no `model` key,
+        // so it is not read as a choice — and the store keeps whatever the daemon
+        // last said rather than being cleared by a switch that did not happen.
+        const d = data as {
+          session_id?: string; model?: unknown; inherits_global?: unknown; error?: unknown;
+        };
+        if (!("model" in d) || d.error) break;
+        const k = KEY(d.session_id ?? sid);
+        // `inherits_global` is the daemon's own word on whether a choice exists;
+        // the empty `model` that accompanies it is the same fact spelled as a name.
+        // Reading the flag first means a model whose name happens to equal the
+        // global one is still shown as a choice, which is what the host made.
+        const inherits = d.inherits_global === true || d.model === "";
+        store.update((s) => ({
+          ...s,
+          modelBySid: {
+            ...s.modelBySid,
+            [k]: inherits ? null : (d.model as string),
           },
         }));
         break;
@@ -1690,6 +1816,71 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     return true;
   }
 
+  async function setSessionModel(sid: string | null, model: string): Promise<boolean> {
+    // No session = nothing to switch: the daemon's own model is a different
+    // channel (`/model` without a session), and routing a click here onto it would
+    // move every conversation because one chip was clicked.
+    if (!sid) return false;
+    const sender = emrg.setModel;
+    if (typeof sender !== "function") return false;
+    try {
+      await sender({ sessionId: sid, model });
+    } catch {
+      return false;
+    }
+    return true;
+  }
+
+  async function listSessionModels(sid: string | null): Promise<{
+    models: { name: string; context_window?: number }[];
+    current: string;
+    inheritsGlobal: boolean;
+  } | null> {
+    if (!sid) return null;
+    const sender = emrg.listModels;
+    if (typeof sender !== "function") return null;
+    let answer: unknown;
+    try {
+      answer = await sender({ sessionId: sid });
+    } catch {
+      return null;
+    }
+    // An array is the shape this channel returned before a session could be named
+    // (a bare list, with no way to say which entry was current). It is read here
+    // rather than rejected so a renderer built against a newer preload still works
+    // against an older main process — the list is usable, the current model simply
+    // is not known, and the picker then marks nothing.
+    if (Array.isArray(answer)) {
+      return {
+        models: answer.filter(
+          (m): m is { name: string; context_window?: number } =>
+            Boolean(m) && typeof (m as { name?: unknown }).name === "string",
+        ),
+        current: "",
+        inheritsGlobal: true,
+      };
+    }
+    const obj = answer as {
+      models?: unknown; current?: unknown; inheritsGlobal?: unknown;
+    } | null;
+    if (!obj || typeof obj !== "object") return null;
+    const models = Array.isArray(obj.models)
+      ? obj.models.filter(
+          (m): m is { name: string; context_window?: number } =>
+            Boolean(m) && typeof (m as { name?: unknown }).name === "string",
+        )
+      : [];
+    // An empty list with no error is still an answer worth showing as a failure:
+    // there is always at least the profile's default model, so nothing coming back
+    // means the question was not answered, not that there is nothing to choose.
+    if (models.length === 0) return null;
+    return {
+      models,
+      current: typeof obj.current === "string" ? obj.current : "",
+      inheritsGlobal: obj.inheritsGlobal !== false,
+    };
+  }
+
   /**
    * Close one open session (item 8 of rant 2026-11-18T18:41:06).
    *
@@ -1919,6 +2110,8 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     applyInit,
     respondApproval,
     setSandbox,
+    setSessionModel,
+    listSessionModels,
     setSandboxRoots,
     closeSession,
     reorderOpenSessions,

@@ -60,6 +60,21 @@ interface EmrgWindow {
      */
     setSandbox?: (p: { sessionId: string; mode: string }) => Promise<unknown>;
     /**
+     * One conversation's model, or the daemon's own when no session is named (host
+     * request, 2026-12-14, GUI half). Named here for the same reason as the others:
+     * preload.js exposes `emrg:setModel`, and a name missing from *this* literal
+     * reaches the bridge as `undefined`, which it reports as "this build cannot do
+     * it" — a chip that opens its picker and then switches nothing.
+     */
+    setModel?: (p: { model: string; sessionId?: string }) => Promise<unknown>;
+    /**
+     * The model table plus which one a conversation is on. Listed for the same
+     * reason, with one difference worth naming: a missing *read* channel must not
+     * reach the picker as an empty list, because "this build cannot ask" and
+     * "there is nothing to choose" render as the same empty menu.
+     */
+    listModels?: (p?: { sessionId?: string }) => Promise<unknown>;
+    /**
      * The session's extra writable roots (rant 2026-10-09T09:43:39, GUI half).
      * Listed here for the same reason as the two above: preload.js exposes it,
      * and a name missing from *this* literal reaches the bridge as `undefined`,
@@ -296,6 +311,26 @@ export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
           const emrg = (window as unknown as EmrgWindow).emrg;
           if (!emrg?.closeSession) throw new Error("closeSession unavailable");
           return emrg.closeSession(p);
+        },
+        // One conversation's model (host request, 2026-12-14, GUI half), on the same
+        // terms: read `window.emrg` per call, and throw when the channel is missing
+        // rather than resolving — the bridge answers `false` for "this build cannot
+        // do it", and a wrapper that always resolved would report "switched" for a
+        // click that never left the renderer.
+        setModel: async (p) => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.setModel) throw new Error("setModel unavailable");
+          return emrg.setModel(p);
+        },
+        // The model table, and the same distinction one layer up: "this build cannot
+        // ask" must not reach the picker as an empty list, which would read as
+        // "there is nothing to choose" and leave the host with no way to tell the two
+        // apart. The throw lands in the bridge's catch, which answers `null`, and the
+        // picker says it could not read the list.
+        listModels: async (p) => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.listModels) throw new Error("listModels unavailable");
+          return emrg.listModels(p);
         },
         reorderOpenSessions: async (p) => {
           const emrg = (window as unknown as EmrgWindow).emrg;

@@ -827,6 +827,107 @@ body.col-resizing * {
   color: var(--text-3);
 }
 
+/* The chip became a control (host request, 2026-12-14, GUI half): it keeps the
+   label's look, because what changed is what a click does, not what it says. A
+   button brings its own border, background and font, so all three are put back to
+   what the span had — otherwise the model reads as a different kind of thing from
+   the connection dot beside it. */
+button.conn-chip.model-chip {
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  text-align: left;
+}
+
+button.conn-chip.model-chip:disabled {
+  cursor: default;
+}
+
+button.conn-chip.model-chip:not(:disabled) {
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+button.conn-chip.model-chip:not(:disabled):hover {
+  color: var(--text-1);
+}
+
+/* A conversation that named its own model says so on the chip: the name is the
+   accent colour, which is the same way the sandbox tier marks its active button. */
+button.conn-chip.model-chip.own {
+  color: var(--accent);
+}
+
+.model-chip-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+/* The picker opens upward, because the chip sits in the row above the input box:
+   a menu dropping down would cover the text the host is typing. */
+.model-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  min-width: 220px;
+  max-width: 320px;
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+
+.model-menu-empty {
+  padding: 8px 10px;
+  font-size: var(--fs-small);
+  color: var(--text-3);
+}
+
+.model-menu-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  border: none;
+  background: transparent;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+  font-size: var(--fs-small);
+  color: var(--text-1);
+}
+
+.model-menu-item:hover {
+  background: var(--bg-soft);
+}
+
+.model-menu-item.active {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.model-menu-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-menu-hint {
+  flex: none;
+  font-size: var(--fs-small);
+  color: var(--text-3);
+}
+
 /* ── Search overlay (item 6) ────────────────────────────────── */
 .search-overlay {
   position: fixed;
