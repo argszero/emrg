@@ -1362,6 +1362,12 @@ class EmrgServer:
         # fire-and-forget, so a slot cleared while the previous child is still
         # writing into it has its directory recreated underneath the clear.
         self._memory_tasks: dict[str, asyncio.Task] = {}
+        # The account's relay link, and the task that keeps it: `None` until `serve()` builds
+        # them, and `None` for a machine that never logged in. Declared here rather than in
+        # `serve()` so the read path can ask whether one exists — a server that never serves
+        # (a test, or a process that only builds a prompt) has no link, which is the answer.
+        self._relay = None
+        self._relay_task: asyncio.Task | None = None
 
         # Device-flow auth (rant 10:17 Stage 2b): background gh auth login --web task
         self._pending_web_auth: Optional[asyncio.Task] = None
