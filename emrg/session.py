@@ -639,6 +639,13 @@ class Session:
         # `subagent` call reads this, and a daemon restart must not reset the
         # count of a session that already exists on disk.
         self._depth: int = 0
+        # The model this conversation asked for, or None when it follows the global
+        # one (host request, 2026-12-14). A name, not a resolved triple: the
+        # `[[llm.models]]` entry a name points at can be edited in config.toml
+        # between two turns, and a session that stored the resolution would keep
+        # the previous window and the previous image flag while the profile moved.
+        # Its only reader resolves it per turn (`EmrgServer._choice_for_session`).
+        self._model: str | None = None
         # Lazy-initialized memory store
         self._memory_store = None
 
@@ -778,6 +785,12 @@ class Session:
             # a JSON `true` in this field would then read as depth 1.
             if isinstance(stored_depth, int) and not isinstance(stored_depth, bool):
                 session._depth = max(0, stored_depth)
+            stored_model = meta.get("model")
+            # A name, or nothing: a `true`/`0` here is a file that was edited by
+            # hand, and reading it as a name would send every request to a model
+            # no profile has.
+            if isinstance(stored_model, str) and stored_model.strip():
+                session._model = stored_model.strip()
         logger.info("session loaded: %s (%d messages)", session_id, session._message_count)
         return session
 
@@ -845,6 +858,29 @@ class Session:
         self._depth = int(depth)
         self._save_meta()
         logger.info("session delegation depth set: %s -> %d", self.session_id, self._depth)
+
+    # ── Model choice ──────────────────────────────────────────
+
+    @property
+    def model(self) -> str | None:
+        """The model this session asked for, or ``None`` when it follows the global one."""
+        return self._model
+
+    def set_model(self, name: str | None) -> None:
+        """Persist this session's model choice into ``meta.json``.
+
+        The only writer of the key. ``None`` or an empty name means "follow the
+        global model", which is a choice like any other and is stored by
+        *removing* the key rather than by writing a name that happens to equal the
+        current global one: the two would part the moment the global model moves.
+        """
+        cleaned = (name or "").strip() or None
+        self._model = cleaned
+        self._save_meta()
+        logger.info(
+            "session model set: %s -> %s",
+            self.session_id, cleaned or "global",
+        )
 
     # ── Sandbox tier ──────────────────────────────────────────
 
@@ -1909,6 +1945,10 @@ class Session:
         # key saying it is zero deep.
         if self._depth:
             meta["depth"] = self._depth
+        # And the same rule again: a session that follows the global model carries
+        # no key, so "never chose" and "chose the global model back" stay one state.
+        if self._model:
+            meta["model"] = self._model
         if title is not None:
             meta["title"] = title
         else:

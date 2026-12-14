@@ -2461,6 +2461,42 @@ async def interactive(init_auto_evolve: bool = False, console=None):
                     chat.dirty = True; term.render()
                     continue
 
+                # One conversation's model moved (host request, 2026-12-14): this
+                # client's switch, or another client's on the same session. It has
+                # its own frame type, so "the model every session follows" and "this
+                # conversation's model" never have to be told apart by reading an
+                # empty session id out of one shared answer.
+                if data.get("type") == "session_model_set":
+                    err = data.get("error", "")
+                    if err:
+                        chat.add("system", f"Session model switch failed: {err}")
+                    else:
+                        sid = data.get("session_id", "")
+                        # Another conversation's change is not this view's state.
+                        if not sid or sid == session_id:
+                            ctx_win = data.get("context_window", 0) or 0
+                            if data.get("inherits_global"):
+                                chat.add("system", (
+                                    "This conversation follows the global model "
+                                    f"({data.get('api_model', '')}, context: {ctx_win:,})"
+                                ))
+                                current_model = data.get("api_model", "") or current_model
+                            else:
+                                chat.add("system", (
+                                    f"This conversation's model: {data.get('model', '')}"
+                                    f" (context: {ctx_win:,}, images: "
+                                    f"{'yes' if data.get('vision') else 'no'})"
+                                ))
+                                current_model = data.get("model", "") or current_model
+                            if isinstance(data.get("vision"), bool):
+                                current_vision = data["vision"]
+                            status.update(
+                                left=_status_left(session_title, session_id, current_model, current_vision, current_sandbox),
+                                center=server_id,
+                            )
+                    term.render()
+                    continue
+
                 # Model set response
                 if data.get("type") == "model_set":
                     err = data.get("error", "")
@@ -3189,7 +3225,12 @@ async def interactive(init_auto_evolve: bool = False, console=None):
                 chat.remove(model_sel.widget)
                 model_sel.widget = None
                 if mname:
-                    await conn.send_command("set_model", model=mname)
+                    # The picker's choice is this conversation's too (host request,
+                    # 2026-12-14): a list opened from a session names a model for
+                    # that session, not for every session on the machine.
+                    await conn.send_command(
+                        "set_model", model=mname, session_id=session_id, cwd=cwd,
+                    )
                     status.update(center=f"switching model to {mname}...")
                 else:
                     chat.add("system", "No model selected.")
@@ -3980,19 +4021,31 @@ Streaming
                     inp.text = ""; inp.cursor = 0; inp.dirty = True; term.render()
                     return True
 
-                # Handle /model command
+                # Handle /model command (host request, 2026-12-14). A name named
+                # here applies to **this conversation**: the model every other
+                # session follows is left alone, and `/model global` is how a
+                # conversation goes back to following it. The daemon stores the
+                # choice with the session, so it survives a restart and a second
+                # client sees it.
                 if text.lower().startswith("/model"):
                     parts = text.split(None, 1)
                     model_arg = parts[1].strip() if len(parts) > 1 else ""
                     if model_arg:
-                        # /model <name> → direct switch
-                        await conn.send_command("set_model", model=model_arg)
-    
-                        status.update(center=f"switching model to {model_arg}...")
+                        name = "" if model_arg.lower() in ("global", "reset") else model_arg
+                        await conn.send_command(
+                            "set_model", model=name,
+                            session_id=session_id, cwd=cwd,
+                        )
+                        status.update(center=(
+                            f"switching to {model_arg}..." if name
+                            else "back to the global model..."
+                        ))
                     else:
-                        # /model without args → interactive picker
+                        # /model without args → interactive picker for this session
                         model_sel.pending = True
-                        await conn.send_command("list_models")
+                        await conn.send_command(
+                            "list_models", session_id=session_id, cwd=cwd,
+                        )
     
                         status.update(center="loading models...")
                     inp.text = ""; inp.cursor = 0; inp.dirty = True; term.render()

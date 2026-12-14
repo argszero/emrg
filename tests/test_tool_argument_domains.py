@@ -47,6 +47,8 @@ from emrg.tools import (
     life_tools,
     pwsh_tool_v2,
     read_tool,
+    session_message_tool,
+    session_model_tool,
     subagent_tool,
     submit_rant_tool,
     write_tool,
@@ -409,6 +411,10 @@ TOOL_SET = [
     # The runner is never called: this sweep reads `definition()` only, and the tool
     # is here so its declared parameters are asked about like every other tool's.
     subagent_tool.SubagentTool(lambda **kwargs: None),
+    # The two session tools: the same no-op runner, for the same reason — only
+    # `definition()` is read, and the roster has to be the daemon's.
+    session_message_tool.SendToSessionTool(lambda **kwargs: None),
+    session_model_tool.SessionModelTool(lambda **kwargs: None),
     life_tools.GetAgentLifeTool(),
     life_tools.SetAgentLifeTool(),
 ]
