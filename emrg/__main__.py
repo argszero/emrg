@@ -149,6 +149,20 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     send_parser.add_argument("message", nargs="*", help="The message to deliver")
 
+    # emrg machines — the account's other machines, as the relay reports them.
+    #
+    # The roster a host asks for when EMRG runs on two machines: which of them are running, and
+    # what sessions each has. The daemon answers from the cache its own relay link keeps, so this
+    # command costs no network round trip of its own.
+    sub.add_parser(
+        "machines",
+        help="List this account's machines and what each is running",
+        description="Print every machine of this account that the relay service reports, with "
+        "whether its EMRG is running and the sessions it published. A machine appears only "
+        "while its daemon is connected — 'connected' is the whole of the presence this can "
+        "honestly report.",
+    )
+
     return parser
 
 
@@ -233,6 +247,8 @@ def main() -> None:
             _run_daemon()
     elif parsed.command == "rant":
         _send_rant(" ".join(parsed.message), agent=parsed.agent)
+    elif parsed.command == "machines":
+        sys.exit(_list_machines())
     elif parsed.command == "send":
         if getattr(parsed, "list", False):
             sys.exit(_list_sessions_for_sending())
@@ -719,6 +735,61 @@ def _list_sessions_for_sending() -> int:
         print(f"{sid}  {updated[:19]:19}  {(title or '(untitled)')[:28]:28}  {cwd}")
     print(f"\n{len(rows)} session(s). Send with: emrg send --session <id> \"<message>\"")
     return 0
+
+
+def _list_machines() -> int:
+    """Print the account's machines: which are running, and the sessions each published.
+
+    Read from the local daemon rather than from the service, so one command answers even when the
+    service is the thing that is down — and so the answer is what this machine's link last heard,
+    which is the same cache the interface reads.
+    """
+    async def _do() -> int:
+        try:
+            ws = await asyncio.wait_for(connect_to_server(), timeout=5)
+        except AuthError:
+            print(f"not read: {_AUTH_REFUSED}.")
+            return 1
+        except (ConnectionError, FileNotFoundError, OSError, asyncio.TimeoutError):
+            print("no daemon on this machine, so there is no roster to read. "
+                  "Start one with: emrg server")
+            return 1
+        try:
+            await ws.send(json.dumps({"type": "list_machines"}))
+            frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
+        finally:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+        if not frame.get("linked"):
+            print("this machine is not linked to the account — log in first "
+                  "(the relay publishes a machine only after a login).")
+            return 0
+        machines = frame.get("machines") or []
+        if not machines:
+            print("no other machine of this account is running EMRG right now.")
+            return 0
+        for machine in machines:
+            listing = machine.get("listing") or {}
+            sessions = listing.get("sessions") or []
+            agents = listing.get("agents") or []
+            print(
+                f"{machine.get('machine_id', '')[:12]}  running  "
+                f"{len(agents)} agent(s)  {len(sessions)} session(s)  "
+                f"seen {machine.get('seen_seconds_ago', 0)}s ago"
+            )
+            for row in sessions:
+                print(
+                    f"    remote|{machine.get('machine_id', '')}|{row.get('session_id', '')}"
+                    f"  {(row.get('title') or '(untitled)')[:40]:40}  "
+                    f"[{row.get('agent', '')}]  {str(row.get('updated_at') or '')[:19]}"
+                )
+        print("\nOpen one of these from the GUI or the TUI: a remote session behaves as a local "
+              "one, and its id is the one printed above.")
+        return 0
+
+    return asyncio.run(_do())
 
 
 def _send_session_message(
