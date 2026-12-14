@@ -30,6 +30,15 @@ const path = require("node:path");
 
 const GUI_ROOT = path.join(__dirname, "..");
 
+/**
+ * 主进程的日志，作为桩。
+ *
+ * 保存与新建都新加了一行日志（宿主 2026-12-14：「设置了没保存住」当时在这份文件里没有
+ * 任何证据），而下面几条用例跑的是 main.js 里的真实箭头：`new Function` 注入的就是模块
+ * 作用域，少注入一个名字，箭头一执行就 ReferenceError。签名一改，每个假货都得跟着改。
+ */
+const quietLogger = { info() {}, warn() {}, error() {}, debug() {} };
+
 function read(rel) {
   // Normalise the line ending here, once, so every assertion in this file reads
   // text whose newlines are "\n" whatever the checkout did. A sentinel written as
@@ -387,7 +396,7 @@ test("settings save: a read is sent as set_config, carrying only the keys that m
     "a save has no local writer to reach for: the daemon is the only writer (design §01)"
   );
   const sent = [];
-  const handler = new Function("connManager", "settingsRead", "settingsStore", `return (${arrow});`);
+  const handler = new Function("connManager", "settingsRead", "settingsStore", "logger", `return (${arrow});`);
   const frame = {
     ok: true,
     logged_in: true,
@@ -408,7 +417,8 @@ test("settings save: a read is sent as set_config, carrying only the keys that m
       }),
     },
     async () => settingsStore.readReply(frame),
-    settingsStore
+    settingsStore,
+    quietLogger
   )(null, { model: "gpt-x" });
 
   assert.strictEqual(sent.length, 1, "exactly one command, and it is the save");
@@ -424,6 +434,8 @@ test("settings save: a read is sent as set_config, carrying only the keys that m
     source: "service",
     changed: 1,
     rev: 8,
+    // 这一页现在回答「写进了哪份配置」：宿主的报告里缺的正是这句话（2026-12-14）。
+    profile: "default",
   });
 });
 
@@ -433,12 +445,13 @@ test("settings save: a machine that has not logged in is refused, and nothing is
   const arrow = handlerArrow(read("main.js"), "emrg:saveSettings");
   const settingsStore = require("../settings_store.js");
   const sent = [];
-  const handler = new Function("connManager", "settingsRead", "settingsStore", `return (${arrow});`);
+  const handler = new Function("connManager", "settingsRead", "settingsStore", "logger", `return (${arrow});`);
 
   const res = await handler(
     { daemonConn: () => ({ connected: true, sendCommandAndWait: async (t) => sent.push(t) }) },
     async () => settingsStore.readReply({ ok: true, logged_in: false, toml: '[llm]\nmodel = "old"\n' }),
-    settingsStore
+    settingsStore,
+    quietLogger
   )(null, { model: "gpt-x" });
 
   assert.deepStrictEqual(sent, [], "a machine with nowhere to save must not ask the daemon to save");
@@ -452,7 +465,7 @@ test("settings save: a refused field writes nothing at all", async () => {
   const arrow = handlerArrow(read("main.js"), "emrg:saveSettings");
   const settingsStore = require("../settings_store.js");
   const sent = [];
-  const handler = new Function("connManager", "settingsRead", "settingsStore", `return (${arrow});`);
+  const handler = new Function("connManager", "settingsRead", "settingsStore", "logger", `return (${arrow});`);
 
   const res = await handler(
     { daemonConn: () => ({ connected: true, sendCommandAndWait: async (t) => sent.push(t) }) },
@@ -464,7 +477,8 @@ test("settings save: a refused field writes nothing at all", async () => {
         rev: 3,
         toml: '[llm]\nmodel = "old"\n',
       }),
-    settingsStore
+    settingsStore,
+    quietLogger
   )(null, { temperature: "nominal" });
 
   assert.deepStrictEqual(sent, []);
@@ -504,4 +518,95 @@ test("issue #3350: restore asks the agent register, and a failed read deletes no
   assert.match(ksBody, /sendCommandAndWait\(\s*"list_all_sessions"/, "主语是注册表，不是某个目录");
   assert.match(ksBody, /return null/, "读不到就是不知道：给出 null，让调用方一条都不删");
   assert.doesNotMatch(ksBody, /DEFAULT_CWD|os\.homedir\(\)/, "在这条路径上写死任何目录都会复活缺陷");
+});
+
+/**
+ * 「新建配置」这一步的接线（measured 2026-12-14 on an installed 0.3.108）。
+ *
+ * 宿主建了 `oMLX`、填了接口地址、API key 和模型，切走再切回来是空的，屏幕上写着已保存。
+ * 原因是这一支对着**已有**的名字发了 `put_profile {body: ""}`——`put_profile` 写的是整份
+ * 文档，空文档就是一份空配置，于是那份配置连同三个键一起没了。
+ *
+ * 上面 `createPlan` 的用例只证明这个判据本身想得对；缺陷在 `emrg:configCreateProfile` 这条
+ * 箭头上，所以这里驱动真正的箭头：发出去的帧就是唯一能证明的顺序。
+ */
+test("create profile: a name the account already holds sends no put_profile at all", async () => {
+  const arrow = handlerArrow(read("main.js"), "emrg:configCreateProfile");
+  assert.ok(arrow, "emrg:configCreateProfile 必须存在");
+  const settingsStore = require("../settings_store.js");
+  const sent = [];
+  const handler = new Function(
+    "configCommand",
+    "settingsRead",
+    "settingsStore",
+    "logger",
+    "DEFAULT_PROFILE_NAME",
+    `return (${arrow});`
+  );
+
+  const res = await handler(
+    async (type, payload) => {
+      sent.push([type, payload]);
+      return { ok: true, active: payload && payload.name };
+    },
+    async () =>
+      settingsStore.readReply({
+        ok: true,
+        logged_in: true,
+        active: "default",
+        toml: '[llm]\nbase_url = "http://10.10.0.28:8000/v1"\n',
+        profiles: [
+          { name: "default", rev: 9 },
+          { name: "oMLX", rev: 6 },
+        ],
+      }),
+    settingsStore,
+    quietLogger,
+    "default"
+  )(null, { name: "oMLX" });
+
+  assert.deepStrictEqual(
+    sent,
+    [["switch_profile", { name: "oMLX" }]],
+    "名字已经在账号里：只切过去，一个 put_profile 都不发——空 body 会抹掉那份配置"
+  );
+  assert.deepStrictEqual(res, { ok: true, active: "oMLX", created: false });
+});
+
+test("create profile: a name the account does not hold is written, then switched to", async () => {
+  const arrow = handlerArrow(read("main.js"), "emrg:configCreateProfile");
+  const settingsStore = require("../settings_store.js");
+  const sent = [];
+  const handler = new Function(
+    "configCommand",
+    "settingsRead",
+    "settingsStore",
+    "logger",
+    "DEFAULT_PROFILE_NAME",
+    `return (${arrow});`
+  );
+
+  const res = await handler(
+    async (type, payload) => {
+      sent.push([type, payload]);
+      return { ok: true, active: payload && payload.name };
+    },
+    async () =>
+      settingsStore.readReply({
+        ok: true,
+        logged_in: true,
+        active: "default",
+        toml: "",
+        profiles: [{ name: "default", rev: 9 }],
+      }),
+    settingsStore,
+    quietLogger,
+    "default"
+  )(null, { name: "zz-probe" });
+
+  assert.deepStrictEqual(sent, [
+    ["put_profile", { name: "zz-probe", body: "" }],
+    ["switch_profile", { name: "zz-probe" }],
+  ]);
+  assert.deepStrictEqual(res, { ok: true, active: "zz-probe", created: true });
 });

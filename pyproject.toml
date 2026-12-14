@@ -1,6 +1,6 @@
 [project]
 name = "emrg"
-version = "0.3.107"
+version = "0.3.109"
 description = "EMRG — a self-evolving AI agent architecture"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }

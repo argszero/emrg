@@ -24,6 +24,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const store = require("../settings_store.js");
+const fields = require("../config_fields.js").FIELDS;
 
 /**
  * One `get_config` reply as the daemon sends it: the profile this machine selected, its text,
@@ -179,6 +180,54 @@ test("这个模块不打开任何文件：唯一来源是 daemon 时写本地为
   assert.doesNotMatch(source, /writeFileSync|writeFile\(/, "决定写哪里的代码不该能写");
 });
 
+test("接口地址随保存一起发", () => {
+  // 实测 2026-12-14：安装版 0.3.107 上建了 oMLX，填了接口地址、API key、模型，界面说保存了，
+  // 服务也答 `ok` 并给了新 rev，而 profile 里根本没有 `base_url` 这个键——切走再切回来，地址
+  // 是空的。原因就在这个函数：custom 条目它一个一个点名写，`baseUrl` 从来没被点名。
+  const plan = store.planSave(read(), { baseUrl: "https://mlx.example:8080/v1" });
+  assert.strictEqual(plan.ok, true);
+  assert.deepStrictEqual(plan.set, { "llm.base_url": "https://mlx.example:8080/v1" });
+});
+
+test("清空接口地址是去掉这个键，不是写一个空串", () => {
+  // 空串是一个值，而且是 daemon 会照着去连的地址；没填过也没写过时更不该发请求。
+  const wrote = read({ ...FRAME, toml: '[llm]\nbase_url = "https://old.example/v1"\n' });
+  const cleared = store.planSave(wrote, { baseUrl: "" });
+  assert.strictEqual(cleared.ok, true);
+  assert.deepStrictEqual(cleared.set, {});
+  assert.deepStrictEqual(cleared.unset, ["llm.base_url"]);
+
+  const never = store.planSave(read(), { baseUrl: "" });
+  assert.deepStrictEqual(never.set, {});
+  assert.deepStrictEqual(never.unset, []);
+});
+
+test("清单里每个 custom 条目都有一条写它的路", () => {
+  // 这条守的是类别而不是某一个键：一个条目画在表单上、值却没有任何一行写进文档时，保存会
+  // 报成功而配置不动。清单是唯一来源，所以守卫也从清单出发——新加一个 custom 条目而忘了写，
+  // 这里就红。
+  const value = {
+    apiKey: "sk-test",
+    baseUrl: "https://probe.example/v1",
+    model: "probe-model",
+    models: [{ name: "probe-model" }],
+    theme: "dark",
+  };
+  // 两个条目写的不是自己的落点：模型表整数组一个字段，主题写 `[client]` 并清掉老键。
+  const lands = { models: "llm.models", theme: "client.theme" };
+  const custom = fields.filter((f) => f.control === "custom");
+  assert.ok(custom.length >= 5, `custom 条目只有 ${custom.length} 个，这份守卫没读到清单`);
+  for (const entry of custom) {
+    const plan = store.planSave(read(), { [entry.ipc]: value[entry.ipc] });
+    assert.strictEqual(plan.ok, true, `${entry.ipc}: 保存被拒了`);
+    const at = lands[entry.ipc] || `${entry.section}.${entry.key}`;
+    assert.ok(
+      plan.set[at] !== undefined || plan.unset.includes(at),
+      `${entry.ipc}: 没有写 ${at}，保存会报成功而配置不动`,
+    );
+  }
+});
+
 test("每种拒绝都有一句能读给人听的话", () => {
   const kinds = [
     "not_logged_in",
@@ -195,4 +244,62 @@ test("每种拒绝都有一句能读给人听的话", () => {
   }
   assert.match(store.refusalMessage("not_logged_in"), /configuration service/);
   assert.match(store.refusalMessage("daemon_unreachable"), /daemon/);
+});
+
+/**
+ * 「新建配置」这一步的判据（measured 2026-12-14 on an installed 0.3.108）。
+ *
+ * `put_profile` writes the **whole** document, so an empty body sent under a name the account
+ * already holds erases that configuration — its key, its address and its model list. The host
+ * reported exactly that as "I set it and it did not save, switching back it is empty": he had
+ * typed an existing name into the new-profile box.
+ */
+test("createPlan: a name the account already holds is switched to, never written over", () => {
+  const read = store.readReply({
+    ok: true,
+    logged_in: true,
+    active: "default",
+    toml: "",
+    profiles: [
+      { name: "default", rev: 7 },
+      { name: "oMLX", rev: 5 },
+    ],
+  });
+  assert.deepEqual(store.createPlan(read, "oMLX"), { ok: true, profile: "oMLX", create: false });
+});
+
+test("createPlan: a name the account does not hold is created, trimmed", () => {
+  const read = store.readReply({
+    ok: true,
+    logged_in: true,
+    active: "default",
+    toml: "",
+    profiles: [{ name: "default", rev: 7 }],
+  });
+  assert.deepEqual(store.createPlan(read, "  oMLX "), { ok: true, profile: "oMLX", create: true });
+});
+
+test("createPlan: an account with no profile at all is still a create, not a refusal", () => {
+  // `active: null` is the state the new-profile box exists for, so the missing selection
+  // cannot be the refusal that keeps it out.
+  const read = store.readReply({
+    ok: true,
+    logged_in: true,
+    active: null,
+    toml: "",
+    profiles: [],
+  });
+  assert.deepEqual(store.createPlan(read, "default"), { ok: true, profile: "default", create: true });
+});
+
+test("createPlan: no login or no name is a refusal, and creates nothing", () => {
+  const out = store.createPlan(store.readReply({ ok: true, logged_in: false, toml: "" }), "oMLX");
+  assert.equal(out.ok, false);
+  assert.equal(out.kind, "not_logged_in");
+  const unnamed = store.createPlan(
+    store.readReply({ ok: true, logged_in: true, active: "default", toml: "", profiles: [] }),
+    "   ",
+  );
+  assert.equal(unnamed.ok, false);
+  assert.equal(unnamed.kind, "bad_request");
 });
