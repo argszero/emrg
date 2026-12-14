@@ -1,8 +1,12 @@
 """Global cross-agent session index (rant 2026-08-13T16:42:22).
 
 Maintains a single JSON map ``session_id -> absolute session directory`` at
-``~/.emrg/sessions_index.json`` so that any session (or the agent in any
-session) can locate and read another agent's conversation records.
+``~/.emrg/global/sessions_index.json`` so that any session (or the agent in any
+session) can locate and read another agent's conversation records. The path is
+:func:`sessions_index_path`'s answer, ``config_dir() / "sessions_index.json"`` —
+it moved into ``global/`` with the rest of EMRG's own data (``emrg/home_layout.py``),
+and this docstring went on naming the pre-split directory long after that, which is
+what the three tools and help lines below copied.
 
 Design (host-finalized, minimal index):
 - The index stores ONLY the session_id → directory mapping. Everything else
@@ -44,7 +48,7 @@ _PRUNE_DIRS = {
 
 
 def sessions_index_path() -> Path:
-    """Return the global index file path (~/.emrg/sessions_index.json)."""
+    """Return the global index file path (``<config_dir>/sessions_index.json``)."""
     return config_dir() / _INDEX_FILENAME
 
 

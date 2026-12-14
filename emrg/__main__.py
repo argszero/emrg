@@ -132,7 +132,8 @@ def _build_parser() -> argparse.ArgumentParser:
     send_parser.add_argument("--session", default="", help="Target session id")
     send_parser.add_argument(
         "--cwd", default="",
-        help="The session's directory; default: read from ~/.emrg/sessions_index.json",
+        help="The session's directory; default: read from "
+        "~/.emrg/global/sessions_index.json",
     )
     send_parser.add_argument(
         "--from", dest="from_session", default="",
@@ -712,7 +713,7 @@ def _list_sessions_for_sending() -> int:
         ))
     rows.sort(reverse=True)
     if not rows:
-        print("no sessions on this machine (~/.emrg/sessions_index.json is empty)")
+        print("no sessions on this machine (~/.emrg/global/sessions_index.json is empty)")
         return 0
     for updated, sid, title, cwd in rows:
         print(f"{sid}  {updated[:19]:19}  {(title or '(untitled)')[:28]:28}  {cwd}")

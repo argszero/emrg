@@ -8633,8 +8633,8 @@ class EmrgServer:
         if not resolved:
             return {"error": (
                 f"no session {target!r} on this machine — the id names no row of "
-                "~/.emrg/sessions_index.json and no cwd was given. Read that file "
-                "for the ids that exist here."
+                "~/.emrg/global/sessions_index.json and no cwd was given. Read that "
+                "file for the ids that exist here."
             )}
         req = TaskRequest(
             id=f"deliver-{int(time.time() * 1000)}",

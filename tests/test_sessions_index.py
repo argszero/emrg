@@ -334,3 +334,88 @@ class TestTheIndexItselfIsOpenedByKind:
         os.mkfifo(tmp_path / "sessions_index.json")
         count = within(DEADLINE_SECONDS, lambda: rebuild_sessions_index(tmp_path))
         assert count == 0
+
+
+# ── What a reader is told is where the index actually is ─────────────────────
+#
+# The index moved into `global/` with the rest of EMRG's own data, and three
+# docstrings went on naming the pre-split directory. Measured 2026-12-14: two of
+# them are this module's own — so a tool written against this file's text copied
+# the wrong path into the model's instructions, and the model then listed a
+# directory that does not exist. A path a reader is told is a claim, and the
+# index's real location is one derivation (`sessions_index_path`); the two are
+# compared here instead of being read by eye.
+
+#: The spelling the index had before the split. It is the *wrong* answer, and it
+#: is written here on purpose: a guard for a defect has to name the defect.
+_PRE_SPLIT_INDEX = "~/.emrg/sessions_index.json"
+
+
+def _derived_index_spelling() -> str:
+    """The index path as the layout derives it, spelled with `~` for the home directory.
+
+    Built from `home_root()`'s own relationship to the home directory and the index's
+    file name, so the home root's name is read rather than repeated: the first version
+    of this helper spelled `"~/." + GLOBAL_DIRNAME` and answered `~/.global/...`,
+    dropping the `.emrg` segment — a wrong reading that would have passed every
+    "does the path exist" check and failed the one that matters.
+    """
+    from emrg.home_layout import GLOBAL_DIRNAME, home_root
+    from emrg.sessions_index import _INDEX_FILENAME
+
+    # The name, not the location: the suite redirects `home_root` into a temporary
+    # directory, and `relative_to(Path.home())` raised on exactly that. The name is
+    # what the documented path uses, and it reads the same under either parent.
+    return "~/" + home_root().name + "/" + GLOBAL_DIRNAME + "/" + _INDEX_FILENAME
+
+
+def _lines_naming(text: str, spelling: str) -> list[str]:
+    return [line.strip() for line in text.splitlines() if spelling in line]
+
+
+def test_the_derived_spelling_is_the_path_a_reader_is_given():
+    """Two readings: the derivation is the known path, and the tool says that path."""
+    from emrg.tools.session_message_tool import SendToSessionTool
+
+    derived = _derived_index_spelling()
+    assert derived == "~/.emrg/global/sessions_index.json", (
+        f"the layout now spells the index {derived}; every docstring, tool description "
+        "and help line naming `~/.emrg/global/sessions_index.json` is stale"
+    )
+    definition = SendToSessionTool(lambda **kwargs: None).definition()
+    given = definition.description + " " + definition.parameters["properties"][
+        "session_id"]["description"]
+    assert derived in given, (
+        "the model is told a path for the session index that is not where the index "
+        f"is ({derived}); measured 2026-12-14, the description pointed at the pre-split "
+        "directory and a model following it looked in a directory that does not exist"
+    )
+    assert _PRE_SPLIT_INDEX not in given
+
+
+def test_no_first_party_file_names_the_pre_split_index_path():
+    """Every `emrg/` file, docstrings included: the pre-split spelling appears nowhere."""
+    package = Path(__file__).resolve().parent.parent / "emrg"
+    offenders: list[str] = []
+    for path in sorted(package.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for line in _lines_naming(text, _PRE_SPLIT_INDEX):
+            offenders.append(f"{path.relative_to(package.parent)}: {line}")
+    assert not offenders, (
+        "these name the session index at the directory the split moved it out of, so a "
+        "reader (a model reading a tool description, or a host reading --help) is sent "
+        "to a path that does not exist: " + "; ".join(offenders)
+    )
+
+
+def test_the_detector_fires_on_the_spelling_it_looks_for():
+    """The control arm: a reading that cannot fail has measured nothing."""
+    bad = "Session ids are in `~/.emrg/sessions_index.json` (id → directory)."
+
+    assert _lines_naming(bad, _PRE_SPLIT_INDEX), (
+        "the detector found nothing in text that contains the spelling, so the guard "
+        "above is green for the wrong reason"
+    )
+    assert not _lines_naming(
+        "Session ids are in `~/.emrg/global/sessions_index.json`.", _PRE_SPLIT_INDEX
+    ), "the detector fires on the correct spelling, so it would report a healthy tree"
