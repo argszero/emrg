@@ -132,14 +132,37 @@ _OVERLONG_MARKERS = (
     "length exceeded",      # same 413 wording, order-independent
 )
 
+#: Bodies that mean "the *server* ran out of memory", not "the prompt did not
+#: fit". They arrive as a 400, the same status a context overflow uses, so the
+#: bare-status fallback below read them as a length problem and re-sent the
+#: very same text — through the chunker, at ever-smaller halves — until the
+#: machine's GPU gave out.
+#:
+#: Measured 2026-12-14 on session `emrg-task`: oMLX answered 811,586 tokens
+#: with "oMLX prefill memory guard rejected this prompt: Prefill would require
+#: ~40.61 GB peak (current 22.65 GB + KV+SDPA 17.96 GB) but the prefill limit
+#: is 31.23 GB"; the history was 848 records against a 131,072-token window and
+#: the retries ended in `[METAL] Command buffer execution failed: Insufficient
+#: Memory`, model evicted, session's answer never produced. Retrying cannot fix
+#: RAM, so the class exists to stop the retry before it starts.
+_MEMORY_PRESSURE_MARKERS = (
+    "memory guard",          # oMLX prefill guard's own name for itself
+    "prefill limit",         # …"but the prefill limit is N GB"
+    "process memory limit",  # "Request aborted: process memory limit exceeded"
+    "insufficient memory",   # Metal: "Command buffer execution failed: Insufficient Memory"
+    "outofmemory",           # kIOGPUCommandBufferCallbackErrorOutOfMemory
+    "out of memory",
+)
+
 CONTENT_RISK = "content_risk"
 CONTEXT_TOO_LONG = "context_too_long"
+MEMORY_PRESSURE = "memory_pressure"
 OTHER_ERROR = "other"
 
 
 def classify_llm_error(exc: BaseException) -> str:
     """Say what kind of failure an LLM request hit: ``content_risk`` |
-    ``context_too_long`` | ``other``.
+    ``memory_pressure`` | ``context_too_long`` | ``other``.
 
     Reads the message, which for this client always carries the response
     status and (redacted) body — see ``chat``/``chat_stream``.
@@ -147,15 +170,21 @@ def classify_llm_error(exc: BaseException) -> str:
     The discriminating signals, in priority order:
       1. the provider refused the text itself (content filter) — the body
          says ``error.message == "Content Exists Risk"``;
-      2. the request did not fit — an overlong marker in the body, or a bare
+      2. the *server* could not hold the request — its own footprint sentence
+         (``_MEMORY_PRESSURE_MARKERS``). Asked before the length class because
+         it too arrives as a 400, and shrinking the request cannot buy RAM:
+         retrying it is the loop that ended in a Metal out-of-memory;
+      3. the request did not fit — an overlong marker in the body, or a bare
          400/413 with nothing more specific to go on (the pre-existing
          fallback, now reachable only for non-refusals);
-      3. anything else.
+      4. anything else.
     """
     text = str(exc)
     lowered = text.lower()
     if CONTENT_RISK_ERROR.lower() in lowered:
         return CONTENT_RISK
+    if any(marker in lowered for marker in _MEMORY_PRESSURE_MARKERS):
+        return MEMORY_PRESSURE
     if any(marker in lowered for marker in _OVERLONG_MARKERS):
         return CONTEXT_TOO_LONG
     if any(status in text for status in _OVERLONG_STATUSES):
