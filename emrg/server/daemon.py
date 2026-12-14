@@ -7174,6 +7174,27 @@ class EmrgServer:
     # API usage, so this only needs to be in the right ballpark.
     _TOKENS_PER_IMAGE = 1000
 
+    def _compact_input_budget_tokens(self) -> int:
+        """Tokens one summarization request may carry (2026-12-14).
+
+        The window minus the room its own answer needs: the request is
+        `prompt + history`, and the summary comes back billed against the same
+        window, so a history allowed to fill the window leaves nowhere for the
+        answer to land. `max_tokens` is the configured answer size, capped at a
+        quarter of the window so a host who set the answer larger than the
+        window still gets a usable budget.
+
+        Measured on session `emrg-task` (2026-12-14): 848 records were handed to
+        one call against a 131,072-token window, the request became 811,586
+        tokens, and the server refused it on memory — nothing before that call
+        had compared the history to `context_window` at all.
+        """
+        window = int(self.llm.config.context_window)
+        if window <= 0:
+            return 1
+        reserve = min(int(self.llm.config.max_tokens), window // 4)
+        return max(window - reserve, 1)
+
     def _retained_tail_budget_chars(self) -> int | None:
         """Characters a compacted history's retained tail may hold (issue #1992).
 
@@ -7439,7 +7460,24 @@ class EmrgServer:
         mistake and *is* a length problem (see `classify_llm_error`).
 
         Chunked failures propagate as-is; the caller decides how to report.
+
+        A history already over the budget goes straight to the chunker, without
+        the single call being attempted: that call carries the whole session,
+        so the attempt is both futile and the expensive way to learn it. On
+        2026-12-14 the history was 848 records, the call became 811,586 tokens
+        against a 131,072-token window, and finding out cost a 17.96 GB prefill
+        on a machine with 8.58 GB to spare.
         """
+        budget = self._compact_input_budget_tokens()
+        estimated = self._estimate_text(self._records_to_text(records))
+        if estimated > budget:
+            logger.warning(
+                "%s: %d records estimate %d tokens, over the %d-token budget "
+                "(context_window=%d) — splitting before sending",
+                source, len(records), estimated, budget,
+                self.llm.config.context_window,
+            )
+            return await self._chunked_compact(records)
         try:
             return await self._do_compact(session, records)
         except RuntimeError as e:
@@ -7620,62 +7658,131 @@ class EmrgServer:
         )
         return await self._adaptive_chunk_summarize(to_compact, 0)
 
-    async def _adaptive_chunk_summarize(
-        self, records: list[dict], depth: int, max_depth: int = 8
-    ) -> str:
-        """Summarize records, binary-splitting on context-limit errors."""
-        if not records:
-            return ""
+    @staticmethod
+    def _split_records_by_tokens(records: list[dict]) -> int:
+        """Index at which to cut `records` so each half carries about half the
+        estimated tokens.
 
-        # Single record that's too large → truncate and recurse
-        if len(records) == 1:
-            try:
-                text = self._records_to_text(records)
-                msg = await self.llm.chat([{
-                    "role": "user",
-                    "content": f"Summarize this conversation segment:\n\n{text}",
-                }], tools=None)
-                return msg.get("content", "")
-            except RuntimeError as e:
-                if is_overlong_error(e) and depth < max_depth:
-                    record = self._truncate_record(
-                        records[0],
-                        self.llm.config.context_window // 2,
-                    )
-                    return await self._adaptive_chunk_summarize([record], depth + 1, max_depth)
-                raise
+        The chunker cut at `len(records) // 2`, which prices every record the
+        same. A session holding one enormous tool result among hundreds of
+        short messages then split into two halves that were *each* still over
+        the window, so every retry was refused and the depth budget was spent
+        on halves that could never fit (measured 2026-12-14: 848 records,
+        811,586 tokens). Weighting by size puts the huge record in a half of
+        its own instead.
 
-        chunk_text = self._records_to_text(records)
+        The weight is the rendered text, not the raw record: `_records_to_text`
+        truncates a tool result to 500 characters, so a record's stored size
+        and its sent size are different numbers and only the second one is what
+        the provider bills.
+
+        Never returns 0 or `len(records)`: either would hand the caller a half
+        identical to its parent, and the recursion would stop shrinking.
+        """
+        sizes = [
+            EmrgServer._estimate_text(EmrgServer._records_to_text([record]))
+            for record in records
+        ]
+        total = sum(sizes)
+        running = 0
+        for index, size in enumerate(sizes):
+            running += size
+            if running * 2 >= total:
+                return min(max(index + 1, 1), len(records) - 1)
+        return len(records) - 1
+
+    async def _merge_two_summaries(self, first: str, second: str) -> str:
+        """Merge two segment summaries into one.
+
+        A merger that fails falls back to the pair as it stands: a raw
+        concatenation is still a usable summary, a lost one is not.
+        """
+        combined = f"{first}\n---\n{second}"
         try:
             msg = await self.llm.chat([{
                 "role": "user",
-                "content": f"Summarize this conversation segment:\n\n{chunk_text}",
+                "content": (
+                    "Merge these two conversation summaries into one "
+                    f"coherent summary:\n\n{combined}"
+                ),
+            }], tools=None)
+            return msg.get("content", combined)
+        except RuntimeError:
+            return combined  # can't merge — return raw combined
+
+    async def _adaptive_chunk_summarize(
+        self, records: list[dict], depth: int, max_depth: int = 8
+    ) -> str:
+        """Summarize records, splitting *before* each request: on the size
+        estimate first, then on a context-limit refusal the estimate missed.
+
+        Splitting only after a refusal made the retry ladder the discovery
+        mechanism, and discovery ran on the provider's machine: one 811,586
+        token attempt, refused on memory, then halving by record count until
+        the GPU gave out and the model was evicted (2026-12-14). The estimate
+        now cuts first, so a refusal is the rare correction rather than the
+        plan.
+        """
+        if not records:
+            return ""
+
+        budget = self._compact_input_budget_tokens()
+        text = self._records_to_text(records)
+        estimated = self._estimate_text(text)
+
+        # Too big to send and splittable: cut on the estimate, before trying.
+        if estimated > budget and len(records) > 1 and depth < max_depth:
+            mid = self._split_records_by_tokens(records)
+            logger.info(
+                "chunked compact: %d records estimate %d tokens, over the "
+                "%d-token budget — splitting at %d without sending (depth %d)",
+                len(records), estimated, budget, mid, depth,
+            )
+            return await self._merge_two_summaries(
+                await self._adaptive_chunk_summarize(
+                    records[:mid], depth + 1, max_depth,
+                ),
+                await self._adaptive_chunk_summarize(
+                    records[mid:], depth + 1, max_depth,
+                ),
+            )
+
+        # One record that still does not fit: shrink it, then send. Half the
+        # budget, because the summarization prompt rides along in the same
+        # request and the answer needs its own room.
+        if estimated > budget and len(records) == 1 and depth < max_depth:
+            record = self._truncate_record(records[0], max(budget // 2, 1))
+            logger.info(
+                "chunked compact: one record estimates %d tokens, over the "
+                "%d-token budget — truncating before sending (depth %d)",
+                estimated, budget, depth,
+            )
+            return await self._adaptive_chunk_summarize(
+                [record], depth + 1, max_depth,
+            )
+
+        try:
+            msg = await self.llm.chat([{
+                "role": "user",
+                "content": f"Summarize this conversation segment:\n\n{text}",
             }], tools=None)
             return msg.get("content", "")
         except RuntimeError as e:
-            if is_overlong_error(e) and depth < max_depth:
-                mid = len(records) // 2
-                if mid == 0:
-                    mid = 1
-                summary_a = await self._adaptive_chunk_summarize(
-                    records[:mid], depth + 1, max_depth,
+            if is_overlong_error(e) and depth < max_depth and len(records) > 1:
+                logger.warning(
+                    "chunked compact: the provider refused %d estimated tokens "
+                    "as overlong — splitting (depth %d): %s",
+                    estimated, depth, e,
                 )
-                summary_b = await self._adaptive_chunk_summarize(
-                    records[mid:], depth + 1, max_depth,
+                mid = self._split_records_by_tokens(records)
+                return await self._merge_two_summaries(
+                    await self._adaptive_chunk_summarize(
+                        records[:mid], depth + 1, max_depth,
+                    ),
+                    await self._adaptive_chunk_summarize(
+                        records[mid:], depth + 1, max_depth,
+                    ),
                 )
-                combined = f"{summary_a}\n---\n{summary_b}"
-                # Merge sub-summaries
-                try:
-                    msg = await self.llm.chat([{
-                        "role": "user",
-                        "content": (
-                            "Merge these two conversation summaries into one "
-                            f"coherent summary:\n\n{combined}"
-                        ),
-                    }], tools=None)
-                    return msg.get("content", "")
-                except RuntimeError:
-                    return combined  # can't merge — return raw combined
             raise
 
     async def _merge_summaries(

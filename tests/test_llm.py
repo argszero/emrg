@@ -23,6 +23,7 @@ from emrg.server.llm import (
     CONTENT_RISK_LADDER,
     CONTENT_RISK_RUNG_DESCRIPTION,
     CONTEXT_TOO_LONG,
+    MEMORY_PRESSURE,
     OTHER_ERROR,
     LlmClient,
     carries_provider_reason,
@@ -821,6 +822,54 @@ def test_classify_unrelated_error_is_other():
     """A non-400/413 failure is neither: it must not be chunked."""
     assert classify_llm_error(_llm_error(500, "internal server error")) == OTHER_ERROR
     assert classify_llm_error(RuntimeError("connection reset")) == OTHER_ERROR
+
+
+# ── memory_pressure: a 400 that is not about length ──────────────
+#
+# oMLX answers a prefill it cannot afford with a 400 carrying its own footprint
+# sentence. The bare-400 fallback read that as "too long", so the shrink ladder
+# re-sent the same history at ever-smaller halves until the GPU failed:
+# measured 2026-12-14, 848 records / 811,586 tokens, ending in
+# `[METAL] Command buffer execution failed: Insufficient Memory`.
+
+
+def test_classify_memory_guard_refusal_is_not_a_length_problem():
+    """The real refusal body, verbatim from the incident."""
+    err = _llm_error(
+        400,
+        '{"error":{"message":"oMLX prefill memory guard rejected this prompt: '
+        'Prefill would require ~40.61 GB peak (current 22.65 GB + KV+SDPA '
+        '17.96 GB) but the prefill limit is 31.23 GB (dynamic ceiling 33.94 GB '
+        '- safety margin 2.72 GB)."}}',
+    )
+    assert classify_llm_error(err) == MEMORY_PRESSURE
+    assert not is_overlong_error(err)  # the shrink ladder must not be entered
+
+
+def test_classify_metal_out_of_memory_is_memory_pressure():
+    """The error the incident finally died on, after the ladder ran out."""
+    err = RuntimeError(
+        "[METAL] Command buffer execution failed: Insufficient Memory "
+        "(00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)"
+    )
+    assert classify_llm_error(err) == MEMORY_PRESSURE
+
+
+def test_classify_process_memory_limit_is_memory_pressure():
+    err = RuntimeError(
+        "Request aborted: process memory limit exceeded (usage 37.1 GB, abort "
+        "threshold (hard watermark) 33.6 GB)"
+    )
+    assert classify_llm_error(err) == MEMORY_PRESSURE
+
+
+def test_a_genuine_context_overflow_is_still_too_long():
+    """Control: the memory class must not swallow the length class — the
+    wordings the chunker exists for still answer `context_too_long`."""
+    assert classify_llm_error(
+        _llm_error(400, "This model's maximum context length is 65536 tokens")
+    ) == CONTEXT_TOO_LONG
+    assert is_overlong_error(_llm_error(400, "bad request"))
 
 
 # ── is_overlong_error: one word list, asked in one place (issue #1336) ──
