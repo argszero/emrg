@@ -200,6 +200,11 @@ from emrg.server.scheduler import (
     task_run_files,
 )
 from emrg.server import logcontext
+# The account's relay: one outbound connection that says this machine is running, and the
+# tunnels another machine's session arrives through (host request, 2026-12-14).
+from emrg.server.relay import link_from_auth as _relay_link_from_auth
+from emrg.server.relay import split_remote as _relay_split_remote
+from emrg.server.relay import remote_session_id as _relay_session_id
 
 logger = logging.getLogger(__name__)
 
@@ -1491,6 +1496,13 @@ class EmrgServer:
         # GUI respawns hit the PID lock and exited. The daemon re-asserts its
         # token file periodically so any external deletion self-heals.
         self._port_keepalive_task = asyncio.create_task(self._port_keepalive_loop())
+        # The relay link: this machine's presence on the account, and the tunnels through
+        # it. `None` when this machine has never logged in — a fresh install runs exactly
+        # as it did before, with no outbound connection and no roster.
+        self._relay = _relay_link_from_auth(self)
+        self._relay_task = (
+            asyncio.create_task(self._relay.run()) if self._relay is not None else None
+        )
 
         self._scheduler = TaskScheduler(self.identity)
         self._scheduler.load_and_start()
@@ -1619,6 +1631,7 @@ class EmrgServer:
             (self._skills_ttl_task, "skills-ttl loop"),
             (self._upgrade_tick_task, "upgrade-tick loop"),
             (self._port_keepalive_task, "port-keepalive loop"),
+            (self._relay_task, "relay link"),
         ):
             try:
                 if task is not None:
@@ -2084,6 +2097,17 @@ class EmrgServer:
                     await self._send(ws, {"error": f"invalid json: {e}"})
                     continue
 
+                # A frame naming another machine's conversation is not this machine's to run:
+                # the daemon that owns it is one hop away through the account's relay, and this
+                # one carries the frame there unread (host request, 2026-12-14). The hook is here,
+                # before every handler, so each message type that can name a session is covered by
+                # construction — a list of types would be a list to keep in step with the dispatch
+                # below, and the one it forgot would fail silently.
+                _remote = _relay_split_remote(str(data.get("session_id") or ""))
+                if _remote is not None and self._relay is not None:
+                    await self._relay.carry(ws, _remote[0], _remote[1], data)
+                    continue
+
                 # Track session for disconnect-time consolidation
                 # Phase 2 broadcast: maintain subscription on session_id change
                 # (protocol-contract §2.6.2 — the read loop is the only place
@@ -2337,6 +2361,10 @@ class EmrgServer:
             if last_session_id:
                 self._session_subscribers.get(last_session_id, {}).pop(ws, None)
             self._all_connections.discard(ws)
+            # Its remote conversations go with it: a tunnel left open would keep the other
+            # machine streaming into a window that no longer exists.
+            if self._relay is not None:
+                self._relay.clients.drop_client(ws)
             try:
                 await ws.close()
             except Exception:
@@ -3681,6 +3709,15 @@ class EmrgServer:
                 })
                 return
             await self._handle_list_sessions(Path(cwd), ws)
+
+        elif msg_type == "list_machines":
+            # The account's other machines, as the relay last reported them: which are running,
+            # and what each published. No network call — the link keeps this cache.
+            await self._send(ws, {
+                "type": "machines",
+                "machines": self._relay.machines if self._relay is not None else [],
+                "linked": self._relay is not None,
+            })
 
         elif msg_type == "list_all_sessions":
             # issue #2978: no `cwd` argument on purpose -- the register is the subject,
@@ -7945,6 +7982,39 @@ class EmrgServer:
             key=lambda m: m.get("updated_at") or m.get("created_at", ""),
             reverse=True,
         )
+        # Another machine's conversations, as the relay last reported them: a host looking at one
+        # window should not have to remember which machine a conversation lives on. The id carries
+        # the machine, so opening one takes the same path a local one does — the hook in
+        # `_handle_client` sends the frame on, and the frames that come back carry this spelling.
+        for machine in (self._relay.machines if self._relay is not None else []):
+            if not isinstance(machine, dict):
+                continue
+            machine_id = str(machine.get("machine_id") or "")
+            if not machine_id or machine_id == (self._relay._machine_id if self._relay else ""):
+                # Its own sessions are already in the list above, read from disk rather than
+                # from a report about itself.
+                continue
+            listing = machine.get("listing")
+            rows = listing.get("sessions") if isinstance(listing, dict) else None
+            for row in rows or []:
+                if not isinstance(row, dict):
+                    continue
+                target = str(row.get("session_id") or "")
+                if not target:
+                    continue
+                sessions.append({
+                    "session_id": _relay_session_id(machine_id, target),
+                    "agent": row.get("agent", ""),
+                    "title": row.get("title", ""),
+                    "updated_at": row.get("updated_at", ""),
+                    "message_count": row.get("message_count", 0),
+                    # No local directory: this conversation is not on this machine, and a path
+                    # here would be a path a client could try to open.
+                    "cwd": "",
+                    "machine": machine_id,
+                    "remote": True,
+                })
+
         await self._send(ws, {
             "type": "all_sessions",
             "sessions": sessions,
