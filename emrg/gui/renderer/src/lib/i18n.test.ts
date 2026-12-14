@@ -230,11 +230,14 @@ describe("词典完整性守卫（防漂移）", () => {
   // 文案，中英各减 45 条 → 672 - 45 = 627。这个数由下面这道守卫量，别处不再写。
   // 2026-12-14：宿主「创建了 profile、设置了，可是没保存住」。保存后回答「写进了哪份
   // 配置」、新建撞上已有名字时说明「一个字都没动」，中英各加两条 → 627 + 2 = 629。
-  it("zh/en 各 629 个 key 且完全对齐", () => {
+  // 合并编辑器分支时：批注开关与浏览器前进/后退两栏的文案共八条并进来
+  // （annoAdd/annoClear/annoPlaceholder/annoRemove/annoSend/annotate、back、forward），
+  // 在 629 之上 → 629 + 8 = 637，两侧键集合逐字对齐，下面这道守卫量它。
+  it("zh/en 各 637 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(629);
-    expect(enKeys.length).toBe(629);
+    expect(zhKeys.length).toBe(637);
+    expect(enKeys.length).toBe(637);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);

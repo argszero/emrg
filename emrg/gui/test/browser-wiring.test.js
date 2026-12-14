@@ -146,3 +146,30 @@ test("both views read frame navigation off the event object Electron 31 passes",
   const preview = functionRegion("ensureBrowserView");
   assert.match(preview, /will-frame-navigate|applyBrowserPolicy/, "the browser's handlers hang off its own view");
 });
+
+test("前进后退走视图自己的历史，界面只知道能不能走（宿主 2026-12-12T14:30）", () => {
+  // 历史是视图的，不是主进程另存的一份：所以「能不能退/进」问视图，「退/进」动视图的历史。
+  // 另存一份必然有一份是旧的，而旧的那一份会把一个真能点的按钮画成灰的。
+  const step = functionRegion("stepBrowser");
+  assert.match(step, /canGoBack\(\)/, "能不能退由视图回答");
+  assert.match(step, /canGoForward\(\)/, "能不能进由视图回答");
+  assert.match(step, /goBack\(\)/, "退是走历史");
+  assert.match(step, /goForward\(\)/, "进也是走历史");
+  assert.doesNotMatch(
+    step,
+    /loadURL\(/,
+    "重新载入上一个地址不是后退：它会丢掉滚动位置、填了一半的表单和页面自己写的状态",
+  );
+  assert.match(MAIN, /ipcMain\.handle\(\s*"emrg:browserBack"/, "渲染层要有一条能退的路");
+  assert.match(MAIN, /ipcMain\.handle\(\s*"emrg:browserForward"/, "也要有一条能进的路");
+
+  // 页面自己也会换地址——点链接、表单、`location.href`。不跟着走，重载会刷回上一次输入的
+  // 地址，页面批注算出来的文件也是错的那一份；而地址栏会永远停在最早那一页。
+  const view = functionRegion("ensureBrowserView");
+  assert.match(view, /did-navigate/, "载入完要跟一次");
+  assert.match(view, /did-navigate-in-page/, "同一页里的锚点跳转也是历史在动");
+  assert.match(view, /getURL\(\)/, "跟的地址来自视图，不是这里记着的那个");
+  const push = functionRegion("pushNavState");
+  assert.match(push, /canGoBack/, "推给界面的答案里要有「能不能退」");
+  assert.match(push, /emrg:browserNav/, "还要有一条送到渲染层的路");
+});
