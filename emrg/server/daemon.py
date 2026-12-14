@@ -185,6 +185,10 @@ from emrg.server.life import (
     judge_dir,
     life_section,
 )
+from emrg.server import model_scope
+from emrg.server.model_scope import ModelChoice
+from emrg.tools.session_message_tool import SendToSessionTool
+from emrg.tools.session_model_tool import SessionModelTool
 from emrg.tools.subagent_tool import SubagentTool
 from emrg.skills.loader import load_skills, load_skills_with_shadows
 from emrg.skills.registry import ensure_catalog_file, load_catalog_skills, skill_is_managed
@@ -196,6 +200,11 @@ from emrg.server.scheduler import (
     task_run_files,
 )
 from emrg.server import logcontext
+# The account's relay: one outbound connection that says this machine is running, and the
+# tunnels another machine's session arrives through (host request, 2026-12-14).
+from emrg.server.relay import link_from_auth as _relay_link_from_auth
+from emrg.server.relay import split_remote as _relay_split_remote
+from emrg.server.relay import remote_session_id as _relay_session_id
 
 logger = logging.getLogger(__name__)
 
@@ -260,7 +269,7 @@ def default_tool_names(platform_name: str | None = None) -> list[str]:
     """The tool names a host conversation may use (issue #2465)."""
     return [
         shell_tool_name(platform_name), "read", "write", "edit", "glob", "grep",
-        "submit_rant", "subagent",
+        "submit_rant", "subagent", "send_to_session", "session_model",
         # Reading a life value is not a privilege: the register is a file every
         # session can open, so the tool spares a turn the round trip rather than
         # guarding anything. `set_agent_life` is absent here on purpose and is
@@ -1062,6 +1071,8 @@ def build_tool_registry(
     sandbox_config: Optional[SandboxConfig] = None,
     run_subagent_cb=None,
     platform_name: str | None = None,
+    run_session_message_cb=None,
+    run_session_model_cb=None,
 ) -> ToolRegistry:
     """The daemon's tool set, built in one place so that its size is a reading.
 
@@ -1099,6 +1110,13 @@ def build_tool_registry(
     # The runner is the daemon's own method, so the tool has no path to the
     # session machinery of its own: everything that owns state stays there.
     tools.register(SubagentTool(run_subagent_cb))
+    # The same shape as `subagent`, one door over: a tool that addresses a session
+    # which already exists rather than one it creates. Registered unconditionally so
+    # the offered table is the same wherever the registry is built (a test, the
+    # daemon); a caller that supplies no runner gets the refusal the tool already
+    # writes for a call that arrives outside a daemon turn.
+    tools.register(SendToSessionTool(run_session_message_cb))
+    tools.register(SessionModelTool(run_session_model_cb))
     # Registered last, and the position is load-bearing: `to_openai_tools` emits
     # in *registry* order while `default_tool_names` states the turn's order, so
     # the two have to agree. A life tool registered above `subagent` made the
@@ -1344,6 +1362,12 @@ class EmrgServer:
         # fire-and-forget, so a slot cleared while the previous child is still
         # writing into it has its directory recreated underneath the clear.
         self._memory_tasks: dict[str, asyncio.Task] = {}
+        # The account's relay link, and the task that keeps it: `None` until `serve()` builds
+        # them, and `None` for a machine that never logged in. Declared here rather than in
+        # `serve()` so the read path can ask whether one exists — a server that never serves
+        # (a test, or a process that only builds a prompt) has no link, which is the answer.
+        self._relay = None
+        self._relay_task: asyncio.Task | None = None
 
         # Device-flow auth (rant 10:17 Stage 2b): background gh auth login --web task
         self._pending_web_auth: Optional[asyncio.Task] = None
@@ -1352,6 +1376,8 @@ class EmrgServer:
         # Build tool registry
         self.tools = build_tool_registry(
             self._sandbox_config, self._run_subagent_tool,
+            run_session_message_cb=self._run_session_message_tool,
+            run_session_model_cb=self._run_session_model_tool,
         )
         logger.info("tools registered: %s", self.tools.names)
 
@@ -1476,6 +1502,13 @@ class EmrgServer:
         # GUI respawns hit the PID lock and exited. The daemon re-asserts its
         # token file periodically so any external deletion self-heals.
         self._port_keepalive_task = asyncio.create_task(self._port_keepalive_loop())
+        # The relay link: this machine's presence on the account, and the tunnels through
+        # it. `None` when this machine has never logged in — a fresh install runs exactly
+        # as it did before, with no outbound connection and no roster.
+        self._relay = _relay_link_from_auth(self)
+        self._relay_task = (
+            asyncio.create_task(self._relay.run()) if self._relay is not None else None
+        )
 
         self._scheduler = TaskScheduler(self.identity)
         self._scheduler.load_and_start()
@@ -1604,6 +1637,7 @@ class EmrgServer:
             (self._skills_ttl_task, "skills-ttl loop"),
             (self._upgrade_tick_task, "upgrade-tick loop"),
             (self._port_keepalive_task, "port-keepalive loop"),
+            (self._relay_task, "relay link"),
         ):
             try:
                 if task is not None:
@@ -2069,6 +2103,17 @@ class EmrgServer:
                     await self._send(ws, {"error": f"invalid json: {e}"})
                     continue
 
+                # A frame naming another machine's conversation is not this machine's to run:
+                # the daemon that owns it is one hop away through the account's relay, and this
+                # one carries the frame there unread (host request, 2026-12-14). The hook is here,
+                # before every handler, so each message type that can name a session is covered by
+                # construction — a list of types would be a list to keep in step with the dispatch
+                # below, and the one it forgot would fail silently.
+                _remote = _relay_split_remote(str(data.get("session_id") or ""))
+                if _remote is not None and self._relay is not None:
+                    await self._relay.carry(ws, _remote[0], _remote[1], data)
+                    continue
+
                 # Track session for disconnect-time consolidation
                 # Phase 2 broadcast: maintain subscription on session_id change
                 # (protocol-contract §2.6.2 — the read loop is the only place
@@ -2322,6 +2367,10 @@ class EmrgServer:
             if last_session_id:
                 self._session_subscribers.get(last_session_id, {}).pop(ws, None)
             self._all_connections.discard(ws)
+            # Its remote conversations go with it: a tunnel left open would keep the other
+            # machine streaming into a window that no longer exists.
+            if self._relay is not None:
+                self._relay.clients.drop_client(ws)
             try:
                 await ws.close()
             except Exception:
@@ -3667,6 +3716,15 @@ class EmrgServer:
                 return
             await self._handle_list_sessions(Path(cwd), ws)
 
+        elif msg_type == "list_machines":
+            # The account's other machines, as the relay last reported them: which are running,
+            # and what each published. No network call — the link keeps this cache.
+            await self._send(ws, {
+                "type": "machines",
+                "machines": self._relay.machines if self._relay is not None else [],
+                "linked": self._relay is not None,
+            })
+
         elif msg_type == "list_all_sessions":
             # issue #2978: no `cwd` argument on purpose -- the register is the subject,
             # so there is no directory a caller could name to narrow it, and none it
@@ -3976,17 +4034,27 @@ class EmrgServer:
             await self._send(ws, {"type": "skills_update_result", **result})
 
         elif msg_type == "list_models":
-            await self._handle_list_models(ws)
+            await self._handle_list_models(
+                ws, str(msg.get("session_id") or ""), str(msg.get("cwd") or ""),
+            )
 
         elif msg_type == "set_model":
             model_name = msg.get("model", "").strip()
-            if not model_name:
+            scoped_session = str(msg.get("session_id") or "").strip()
+            # An empty name is a refusal for the daemon's model and the whole point
+            # of a session's: it means "follow the global model again".
+            if not model_name and not scoped_session:
                 await self._send(ws, {
                     "type": "model_set",
                     "error": "set_model requires model name",
                 })
                 return
-            await self._handle_set_model(model_name, ws)
+            await self._handle_set_model(
+                model_name, ws, scoped_session, str(msg.get("cwd") or ""),
+            )
+
+        elif msg_type == "deliver":
+            await self._handle_deliver(msg, ws)
 
         elif msg_type == "set_sandbox":
             await self._handle_set_sandbox(
@@ -4717,7 +4785,9 @@ class EmrgServer:
             return content
         path = ref.get("path", "")
         mime = ref.get("mime", "image/png")
-        if not self.llm.config.vision:
+        # The model in force for the turn doing the reading — a session may name its
+        # own, so `self.llm.config.vision` is the global answer and not this turn's.
+        if not self._active_choice().vision:
             return f"[Image: {path} — current model does not support image understanding; use the bash tool to inspect it]"
         kind = _non_regular_kind(Path(path))
         if kind is not None:
@@ -4837,7 +4907,7 @@ class EmrgServer:
         ask_injected = any(not allow for _, allow in pending)  # always False post-rant 18:18
         for preq, _ in pending:
             pcontent = self._build_user_content(
-                preq.prompt, preq.images, self.llm.config.vision
+                preq.prompt, preq.images, self._active_choice().vision
             )
             messages.append({"role": "user", "content": pcontent})
             # Stamped here, once, and carried on the frame below — the same
@@ -4888,6 +4958,14 @@ class EmrgServer:
     ) -> None:
         """Run _run_tool_loop and release the session busy lock on exit."""
         session_id = session.session_id
+        # The model this turn's requests carry, published beside the work rather than
+        # written onto the shared LLM config (host request, 2026-12-14): two sessions
+        # run at once, so a field on the client would be one turn overwriting
+        # another's answer. Set here — the wrapper every turn passes through, whichever
+        # entry started it — and retracted in the `finally` below, so a call made
+        # afterwards (a title, a summary) is back on the global model instead of
+        # inheriting the last turn's session.
+        _model_token = model_scope.enter(self._choice_for_session(session))
         # Rant 2026-08-25T17:38:56 根因 3：广播按任务 cwd 过滤——记录本任务真实 cwd，
         # 幽灵连接（错误 cwd 订阅）在任务期间收不到该会话实时流。
         self._session_task_cwds[session_id] = str(session.cwd)
@@ -4937,6 +5015,10 @@ class EmrgServer:
                 req.id, session_id,
             )
         finally:
+            # The turn's model scope ends with the turn. Without this a call made
+            # outside any turn would keep sending this session's model, and a
+            # cancelled turn would leave it behind for the next thing to run.
+            model_scope.leave(_model_token)
             # Requirement 4 (rant 2026-09-27T19:41:13): a turn ends with exactly
             # one terminal frame, whatever ended it — the loop's own `done`, or
             # this fallback. The clients clear "running" on `done` and the
@@ -5067,6 +5149,12 @@ class EmrgServer:
         that is the point of the list — it is the only map a reader has for asking
         what the daemon overrides in a call it did not write.
 
+        * **the conversation this turn is running in, for the two session tools.**
+          Injected unconditionally as ``_this_session_id`` / ``_this_cwd``: they
+          are the default target of a ``session_model`` call and the sender a
+          ``send_to_session`` call reports. A model that named its own session
+          would sometimes name a neighbour's, so this is one more fact the caller
+          does not get to choose.
         * **the session's cwd is where a filesystem tool works — for the tools
           that run a command.** Injected unconditionally into the shell tools,
           exactly as ``write``/``edit`` receive ``workspace``, so the value a
@@ -5215,6 +5303,15 @@ class EmrgServer:
             args["writable_grants"] = [
                 grant.as_wire() for grant in session.sandbox_grants
             ]
+        if tc_name in ("session_model", "send_to_session"):
+            # Which conversation this turn is running in, and where it runs. For
+            # `session_model` it is the default target — a model that had to name
+            # its own session would sometimes name a neighbour's — and for
+            # `send_to_session` it is the sender a delivered message reports.
+            # Injected unconditionally, so a value the caller put in the call is
+            # replaced rather than honoured.
+            args["_this_session_id"] = session.session_id
+            args["_this_cwd"] = str(session.cwd)
         if tc_name == "subagent":
             # The parent's identity and cwd are facts the model must not choose
             # (issue #2451): the slot is derived from both, so a caller that
@@ -5411,7 +5508,7 @@ class EmrgServer:
             "timestamp": user_stamp,
         })
 
-        user_content = self._build_user_content(req.prompt, req.images, self.llm.config.vision)
+        user_content = self._build_user_content(req.prompt, req.images, self._active_choice().vision)
         messages: list[dict] = [
             {"role": "system", "content": system_prompt},
             *history_messages,
@@ -5567,7 +5664,7 @@ class EmrgServer:
                     # vs 222K real, gate never fired).
                     self._warn_missing_usage_anchor(session, messages, estimated)
                 trigger_at = int(
-                    self.llm.config.context_window
+                    self._active_choice().context_window
                     * self.llm.config.auto_compact_threshold
                 )
                 if projected > trigger_at:
@@ -7174,6 +7271,27 @@ class EmrgServer:
     # API usage, so this only needs to be in the right ballpark.
     _TOKENS_PER_IMAGE = 1000
 
+    def _compact_input_budget_tokens(self) -> int:
+        """Tokens one summarization request may carry (2026-12-14).
+
+        The window minus the room its own answer needs: the request is
+        `prompt + history`, and the summary comes back billed against the same
+        window, so a history allowed to fill the window leaves nowhere for the
+        answer to land. `max_tokens` is the configured answer size, capped at a
+        quarter of the window so a host who set the answer larger than the
+        window still gets a usable budget.
+
+        Measured on session `emrg-task` (2026-12-14): 848 records were handed to
+        one call against a 131,072-token window, the request became 811,586
+        tokens, and the server refused it on memory — nothing before that call
+        had compared the history to `context_window` at all.
+        """
+        window = int(self._active_choice().context_window)
+        if window <= 0:
+            return 1
+        reserve = min(int(self.llm.config.max_tokens), window // 4)
+        return max(window - reserve, 1)
+
     def _retained_tail_budget_chars(self) -> int | None:
         """Characters a compacted history's retained tail may hold (issue #1992).
 
@@ -7192,7 +7310,7 @@ class EmrgServer:
         threshold = self.llm.config.auto_compact_threshold
         if threshold <= 0.0:
             return None
-        budget = int(self.llm.config.context_window * threshold)
+        budget = int(self._active_choice().context_window * threshold)
         return budget if budget > 0 else None
 
     def _estimate_tokens(
@@ -7439,7 +7557,24 @@ class EmrgServer:
         mistake and *is* a length problem (see `classify_llm_error`).
 
         Chunked failures propagate as-is; the caller decides how to report.
+
+        A history already over the budget goes straight to the chunker, without
+        the single call being attempted: that call carries the whole session,
+        so the attempt is both futile and the expensive way to learn it. On
+        2026-12-14 the history was 848 records, the call became 811,586 tokens
+        against a 131,072-token window, and finding out cost a 17.96 GB prefill
+        on a machine with 8.58 GB to spare.
         """
+        budget = self._compact_input_budget_tokens()
+        estimated = self._estimate_text(self._records_to_text(records))
+        if estimated > budget:
+            logger.warning(
+                "%s: %d records estimate %d tokens, over the %d-token budget "
+                "(context_window=%d) — splitting before sending",
+                source, len(records), estimated, budget,
+                self.llm.config.context_window,
+            )
+            return await self._chunked_compact(records)
         try:
             return await self._do_compact(session, records)
         except RuntimeError as e:
@@ -7620,62 +7755,131 @@ class EmrgServer:
         )
         return await self._adaptive_chunk_summarize(to_compact, 0)
 
-    async def _adaptive_chunk_summarize(
-        self, records: list[dict], depth: int, max_depth: int = 8
-    ) -> str:
-        """Summarize records, binary-splitting on context-limit errors."""
-        if not records:
-            return ""
+    @staticmethod
+    def _split_records_by_tokens(records: list[dict]) -> int:
+        """Index at which to cut `records` so each half carries about half the
+        estimated tokens.
 
-        # Single record that's too large → truncate and recurse
-        if len(records) == 1:
-            try:
-                text = self._records_to_text(records)
-                msg = await self.llm.chat([{
-                    "role": "user",
-                    "content": f"Summarize this conversation segment:\n\n{text}",
-                }], tools=None)
-                return msg.get("content", "")
-            except RuntimeError as e:
-                if is_overlong_error(e) and depth < max_depth:
-                    record = self._truncate_record(
-                        records[0],
-                        self.llm.config.context_window // 2,
-                    )
-                    return await self._adaptive_chunk_summarize([record], depth + 1, max_depth)
-                raise
+        The chunker cut at `len(records) // 2`, which prices every record the
+        same. A session holding one enormous tool result among hundreds of
+        short messages then split into two halves that were *each* still over
+        the window, so every retry was refused and the depth budget was spent
+        on halves that could never fit (measured 2026-12-14: 848 records,
+        811,586 tokens). Weighting by size puts the huge record in a half of
+        its own instead.
 
-        chunk_text = self._records_to_text(records)
+        The weight is the rendered text, not the raw record: `_records_to_text`
+        truncates a tool result to 500 characters, so a record's stored size
+        and its sent size are different numbers and only the second one is what
+        the provider bills.
+
+        Never returns 0 or `len(records)`: either would hand the caller a half
+        identical to its parent, and the recursion would stop shrinking.
+        """
+        sizes = [
+            EmrgServer._estimate_text(EmrgServer._records_to_text([record]))
+            for record in records
+        ]
+        total = sum(sizes)
+        running = 0
+        for index, size in enumerate(sizes):
+            running += size
+            if running * 2 >= total:
+                return min(max(index + 1, 1), len(records) - 1)
+        return len(records) - 1
+
+    async def _merge_two_summaries(self, first: str, second: str) -> str:
+        """Merge two segment summaries into one.
+
+        A merger that fails falls back to the pair as it stands: a raw
+        concatenation is still a usable summary, a lost one is not.
+        """
+        combined = f"{first}\n---\n{second}"
         try:
             msg = await self.llm.chat([{
                 "role": "user",
-                "content": f"Summarize this conversation segment:\n\n{chunk_text}",
+                "content": (
+                    "Merge these two conversation summaries into one "
+                    f"coherent summary:\n\n{combined}"
+                ),
+            }], tools=None)
+            return msg.get("content", combined)
+        except RuntimeError:
+            return combined  # can't merge — return raw combined
+
+    async def _adaptive_chunk_summarize(
+        self, records: list[dict], depth: int, max_depth: int = 8
+    ) -> str:
+        """Summarize records, splitting *before* each request: on the size
+        estimate first, then on a context-limit refusal the estimate missed.
+
+        Splitting only after a refusal made the retry ladder the discovery
+        mechanism, and discovery ran on the provider's machine: one 811,586
+        token attempt, refused on memory, then halving by record count until
+        the GPU gave out and the model was evicted (2026-12-14). The estimate
+        now cuts first, so a refusal is the rare correction rather than the
+        plan.
+        """
+        if not records:
+            return ""
+
+        budget = self._compact_input_budget_tokens()
+        text = self._records_to_text(records)
+        estimated = self._estimate_text(text)
+
+        # Too big to send and splittable: cut on the estimate, before trying.
+        if estimated > budget and len(records) > 1 and depth < max_depth:
+            mid = self._split_records_by_tokens(records)
+            logger.info(
+                "chunked compact: %d records estimate %d tokens, over the "
+                "%d-token budget — splitting at %d without sending (depth %d)",
+                len(records), estimated, budget, mid, depth,
+            )
+            return await self._merge_two_summaries(
+                await self._adaptive_chunk_summarize(
+                    records[:mid], depth + 1, max_depth,
+                ),
+                await self._adaptive_chunk_summarize(
+                    records[mid:], depth + 1, max_depth,
+                ),
+            )
+
+        # One record that still does not fit: shrink it, then send. Half the
+        # budget, because the summarization prompt rides along in the same
+        # request and the answer needs its own room.
+        if estimated > budget and len(records) == 1 and depth < max_depth:
+            record = self._truncate_record(records[0], max(budget // 2, 1))
+            logger.info(
+                "chunked compact: one record estimates %d tokens, over the "
+                "%d-token budget — truncating before sending (depth %d)",
+                estimated, budget, depth,
+            )
+            return await self._adaptive_chunk_summarize(
+                [record], depth + 1, max_depth,
+            )
+
+        try:
+            msg = await self.llm.chat([{
+                "role": "user",
+                "content": f"Summarize this conversation segment:\n\n{text}",
             }], tools=None)
             return msg.get("content", "")
         except RuntimeError as e:
-            if is_overlong_error(e) and depth < max_depth:
-                mid = len(records) // 2
-                if mid == 0:
-                    mid = 1
-                summary_a = await self._adaptive_chunk_summarize(
-                    records[:mid], depth + 1, max_depth,
+            if is_overlong_error(e) and depth < max_depth and len(records) > 1:
+                logger.warning(
+                    "chunked compact: the provider refused %d estimated tokens "
+                    "as overlong — splitting (depth %d): %s",
+                    estimated, depth, e,
                 )
-                summary_b = await self._adaptive_chunk_summarize(
-                    records[mid:], depth + 1, max_depth,
+                mid = self._split_records_by_tokens(records)
+                return await self._merge_two_summaries(
+                    await self._adaptive_chunk_summarize(
+                        records[:mid], depth + 1, max_depth,
+                    ),
+                    await self._adaptive_chunk_summarize(
+                        records[mid:], depth + 1, max_depth,
+                    ),
                 )
-                combined = f"{summary_a}\n---\n{summary_b}"
-                # Merge sub-summaries
-                try:
-                    msg = await self.llm.chat([{
-                        "role": "user",
-                        "content": (
-                            "Merge these two conversation summaries into one "
-                            f"coherent summary:\n\n{combined}"
-                        ),
-                    }], tools=None)
-                    return msg.get("content", "")
-                except RuntimeError:
-                    return combined  # can't merge — return raw combined
             raise
 
     async def _merge_summaries(
@@ -7784,6 +7988,39 @@ class EmrgServer:
             key=lambda m: m.get("updated_at") or m.get("created_at", ""),
             reverse=True,
         )
+        # Another machine's conversations, as the relay last reported them: a host looking at one
+        # window should not have to remember which machine a conversation lives on. The id carries
+        # the machine, so opening one takes the same path a local one does — the hook in
+        # `_handle_client` sends the frame on, and the frames that come back carry this spelling.
+        for machine in (self._relay.machines if self._relay is not None else []):
+            if not isinstance(machine, dict):
+                continue
+            machine_id = str(machine.get("machine_id") or "")
+            if not machine_id or machine_id == (self._relay._machine_id if self._relay else ""):
+                # Its own sessions are already in the list above, read from disk rather than
+                # from a report about itself.
+                continue
+            listing = machine.get("listing")
+            rows = listing.get("sessions") if isinstance(listing, dict) else None
+            for row in rows or []:
+                if not isinstance(row, dict):
+                    continue
+                target = str(row.get("session_id") or "")
+                if not target:
+                    continue
+                sessions.append({
+                    "session_id": _relay_session_id(machine_id, target),
+                    "agent": row.get("agent", ""),
+                    "title": row.get("title", ""),
+                    "updated_at": row.get("updated_at", ""),
+                    "message_count": row.get("message_count", 0),
+                    # No local directory: this conversation is not on this machine, and a path
+                    # here would be a path a client could try to open.
+                    "cwd": "",
+                    "machine": machine_id,
+                    "remote": True,
+                })
+
         await self._send(ws, {
             "type": "all_sessions",
             "sessions": sessions,
@@ -7919,9 +8156,16 @@ class EmrgServer:
         })
 
     async def _handle_list_models(
-        self, ws
+        self, ws, session_id: str = "", cwd: str = "",
     ) -> None:
         """Return available models for /model switching.
+
+        A caller that names a session gets **that conversation's** current model
+        highlighted, plus ``inherits_global`` saying whether it chose one at all
+        (host request, 2026-12-14). Without the flag a picker could only show a name,
+        and "this conversation follows the global model" and "this conversation was
+        set to the model the global one happens to be" would look the same until the
+        global model moved.
 
         Builds a merged list: the current default model from [llm] config,
         plus any additional models from [[llm.models]]. The default model
@@ -7943,27 +8187,85 @@ class EmrgServer:
                 merged.append(dict(m))
                 seen.add(m["name"])
 
+        current = default_name
+        inherits_global = True
+        if session_id and cwd:
+            choice = self._choice_for_session(
+                self._get_or_create_session(session_id, Path(cwd))
+            )
+            inherits_global = choice.inherits_global
+            if not choice.inherits_global:
+                current = choice.name
+
         await self._send(ws, {
             "type": "models_list",
             "models": merged,
-            "current": default_name,
+            "current": current,
+            "session_id": session_id,
+            "inherits_global": inherits_global,
         })
 
     async def _handle_set_model(
-        self, model_name: str, ws
+        self, model_name: str, ws, session_id: str = "", cwd: str = "",
     ) -> None:
-        """Switch the runtime LLM model and context_window.
+        """Switch the runtime LLM model — the daemon's, or one conversation's.
 
-        Not persisted — on restart, reverts to what the active profile names.
-        The model_name must be either the default model or in [[llm.models]].
-        If not found in [[llm.models]], the context_window is kept as-is.
+        Two scopes behind one command (host request, 2026-12-14):
+
+        * **no `session_id`** — the daemon's model, which every conversation follows
+          unless it named its own. Not persisted: on restart it reverts to what the
+          active profile names, which has been true since `/model` existed.
+        * **with `session_id` and `cwd`** — that conversation's model, stored in its
+          `meta.json`. An empty `model_name` hands it back to the global model, which
+          is a choice like any other and is stored as the *absence* of one.
+
+        A session-scoped switch names its own frame type instead of reusing
+        `model_set`: both clients resolve a pending `/model` on that name, so a
+        neighbour's model reported under it would clear a switch the client was
+        still waiting on and then display a model the daemon is not using there.
         """
-        frame = self._apply_model_switch(model_name)
+        if not session_id:
+            frame = self._apply_model_switch(model_name)
+            await self._send(ws, frame)
+            # Phase 2 broadcast: the daemon's model is global state — all connected
+            # clients must see the same model (protocol-contract §2.6.3).
+            # The requester already got model_set above; exclude it from _broadcast_all.
+            await self._broadcast_all(frame, exclude=ws)
+            return
+        if not cwd:
+            await self._send(ws, {
+                "type": "session_model_set",
+                "session_id": session_id,
+                "error": "set_model with a session_id requires cwd as well",
+            })
+            return
+        frame = self._set_session_model(session_id, cwd, model_name)
         await self._send(ws, frame)
-        # Phase 2 broadcast: model is global daemon state — all connected
-        # clients must see the same model (protocol-contract §2.6.3).
-        # The requester already got model_set above; exclude it from _broadcast_all.
-        await self._broadcast_all(frame, exclude=ws)
+        # Only that conversation's subscribers: its model is not its neighbour's.
+        await self._broadcast(session_id, frame)
+
+    def _set_session_model(self, session_id: str, cwd: str, model_name: str) -> dict:
+        """Store one conversation's model choice and answer the frame that says so.
+
+        The one writer of the state: the client's switch and the `session_model`
+        tool both come through here, so the two cannot store different things or
+        report different frames.
+        """
+        session = self._get_or_create_session(session_id, Path(cwd))
+        session.set_model(model_name)
+        choice = self._choice_for_session(session)
+        return {
+            "type": "session_model_set",
+            "session_id": session_id,
+            # The name the host chose, or "" when the conversation follows the
+            # global model — the same spelling an empty `model` sent.
+            "model": "" if choice.inherits_global else choice.name,
+            "api_model": choice.api_model,
+            "context_window": choice.context_window,
+            "vision": choice.vision,
+            "vision_source": choice.vision_source,
+            "inherits_global": choice.inherits_global,
+        }
 
     async def _handle_set_sandbox(
         self, session_id: str, cwd: str, mode: str, ws
@@ -8222,6 +8524,68 @@ class EmrgServer:
             frame["error"] = error
         return frame
 
+    def _resolve_choice(self, name: str | None, *, inherits_global: bool = False) -> ModelChoice:
+        """One model name, resolved into everything a turn needs from it.
+
+        The **one** resolver: `/model`'s global switch, a session's own choice and
+        the model a request is actually sent to all call it, so a profile entry's
+        display name, API id, context window and image flag cannot be resolved one
+        way for the status line and another way for the request.
+
+        An empty name means the global model and answers with the values startup
+        already put on `self.llm.config` — not with a fresh lookup, because the
+        global model is the profile's own `[llm] model` and may name no entry at
+        all. A name that matches no `[[llm.models]]` entry keeps the global context
+        window, which is what `/model` has always done for an unknown name.
+        """
+        cfg = self.llm.config
+        if not name:
+            return ModelChoice(
+                name=cfg.model,
+                api_model=cfg.model,
+                context_window=int(cfg.context_window),
+                vision=bool(cfg.vision),
+                vision_source="global",
+                inherits_global=True,
+            )
+        entry = find_model_entry(cfg.models, name)
+        api_model = name
+        window = int(cfg.context_window)
+        if entry is not None:
+            # `find_model_entry` matches the display name or the API id, so a switch
+            # that names either one reads the same entry's window (the drift
+            # `find_model_entry` exists to close).
+            api_model = entry.get("model") or name
+            declared = entry.get("context_window")
+            if isinstance(declared, int) and not isinstance(declared, bool) and declared > 0:
+                window = declared
+        vision, source = resolve_model_vision(cfg.models, name, cfg.vision_default)
+        return ModelChoice(
+            name=name,
+            api_model=api_model,
+            context_window=window,
+            vision=vision,
+            vision_source=source,
+            inherits_global=inherits_global,
+        )
+
+    def _choice_for_session(self, session: Session | None) -> ModelChoice:
+        """The model this session's turns run with: its own choice, else the global one."""
+        name = session.model if session is not None else None
+        return self._resolve_choice(name, inherits_global=not name)
+
+    def _active_choice(self) -> ModelChoice:
+        """The model now in force: the running turn's, or the global one outside a turn.
+
+        Every reader of a model's *capabilities* inside the loop asks this rather
+        than `self.llm.config`, because the two disagree exactly when a session named
+        its own model — and the disagreement would be a request sent to one model at
+        another model's context budget, or an image handed to a model that cannot
+        see (`vision`).
+        """
+        current = model_scope.current()
+        return current if current is not None else self._resolve_choice(None)
+
     def _apply_model_switch(self, model_name: str) -> dict:
         """The state change behind `/model`, as one reusable step.
 
@@ -8236,59 +8600,277 @@ class EmrgServer:
         old_ctx = self.llm.config.context_window
         old_vision = self.llm.config.vision
 
-        # Find the matching [[llm.models]] entry (if any) to resolve
-        # context_window and optional model name override. Through
-        # `find_model_entry`, the same matcher the vision resolution below uses:
-        # while this loop matched `name` only, a switch that named the entry by
-        # its API id silently kept the previous model's context window — the
-        # inheritance the vision flag was just fixed for (rant 2026-09-17T16:53:02).
-        new_ctx: int | None = None
-        api_model: str = model_name  # default: use display name as API model
-        entry = find_model_entry(self.llm.config.models, model_name)
-        if entry is not None:
-            new_ctx = entry.get("context_window")
-            api_model = entry.get("model", model_name)
+        # The entry's window, its API id and its image flag come from `_resolve_choice`
+        # — the same resolver a session's own choice goes through, so a switch and a
+        # session cannot disagree about what a name means. The history of why that
+        # matters is the resolver's own docstring (rant 2026-09-17T16:53:02).
+        choice = self._resolve_choice(model_name)
 
-        # vision comes from one place, with a stated priority (rant
-        # 2026-09-17T16:53:02): the entry's own key wins, otherwise the
-        # top-level `[llm] vision` default applies — including when the entry
-        # has no key or does not exist. What it must never do is keep the
-        # previous model's value, which is what a missing key used to mean: a
-        # non-vision model would be handed an image, and a vision model would be
-        # degraded to text, both without a word in the log.
-        new_vision, vision_source = resolve_model_vision(
-            self.llm.config.models, model_name, self.llm.config.vision_default
-        )
-
-        self.llm.config.model = api_model
-        if api_model != old_model:
+        self.llm.config.model = choice.api_model
+        if choice.api_model != old_model:
             # Community feedback 2026-08-26T18:21:30 (Dev.to 3dh3g): a real
             # API model change invalidates every usage anchor — the base held
             # the previous provider's real prompt_tokens, which would mix
             # with the new estimate delta on the next auto-compact projection.
             self._invalidate_usage_anchors_on_switch()
-        if new_ctx is not None:
-            self.llm.config.context_window = new_ctx
-        self.llm.config.vision = new_vision
+        self.llm.config.context_window = choice.context_window
+        self.llm.config.vision = choice.vision
 
         logger.info(
             "model switched: %s → %s (api=%s, context_window: %d → %d, "
             "vision: %s → %s, source: %s)",
-            old_model, model_name, api_model, old_ctx, self.llm.config.context_window,
-            old_vision, self.llm.config.vision, vision_source,
+            old_model, model_name, choice.api_model, old_ctx, choice.context_window,
+            old_vision, choice.vision, choice.vision_source,
         )
 
         return {
             "type": "model_set",
             "model": model_name,
-            "context_window": self.llm.config.context_window,
+            "context_window": choice.context_window,
             # The effective value, not the declaration (rant 2026-09-17T16:53:02):
             # a client that reads the profile's static value reads something else
             # than what the daemon will do with an image.
-            "vision": self.llm.config.vision,
-            "vision_source": vision_source,
+            "vision": choice.vision,
+            "vision_source": choice.vision_source,
             "previous": old_model,
+            # This frame is the global switch: it names no session and says so, which
+            # is how a client tells "the daemon's model moved" from "one
+            # conversation's model moved" when both arrive on the same connection.
+            "session_id": "",
+            "inherits_global": True,
         }
+
+    # ── Session-to-session delivery (host request, 2026-12-14) ─────────────
+
+    @staticmethod
+    def _delivered_prompt(prompt: str, source: str) -> str:
+        """A delivered message, marked with where it came from.
+
+        The marker is one line, and it is there because the target's model would
+        otherwise read a stranger's text as its own host's words — and answer it in
+        a conversation that host is reading. An empty ``source`` is a caller that
+        named none (the CLI run from a shell), and then nothing is claimed: a line
+        saying "from an unknown session" would be a claim with no evidence.
+        """
+        if not source:
+            return prompt
+        return (
+            f"[message from session {source} — a different conversation on this "
+            f"machine, which cannot see this one]\n\n{prompt}"
+        )
+
+    @staticmethod
+    def _session_cwd_from_meta(session_id: str) -> str:
+        """Where a session id was opened, read from the global index and its meta.
+
+        The sender names an id, not a directory: the index exists so any session can
+        locate another (`emrg/sessions_index.py`), and asking the sender for a path
+        as well would make every message carry a second fact that can disagree with
+        the first. Answers ``""`` for an id no index row names — the caller reports
+        that rather than inventing a directory to run in.
+        """
+        from emrg.sessions_index import _load, sessions_index_path
+
+        index = _load(sessions_index_path())
+        entry = index.get(session_id) if isinstance(index, dict) else None
+        if not isinstance(entry, str) or not entry:
+            return ""
+        meta_path = Path(entry) / "meta.json"
+        try:
+            if _non_regular_kind(meta_path) is not None:
+                return ""
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ""
+        cwd = meta.get("cwd") if isinstance(meta, dict) else None
+        return cwd if isinstance(cwd, str) else ""
+
+    @staticmethod
+    def _last_assistant_text(session: Session) -> str:
+        """The last answer in a session's history — what a waiting sender gets back."""
+        for record in reversed(session._read_history()):
+            if record.get("type") == "message" and record.get("role") == "assistant":
+                return record.get("content") or ""
+        return ""
+
+    def _begin_delivery(
+        self, target: str, prompt: str, *, source: str = "", cwd: str = "",
+    ) -> dict:
+        """Start one delivered turn, or queue it, and answer what was started.
+
+        The daemon runs this turn with **no client attached** — the ability the
+        upgrade session and a scheduled task already use — so a message reaches a
+        conversation nobody has open, and its answer stays in that conversation
+        whichever way the sender leaves. The turn is a task rather than an inline
+        await: the sender is owed an acknowledgement now, and its own turn must not
+        stand still waiting on a conversation it is only writing to.
+        """
+        resolved = (cwd or "").strip() or self._session_cwd_from_meta(target)
+        if not resolved:
+            return {"error": (
+                f"no session {target!r} on this machine — the id names no row of "
+                "~/.emrg/global/sessions_index.json and no cwd was given. Read that "
+                "file for the ids that exist here."
+            )}
+        req = TaskRequest(
+            id=f"deliver-{int(time.time() * 1000)}",
+            session_id=target,
+            cwd=resolved,
+            prompt=self._delivered_prompt(prompt, source),
+            timestamp="",
+        )
+        session = self._get_or_create_session(target, Path(resolved))
+        if self._session_busy.get(target):
+            # The target is mid-turn. Its queue is the one its own clients use, so a
+            # message and a typed prompt wait in the same place and in arrival order.
+            queued = self._session_pending.setdefault(target, [])
+            queued.append((req, True))
+            return {
+                "request_id": req.id, "session_id": target, "queued": True,
+                "position": len(queued), "session": session, "task": None,
+            }
+        # The tier is the **target's** own, resolved the way a client turn's is: a
+        # message cannot widen the sandbox of the conversation it is written to.
+        req.sandbox = resolve_client_tier(session, None)
+        self._session_busy[target] = True  # released by the wrapper
+        cancel_event = asyncio.Event()
+        self._session_cancel[target] = cancel_event
+        task = asyncio.create_task(
+            self._run_tool_loop_locked(req, None, session, cancel_event, allow_tools=True)
+        )
+        # Published so this conversation's own clients can stop it with Esc, exactly
+        # as they stop a turn they started; the wrapper retracts both by identity.
+        self._session_turn_task[target] = task
+        logger.info(
+            "delivered to session %s (from %s): %s",
+            target, source or "a shell", redact_prefix(req.prompt, 60),
+        )
+        return {
+            "request_id": req.id, "session_id": target, "queued": False,
+            "position": 0, "session": session, "task": task,
+        }
+
+    async def _handle_deliver(self, msg: dict, ws) -> None:
+        """Deliver a message into a session named by id (client message `deliver`).
+
+        Answers `delivered` as soon as the turn is started or queued, and — when the
+        caller names `wait_s` — one `deliver_result` carrying the target's final
+        answer, or a refusal naming the budget it used up. The target's turn runs on
+        in both cases, and so does its answer staying in its own conversation.
+        """
+        target = str(msg.get("session_id") or "").strip()
+        prompt = msg.get("prompt") or ""
+        source = str(msg.get("from_session_id") or "").strip()
+        if not target or not isinstance(prompt, str) or not prompt.strip():
+            await self._send(ws, {
+                "type": "delivered",
+                "error": "deliver requires session_id and a non-empty prompt",
+            })
+            return
+        if await self._refuse_an_unsafe_session_id(ws, "deliver", target):
+            return
+        wait_s = msg.get("wait_s", 0)
+        if not isinstance(wait_s, int) or isinstance(wait_s, bool) or wait_s < 0:
+            wait_s = 0
+        started = self._begin_delivery(
+            target, prompt, source=source, cwd=str(msg.get("cwd") or ""),
+        )
+        if "error" in started:
+            await self._send(ws, {
+                "type": "delivered", "session_id": target, "error": started["error"],
+            })
+            return
+        await self._send(ws, {
+            "type": "delivered",
+            "session_id": target,
+            "request_id": started["request_id"],
+            "queued": started["queued"],
+            "position": started["position"],
+            "from_session_id": source,
+        })
+        task = started["task"]
+        if wait_s <= 0 or task is None:
+            return
+        done, _ = await asyncio.wait({task}, timeout=wait_s)
+        if not done:
+            await self._send(ws, {
+                "type": "deliver_result",
+                "session_id": target,
+                "request_id": started["request_id"],
+                "error": (
+                    f"the target session did not finish within {wait_s}s; its turn is "
+                    "still running and its answer stays in its own conversation."
+                ),
+            })
+            return
+        await self._send(ws, {
+            "type": "deliver_result",
+            "session_id": target,
+            "request_id": started["request_id"],
+            "text": self._last_assistant_text(started["session"]),
+        })
+
+    async def _run_session_message_tool(
+        self, *, session_id: str, message: str, wait_s: int = 0,
+        intent: str = "", from_session_id: str = "",
+    ) -> dict:
+        """The `send_to_session` tool's runner: deliver one message, say what happened."""
+        if self._unconfigured is not None:
+            return {"error": (
+                f"send_to_session: the daemon is unconfigured ({self._unconfigured})."
+            )}
+        started = self._begin_delivery(session_id, message, source=from_session_id)
+        if "error" in started:
+            return {"error": "send_to_session: " + started["error"]}
+        logger.info(
+            "session message: %s → %s (queued=%s, wait=%ss, intent=%r)",
+            from_session_id or "a tool call", session_id, started["queued"], wait_s,
+            intent,
+        )
+        head = (
+            f"Delivered to session {session_id}"
+            + (" (queued behind its running turn)" if started["queued"] else "")
+            + f". Request: {started['request_id']}."
+        )
+        task = started["task"]
+        if wait_s <= 0 or task is None:
+            return {"text": head + (
+                " Its turn is running; its answer stays in that conversation."
+            )}
+        done, _ = await asyncio.wait({task}, timeout=wait_s)
+        if not done:
+            return {"text": head + (
+                f" It did not finish within {wait_s}s, so this call returns without its "
+                "answer; its turn is still running and its answer stays in that "
+                "conversation. Raise `wait_s` to wait longer."
+            )}
+        answer = self._last_assistant_text(started["session"])
+        return {"text": head + "\n\nIts final answer:\n\n" + (answer or "(it answered with nothing)")}
+
+    async def _run_session_model_tool(
+        self, *, this_session_id: str = "", this_cwd: str = "",
+        session_id: str = "", model: str = "",
+    ) -> dict:
+        """The `session_model` tool's runner: change one conversation's model."""
+        target = (session_id or this_session_id).strip()
+        cwd = this_cwd if target == this_session_id else self._session_cwd_from_meta(target)
+        if not target or not cwd:
+            return {"error": (
+                "session_model: I cannot tell which conversation to change — this turn "
+                "names no session and no `session_id` was given."
+            )}
+        frame = self._set_session_model(target, cwd, model)
+        await self._broadcast(target, frame)
+        if frame["inherits_global"]:
+            return {"text": (
+                f"Session {target} now follows the global model "
+                f"({frame['api_model']}, context {frame['context_window']:,})."
+            )}
+        return {"text": (
+            f"Session {target} now uses {frame['model']} ({frame['api_model']}, context "
+            f"{frame['context_window']:,}, images: "
+            f"{'yes' if frame['vision'] else 'no'}). The global model is unchanged."
+        )}
 
     async def _handle_resume_session(
         self, session_id: str, cwd: Path, ws

@@ -115,6 +115,54 @@ def _build_parser() -> argparse.ArgumentParser:
         "message", nargs="+", help="Your rant/feedback/suggestion",
     )
 
+    # emrg send — deliver a message into a session by id
+    #
+    # The same delivery the `send_to_session` tool makes, reached from a shell
+    # instead of from a conversation (host request, 2026-12-14). That is also the
+    # whole of the cross-machine route: `ssh <host> emrg send --session <id> "…"`
+    # runs this command against the daemon on the machine the session lives on.
+    send_parser = sub.add_parser(
+        "send",
+        help="Deliver a message into a session by id",
+        description="Deliver a message into a session on this machine, so that "
+        "session answers in its own conversation. Works over ssh — "
+        "'ssh <host> emrg send --session <id> \"<text>\"' reaches a session on "
+        "<host>, and 'emrg send --list' prints the ids that exist here.",
+    )
+    send_parser.add_argument("--session", default="", help="Target session id")
+    send_parser.add_argument(
+        "--cwd", default="",
+        help="The session's directory; default: read from "
+        "~/.emrg/global/sessions_index.json",
+    )
+    send_parser.add_argument(
+        "--from", dest="from_session", default="",
+        help="Sender's session id, named in the delivered message",
+    )
+    send_parser.add_argument(
+        "--wait", type=int, default=0,
+        help="Seconds to wait for the target's answer (0 = return once delivered)",
+    )
+    send_parser.add_argument(
+        "--list", action="store_true",
+        help="List this machine's sessions instead of sending",
+    )
+    send_parser.add_argument("message", nargs="*", help="The message to deliver")
+
+    # emrg machines — the account's other machines, as the relay reports them.
+    #
+    # The roster a host asks for when EMRG runs on two machines: which of them are running, and
+    # what sessions each has. The daemon answers from the cache its own relay link keeps, so this
+    # command costs no network round trip of its own.
+    sub.add_parser(
+        "machines",
+        help="List this account's machines and what each is running",
+        description="Print every machine of this account that the relay service reports, with "
+        "whether its EMRG is running and the sessions it published. A machine appears only "
+        "while its daemon is connected — 'connected' is the whole of the presence this can "
+        "honestly report.",
+    )
+
     return parser
 
 
@@ -199,6 +247,15 @@ def main() -> None:
             _run_daemon()
     elif parsed.command == "rant":
         _send_rant(" ".join(parsed.message), agent=parsed.agent)
+    elif parsed.command == "machines":
+        sys.exit(_list_machines())
+    elif parsed.command == "send":
+        if getattr(parsed, "list", False):
+            sys.exit(_list_sessions_for_sending())
+        sys.exit(_send_session_message(
+            parsed.session, " ".join(parsed.message), parsed.cwd,
+            parsed.from_session, parsed.wait,
+        ))
     elif parsed.command == "stop":
         # Windows installer pre-stop depends on the non-zero exit code when
         # residual processes remain (emrg/_stop_all.py owns the full logic).
@@ -632,6 +689,182 @@ def _configure_client_logging() -> Path:
     # per-frame records do not.
     logging.getLogger("websockets").setLevel(logging.INFO)
     return log_path
+
+
+# ── Session messaging ──────────────────────────────────────────
+
+def _list_sessions_for_sending() -> int:
+    """Print this machine's sessions: id, last update, title, directory.
+
+    Read from the same index a delivery is resolved through, so the ids printed
+    here are exactly the ids `--session` accepts — a listing computed another way
+    would be a second answer to one question, and the wrong one when they parted.
+    """
+    from emrg.sessions_index import _load, sessions_index_path
+
+    index = _load(sessions_index_path())
+    rows: list[tuple[str, str, str, str]] = []
+    for sid, entry in (index or {}).items():
+        if not isinstance(entry, str) or not entry:
+            continue
+        # Ask the subject's kind before opening it: a `meta.json` that is a FIFO
+        # blocks the read until a peer appears, and this listing is a command a host
+        # (or an ssh hop) runs interactively — it must answer or say why, not wait.
+        from emrg.tools.base import non_regular_kind
+
+        meta_path = Path(entry) / "meta.json"
+        if non_regular_kind(meta_path) is not None:
+            continue
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict):
+            continue
+        rows.append((
+            str(meta.get("updated_at") or ""),
+            str(sid),
+            str(meta.get("title") or ""),
+            str(meta.get("cwd") or ""),
+        ))
+    rows.sort(reverse=True)
+    if not rows:
+        print("no sessions on this machine (~/.emrg/global/sessions_index.json is empty)")
+        return 0
+    for updated, sid, title, cwd in rows:
+        print(f"{sid}  {updated[:19]:19}  {(title or '(untitled)')[:28]:28}  {cwd}")
+    print(f"\n{len(rows)} session(s). Send with: emrg send --session <id> \"<message>\"")
+    return 0
+
+
+def _list_machines() -> int:
+    """Print the account's machines: which are running, and the sessions each published.
+
+    Read from the local daemon rather than from the service, so one command answers even when the
+    service is the thing that is down — and so the answer is what this machine's link last heard,
+    which is the same cache the interface reads.
+    """
+    async def _do() -> int:
+        try:
+            ws = await asyncio.wait_for(connect_to_server(), timeout=5)
+        except AuthError:
+            print(f"not read: {_AUTH_REFUSED}.")
+            return 1
+        except (ConnectionError, FileNotFoundError, OSError, asyncio.TimeoutError):
+            print("no daemon on this machine, so there is no roster to read. "
+                  "Start one with: emrg server")
+            return 1
+        try:
+            await ws.send(json.dumps({"type": "list_machines"}))
+            frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
+        finally:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+        if not frame.get("linked"):
+            print("this machine is not linked to the account — log in first "
+                  "(the relay publishes a machine only after a login).")
+            return 0
+        machines = frame.get("machines") or []
+        if not machines:
+            print("no other machine of this account is running EMRG right now.")
+            return 0
+        for machine in machines:
+            listing = machine.get("listing") or {}
+            sessions = listing.get("sessions") or []
+            agents = listing.get("agents") or []
+            print(
+                f"{machine.get('machine_id', '')[:12]}  running  "
+                f"{len(agents)} agent(s)  {len(sessions)} session(s)  "
+                f"seen {machine.get('seen_seconds_ago', 0)}s ago"
+            )
+            for row in sessions:
+                print(
+                    f"    remote|{machine.get('machine_id', '')}|{row.get('session_id', '')}"
+                    f"  {(row.get('title') or '(untitled)')[:40]:40}  "
+                    f"[{row.get('agent', '')}]  {str(row.get('updated_at') or '')[:19]}"
+                )
+        print("\nOpen one of these from the GUI or the TUI: a remote session behaves as a local "
+              "one, and its id is the one printed above.")
+        return 0
+
+    return asyncio.run(_do())
+
+
+def _send_session_message(
+    session: str, message: str, cwd: str = "", sender: str = "", wait_s: int = 0,
+) -> int:
+    """Deliver one message into one session and report what happened.
+
+    Answers with the exit code a script can act on: 0 once the daemon accepted the
+    message (and, with `--wait`, printed the answer), 1 when the delivery or the
+    wait failed, 2 when the command itself was incomplete.
+    """
+    if not session:
+        print("error: --session <id> is required "
+              "(list this machine's ids with: emrg send --list)")
+        return 2
+    if not message.strip():
+        print("error: the message is empty")
+        return 2
+    budget = max(wait_s, 0)
+
+    async def _do() -> int:
+        try:
+            ws = await asyncio.wait_for(connect_to_server(), timeout=5)
+        except AuthError:
+            print(f"not sent: {_AUTH_REFUSED}.")
+            return 1
+        except (ConnectionError, FileNotFoundError, OSError, asyncio.TimeoutError):
+            print("no daemon on this machine, so nothing was delivered. "
+                  "Start one with: emrg server")
+            return 1
+        payload = {
+            "type": "deliver",
+            "session_id": session,
+            "cwd": cwd,
+            "prompt": message,
+            "from_session_id": sender,
+            "wait_s": budget,
+        }
+        try:
+            await ws.send(json.dumps(payload, ensure_ascii=False))
+            # The daemon answers `delivered` at once and `deliver_result` after the
+            # wait it was given; the extra 30 s is this side's own bound on a
+            # daemon that stopped answering, never a second wait budget.
+            deadline = time.monotonic() + budget + 30
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    print("the daemon did not answer in time; the message may still "
+                          "have been delivered — check the target session")
+                    return 1
+                frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=remaining))
+                kind = frame.get("type")
+                if kind == "delivered":
+                    if frame.get("error"):
+                        print(f"error: {frame['error']}")
+                        return 1
+                    if frame.get("queued"):
+                        print(f"queued behind the target's running turn "
+                              f"(position {frame.get('position', 0)})")
+                    if budget <= 0:
+                        print(f"delivered to {session}")
+                        return 0
+                elif kind == "deliver_result":
+                    if frame.get("error"):
+                        print(f"error: {frame['error']}")
+                        return 1
+                    print(frame.get("text", ""))
+                    return 0
+        finally:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+    return asyncio.run(_do())
 
 
 def _run_client(init_auto_evolve: bool = False) -> None:

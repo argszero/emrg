@@ -27,7 +27,7 @@ from emrg.protocol import InstanceIdentity, TaskRequest
 from emrg.server import abort_runs as mod_abort_runs
 from emrg.server import daemon as daemon_mod
 from emrg.server.daemon import EmrgServer
-from emrg.server.llm import CONTENT_RISK, classify_llm_error
+from emrg.server.llm import CONTENT_RISK, MEMORY_PRESSURE, classify_llm_error
 from emrg.server.scheduler import TaskHandler, TaskScheduler
 from emrg.tools import base as base_mod
 from tests.task_handler_factory import make_handler
@@ -1255,6 +1255,136 @@ def test_compact_fallback_passes_through_a_success():
     )
     assert out == "summary"
     assert calls == []
+
+
+def test_compact_fallback_never_chunks_a_memory_refusal():
+    """A server that ran out of memory is not a request that was too long.
+
+    Chunking re-sends the same bytes, and on 2026-12-14 the ladder halved by
+    record count — 848 records, 811,586 tokens — until Metal failed and the model
+    was evicted. The refusal is raised so the caller reports the provider's own
+    sentence instead of buying the same failure again."""
+    server = _make_server()
+    calls: list = []
+
+    async def _do_compact(session, records):
+        raise RuntimeError(
+            "LLM request failed: 400 headers={} body={\"error\":{\"message\":"
+            '"oMLX prefill memory guard rejected this prompt: Prefill would '
+            'require ~40.61 GB peak but the prefill limit is 31.23 GB"}}'
+        )
+
+    server._do_compact = _do_compact
+    _spy_chunker(server, calls)
+    with pytest.raises(RuntimeError) as excinfo:
+        asyncio.run(
+            server._compact_with_fallback(None, _compact_records(), source="test")
+        )
+    assert calls == []  # the whole point
+    assert classify_llm_error(excinfo.value) == MEMORY_PRESSURE
+
+
+# ── Compaction budgets its input before sending (2026-12-14) ──
+#
+# Measured on session `emrg-task`: 848 records became 811,586 tokens against a
+# 131,072-token window. `_do_compact` sent them all in one call, the provider
+# refused on memory, and the retry ladder re-sent the same bytes at halves that
+# were still too large until the GPU gave out. Two things were missing: nothing
+# compared the history to `context_window` before sending, and the chunker cut
+# by record count, which prices every record the same.
+
+
+def _records_of_chars(count: int, chars: int) -> list[dict]:
+    """`count` message records of `chars` ASCII characters each."""
+    return [
+        {"type": "message", "role": "user", "content": "x" * chars}
+        for _ in range(count)
+    ]
+
+
+def test_compact_sends_one_call_when_the_history_fits():
+    """Positive control: a history inside the budget still takes the single
+    call — the budget must not turn every compact into a chunked one."""
+    server = _make_server()
+    calls: list = []
+    single: list = []
+
+    async def _do_compact(session, records):
+        single.append(len(records))
+        return "summary"
+
+    server._do_compact = _do_compact
+    _spy_chunker(server, calls)
+    out = asyncio.run(
+        server._compact_with_fallback(None, _records_of_chars(3, 40), source="test")
+    )
+    assert out == "summary"
+    assert single == [3]
+    assert calls == []
+
+
+def test_compact_splits_before_sending_a_history_over_budget():
+    """The single call is never attempted when the estimate exceeds the budget:
+    that attempt is the 17.96 GB prefill the incident paid for."""
+    server = _make_server()
+    server.llm.config.context_window = 200  # budget = 200 - min(8192, 50) = 150
+    calls: list = []
+    single: list = []
+
+    async def _do_compact(session, records):
+        single.append(len(records))
+        return "summary"
+
+    server._do_compact = _do_compact
+    _spy_chunker(server, calls)
+    out = asyncio.run(
+        server._compact_with_fallback(None, _records_of_chars(40, 400), source="test")
+    )
+    assert out == "chunked summary"
+    assert single == []  # the whole point
+    assert calls == ["chunked"]
+
+
+def test_chunk_cut_follows_tokens_not_record_count():
+    """One huge record among small ones is cut off alone: halving by count put
+    it in a half that was still over the window."""
+    records = [{"type": "message", "role": "user", "content": "x" * 4_000}]
+    records += [{"type": "message", "role": "user", "content": "y"} for _ in range(7)]
+    mid = EmrgServer._split_records_by_tokens(records)
+    assert mid == 1
+    assert records[:mid] == [records[0]]
+
+
+def test_chunk_cut_never_returns_an_empty_half():
+    """A cut at 0 or at len() hands back a half identical to its parent, and the
+    recursion stops shrinking."""
+    records = [{"type": "message", "role": "user", "content": "x" * 100}
+               for _ in range(2)]
+    mid = EmrgServer._split_records_by_tokens(records)
+    assert 0 < mid < len(records)
+
+
+def test_no_chunk_is_sent_over_the_budget():
+    """Every request the chunker makes fits the budget: the estimate cuts before
+    sending, so no request depends on the provider refusing it."""
+    server = _make_server()
+    server.llm.config.context_window = 400  # budget = 400 - min(8192, 100) = 300
+    prompt = "Summarize this conversation segment:\n\n"
+    sent: list[int] = []
+
+    async def _chat(messages, tools=None):
+        sent.append(server._estimate_text(messages[0]["content"]))
+        return {"content": "segment summary"}
+
+    server.llm.chat = _chat
+    records = _records_of_chars(20, 400)
+    total = server._estimate_text(server._records_to_text(records))
+    out = asyncio.run(server._adaptive_chunk_summarize(records, 0))
+    budget = server._compact_input_budget_tokens()
+    assert out
+    assert len(sent) > 1  # it did split
+    assert max(sent) <= budget + server._estimate_text(prompt)
+    assert all(size < total for size in sent)  # never the whole history at once
 
 
 # ── The retained-tail budget: compaction must shrink the surface (issue #1992) ──
