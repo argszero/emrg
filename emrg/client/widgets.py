@@ -1035,7 +1035,8 @@ _COMMAND_HELP: dict[str, str] = {
     "/delete":   "Delete a session [/delete | /delete <session_id>]",
     "/clear":    "Clear current session history and start fresh",
     "/rant":     "Send feedback to the evolution system [/rant | /rant @<agent> <msg>]",
-    "/model":    "Switch LLM model [/model | /model <name>]",
+    "/model":    "Choose this conversation's model, or go back to the global one "
+                 "[/model | /model <name> | /model global]",
     "/sandbox":  "Set this session's sandbox tier, or its extra writable roots "
                  "[/sandbox | /sandbox <mode> | /sandbox add|remove|list <path>] "
                  "[/sandbox add|remove --registry <key> names a registry key]",

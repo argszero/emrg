@@ -23,6 +23,7 @@ import httpx
 
 from emrg import __version__
 from emrg.config import PLACEHOLDER_API_KEY, LlmConfig
+from emrg.server import model_scope
 
 
 # ── 错误信息脱敏（20260807-0107）────────────────────────────
@@ -546,8 +547,14 @@ class LlmClient:
         tools: Optional[list[dict]] = None,
         stream: bool = False,
     ) -> dict:
+        # A session may name its own model (host request, 2026-12-14). The choice
+        # arrives through the context variable its turn set, never through
+        # `self.config`: one client object serves every session, so storing it here
+        # would let two concurrent turns overwrite each other's answer. Absent (a
+        # title, a summary, any call outside a turn) means the global model.
+        scoped = model_scope.current()
         payload: dict = {
-            "model": self.config.model,
+            "model": scoped.api_model if scoped is not None else self.config.model,
             "messages": messages,
             "max_tokens": self.config.max_tokens,
             "temperature": self.config.temperature,
