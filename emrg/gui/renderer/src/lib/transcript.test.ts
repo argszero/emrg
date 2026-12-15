@@ -88,6 +88,28 @@ describe("工具合并组（rant 21:28:49，镜像 tool-group.test.js）", () =>
     expect(group.collapsed).toBe(true);
   });
 
+  it("同批并行的工具（几个 tool_start 都还在跑）也合并成一组", () => {
+    // batch_num 让同批的调用几乎同时开始：前一个 tool_start 还没等到自己的 tool_end，
+    // 后一个就来了。分组若要求「最后一行已结束」，并行的一批各自成独立行、组永远不成立
+    // ——宿主 2026-12-15 的 v0.3.119 截图就是这样：一长串平铺的行，没有折叠条。
+    const s = store();
+    s.handleToolStart({ tool_call_id: "p1", tool_name: "bash", request_id: "r1" }, "s1");
+    s.handleToolStart({ tool_call_id: "p2", tool_name: "read", request_id: "r1" }, "s1");
+    s.handleToolStart({ tool_call_id: "p3", tool_name: "grep", request_id: "r1" }, "s1");
+
+    const entries = s.getEntries("s1");
+    expect(entries.filter((e) => e.kind === "tool-row")).toHaveLength(0);
+    const group = groupOf(entries)!;
+    expect(group.rows.map((r) => r.callId)).toEqual(["p1", "p2", "p3"]);
+    expect(group.rows.every((r) => r.status === "running")).toBe(true);
+    expect(group.barHidden).toBe(false);
+    expect(group.summary?.count).toBe(3);
+    // 结束落在各组内自己的行上
+    s.handleToolEnd({ tool_call_id: "p2", tool_name: "read", elapsed: 0.4, content: "" }, "s1");
+    expect(group.rows[1]!.status).toBe("done");
+    expect(group.rows[0]!.status).toBe("running");
+  });
+
   it("五个连续工具：每个边界都不改变展开状态（rant 2026-10-17T19:23:08 的验收）", () => {
     // 记录「可见行数 + bar」这个高度代理在每一个 tool_start / tool_end 上的取值：
     // 它必须单调不减，即块永远不会在边界处缩回去。step 为单位，故用数组比对。
