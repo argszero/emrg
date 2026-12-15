@@ -1394,7 +1394,8 @@ function main() {
     });
 
     // MCP configuration (host request, 2026-12-15). The daemon owns the file
-    // (`~/.emrg/global/config.toml`, `[mcp]`), not the configuration service: these
+    // (this machine's local config, its `[mcp]` section), not the configuration
+    // service: these
     // channels read and edit that section and nothing else. `set_mcp` answers with
     // the same `mcp_status` frame it broadcasts, so the renderer redraws from the
     // daemon's answer rather than from its own click.
