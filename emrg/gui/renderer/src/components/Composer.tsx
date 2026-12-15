@@ -1101,7 +1101,8 @@ export function Composer({
           ))}
         </div>
       ) : null}
-      <div className="mode-switcher" role="group" aria-label={t("composer.sandboxTitle")} data-testid="sandbox-switcher">
+      <div className="composer-toolbar" data-testid="composer-toolbar">
+        <div className="mode-switcher" role="group" aria-label={t("composer.sandboxTitle")} data-testid="sandbox-switcher">
         {SANDBOX_TIERS.map((tierKey) => {
           const i18nKey =
             tierKey === "read-only"
@@ -1151,7 +1152,10 @@ export function Composer({
               : t("composer.rootsShortCount", { n: String(sandboxRoots.length) })}
           </button>
         ) : null}
+        </div>
+        {modelChip ? <span className="toolbar-sep" aria-hidden="true" /> : null}
         {modelChip}
+        {mcpChip ? <span className="toolbar-sep" aria-hidden="true" /> : null}
         {mcpChip}
       </div>
       <div className="composer-card">

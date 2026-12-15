@@ -113,6 +113,9 @@ export function McpChip({ connected, sid, sessionMcp, onList, onChoose }: McpChi
         disabled={!clickable}
         onClick={() => void toggle()}
       >
+        <svg className="chip-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0V8ZM12 18v3" />
+        </svg>
         {shown}
       </button>
       {open ? (
