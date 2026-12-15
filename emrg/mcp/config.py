@@ -32,8 +32,14 @@ import tomllib
 from dataclasses import dataclass, field
 from typing import Optional
 
-from emrg.config import _UNREADABLE_CONFIG, _read_config_text, config_path
+from emrg.config import (
+    CONFIG_FILE_MODE,
+    _UNREADABLE_CONFIG,
+    _read_config_text,
+    config_path,
+)
 from emrg.mcp.naming import valid_server_name
+from emrg.server.atomic import atomic_write_bytes
 
 #: Default per-call ceiling. Long enough for a desktop action or a slow API,
 #: short enough that a wedged server does not hold a round open indefinitely.
@@ -286,24 +292,21 @@ def save_mcp_config(config: McpConfig) -> None:
     """Write the ``[mcp]`` section to this machine's local ``config.toml``.
 
     Only the ``[mcp]`` section is replaced; every other section and comment in
-    the file survives. The write is atomic (temp file + replace) so a crash
-    mid-write never leaves a half config the daemon would read on next start.
+    the file survives. The write is atomic (temp file + replace) at
+    :data:`emrg.config.CONFIG_FILE_MODE` — the file holds the host's api_key in
+    plaintext — so a crash mid-write never leaves a half config the daemon
+    would read on next start.
     """
-    import os
     target = config_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
     existing = ""
     if target.exists():
         try:
-            from emrg.config import _read_config_text
             existing = _read_config_text(target)
         except Exception:
             existing = ""
     rest = _strip_mcp_section(existing)
     text = (rest + "\n\n" if rest else "") + render_mcp_section(config)
-    tmp = target.with_name(target.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, target)
+    atomic_write_bytes(text, target, mode=CONFIG_FILE_MODE)
 
 
 def ensure_local_mcp_config(legacy: McpConfig | None = None) -> McpConfig:
