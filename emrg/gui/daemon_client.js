@@ -216,6 +216,11 @@ const RESPONSE_TYPES = {
   resolve_session_cwd: "session_cwd_result",
   delete_session: "session_deleted",
   set_model: "model_set",
+  // MCP configuration lives on this machine (`~/.emrg/global/config.toml`), not in
+  // the configuration service, so the daemon answers both `get_mcp` and `set_mcp`
+  // with the same `mcp_status` frame (`daemon.py::_handle_get_mcp`/`_handle_set_mcp`).
+  get_mcp: "mcp_status",
+  set_mcp: "mcp_status",
   clear_session: "clear_result", // 修正：daemon 命令名是 clear_session（原 clear 匹配不上）
   // issue #3204：撤掉一条排队消息。daemon 用 `queued_removed` 回答（回执里带整条队列），
   // 命令名与帧名不同 —— 缺这一行，客户端会按 `cancel_queued` 等一个永不出现的帧，
@@ -1046,6 +1051,22 @@ class DaemonClient {
     this.sendCommand("set_model", { session_id: sessionId, cwd, model });
   }
 
+  /** Set this conversation's MCP server selection; the daemon persists it and
+   * broadcasts `session_mcp_set`.
+   *
+   * Fire-and-forget for the same reason as `sendSetSandbox` and
+   * `sendSetSessionModel`: the answer *is* the event — the requester's own reply
+   * and every other connection's broadcast carry one payload — and pairing it
+   * through `_pending` would swallow the requester's own reply before the
+   * renderer could see it.
+   *
+   * `servers: null` hands the conversation back to the global MCP configuration;
+   * a list (possibly empty) enables exactly those servers.
+   */
+  sendSetSessionMcp({ sessionId, cwd, servers }) {
+    this.sendCommand("set_session_mcp", { session_id: sessionId, cwd, servers });
+  }
+
   sendCommand(type, params = {}) {
     // Wire message type last: a payload field named "type" (e.g. the task type in
     // task CRUD) must never override the wire message type (rant 2026-08-14T21:48:00).
@@ -1220,6 +1241,25 @@ class DaemonClient {
       // by the `session_model` tool — reached no renderer, and the chip kept
       // showing the global model.
       this._emit("session_model_set", frame);
+      return;
+    }
+
+    if (frame.type === "session_mcp_set") {
+      // One conversation's MCP server selection (host request, 2026-12-15). The
+      // daemon answers `set_session_mcp` with this type and broadcasts it to that
+      // conversation's other connections — one shape covers the requester's own
+      // reply and every broadcast. Forwarded *here*, ahead of the `frame.error`
+      // catch-all, because a refusal arrives as this same type carrying `error`.
+      this._emit("session_mcp_set", frame);
+      return;
+    }
+
+    if (frame.type === "mcp_status") {
+      // This machine's `[mcp]` configuration and every server's state. The
+      // requester's own reply to `set_mcp` / `get_mcp` is claimed by
+      // `_resolvePending` when someone awaits it; this branch is for another
+      // client's broadcast, so everywhere else stays in step.
+      this._emit("mcp_status", frame);
       return;
     }
 

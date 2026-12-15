@@ -646,6 +646,11 @@ class Session:
         # the previous window and the previous image flag while the profile moved.
         # Its only reader resolves it per turn (`EmrgServer._choice_for_session`).
         self._model: str | None = None
+        # The MCP servers this conversation starts, or None when it follows the
+        # global configuration. A list (possibly empty) is an explicit choice:
+        # the session enables exactly those servers, so a globally-on server can
+        # be turned off here and a globally-off one turned on.
+        self._mcp_servers: list[str] | None = None
         # Lazy-initialized memory store
         self._memory_store = None
 
@@ -791,6 +796,13 @@ class Session:
             # no profile has.
             if isinstance(stored_model, str) and stored_model.strip():
                 session._model = stored_model.strip()
+            stored_mcp = meta.get("mcp_servers")
+            if isinstance(stored_mcp, list):
+                seen_mcp: list[str] = []
+                for entry in stored_mcp:
+                    if isinstance(entry, str) and entry.strip() and entry.strip() not in seen_mcp:
+                        seen_mcp.append(entry.strip())
+                session._mcp_servers = seen_mcp
         logger.info("session loaded: %s (%d messages)", session_id, session._message_count)
         return session
 
@@ -880,6 +892,38 @@ class Session:
         logger.info(
             "session model set: %s -> %s",
             self.session_id, cleaned or "global",
+        )
+
+    # ── MCP server choice ─────────────────────────────────────
+
+    @property
+    def mcp_servers(self) -> list[str] | None:
+        """The MCP servers this conversation enables, or ``None`` to follow global."""
+        return None if self._mcp_servers is None else list(self._mcp_servers)
+
+    def set_mcp_servers(self, servers: list[str] | None) -> None:
+        """Persist this conversation's MCP server selection into ``meta.json``.
+
+        The only writer of the key. ``None`` hands the conversation back to the
+        global default (stored by removing the key); a list — even an empty one
+        — is an explicit choice and is written verbatim after normalizing names.
+        """
+        if servers is None:
+            cleaned = None
+        else:
+            cleaned = []
+            for entry in servers:
+                if not isinstance(entry, str):
+                    continue
+                name = entry.strip()
+                if name and name not in cleaned:
+                    cleaned.append(name)
+        self._mcp_servers = cleaned
+        self._save_meta()
+        logger.info(
+            "session mcp servers set: %s -> %s",
+            self.session_id,
+            "global" if cleaned is None else ",".join(cleaned),
         )
 
     # ── Sandbox tier ──────────────────────────────────────────
@@ -1949,6 +1993,8 @@ class Session:
         # no key, so "never chose" and "chose the global model back" stay one state.
         if self._model:
             meta["model"] = self._model
+        if self._mcp_servers is not None:
+            meta["mcp_servers"] = list(self._mcp_servers)
         if title is not None:
             meta["title"] = title
         else:

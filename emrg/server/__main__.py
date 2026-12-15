@@ -270,17 +270,19 @@ def main() -> None:
             logging.getLogger("emrg.server").info(
                 "rant ledger: moved %d row(s) from `project` to `agent`", migrated_rants
             )
-        # Every section the profile carries is handed over, not just `[llm]`: the machine
-        # deletes its pre-service config file in the one-time migration, so a daemon that
-        # went looking for `[sandbox]`, `[update]` or `[mcp]` on disk would build its
-        # registry, its upgrade manager and its MCP connections on defaults from then on.
+        # MCP configuration lives on this machine, not in the configuration service:
+        # its `[mcp]` section is read from the local config.toml, and a legacy remote
+        # section is migrated there once if the local file has none yet.
+        from emrg.mcp.config import ensure_local_mcp_config
+
+        mcp_config = ensure_local_mcp_config(config.mcp)
         result = asyncio.run(
             run_server(
                 config.llm,
                 startup_error=startup_error,
                 update_config=config.update,
                 sandbox_config=config.sandbox,
-                mcp_config=config.mcp,
+                mcp_config=mcp_config,
             )
         )
     except KeyboardInterrupt:

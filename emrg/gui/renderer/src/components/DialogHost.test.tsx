@@ -48,6 +48,7 @@ function appState(over: Partial<DaemonAppState> = {}): DaemonAppState {
     // request, 2026-12-14, GUI half) — absent is "the daemon has not said", which
     // is not the same as `null` ("this conversation follows the global model").
     modelBySid: {},
+    mcpBySid: {},
     sandboxRootsBySid: {},
     // And the same surface typed, with provenance (issue #2492): absent is "the
     // daemon has not said", which is what a renderer holds until the first frame.

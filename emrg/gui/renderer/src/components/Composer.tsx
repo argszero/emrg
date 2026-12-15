@@ -238,6 +238,8 @@ export interface ComposerProps {
    * 输入框不解释它是什么。
    */
   modelChip?: ReactNode;
+  /** 同一行里这条会话的 MCP 服务器选择（宿主 2026-12-15）；节点由 Shell 组装。 */
+  mcpChip?: ReactNode;
 }
 
 /** 输入框的高度上限：超过它就内滚（CSS 与这里读的是同一个数） */
@@ -316,6 +318,7 @@ export function Composer({
   onEnsureSession,
   onManageSandboxRoots,
   modelChip,
+  mcpChip,
   insertRequest = null,
   sendRequest = null,
 }: ComposerProps) {
@@ -1149,6 +1152,7 @@ export function Composer({
           </button>
         ) : null}
         {modelChip}
+        {mcpChip}
       </div>
       <div className="composer-card">
         {queuedRows.length > 0 ? (

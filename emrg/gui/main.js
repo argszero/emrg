@@ -1393,6 +1393,38 @@ function main() {
       return { ok: true, scope: "global" };
     });
 
+    // MCP configuration (host request, 2026-12-15). The daemon owns the file
+    // (`~/.emrg/global/config.toml`, `[mcp]`), not the configuration service: these
+    // channels read and edit that section and nothing else. `set_mcp` answers with
+    // the same `mcp_status` frame it broadcasts, so the renderer redraws from the
+    // daemon's answer rather than from its own click.
+    ipcMain.handle("emrg:getMcp", async () => {
+      const frame = await requireConn().sendCommandAndWait("get_mcp", {}, 5000);
+      return { enabled: frame.enabled !== false, servers: frame.servers || [] };
+    });
+
+    ipcMain.handle("emrg:setMcp", async (_e, payload = {}) => {
+      const cmd = {};
+      if (typeof payload?.enabled === "boolean") cmd.enabled = payload.enabled;
+      if (payload?.servers && typeof payload.servers === "object") cmd.servers = payload.servers;
+      const frame = await requireConn().sendCommandAndWait("set_mcp", cmd, 10000);
+      return { ok: true, enabled: frame.enabled !== false, servers: frame.servers || [] };
+    });
+
+    ipcMain.handle("emrg:setSessionMcp", async (_e, { sessionId, servers }) => {
+      // Same shape as `emrg:setModel`: the renderer states the intent, this resolves
+      // the cwd the command must carry, and the `session_mcp_set` frame is the answer.
+      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      if (servers !== null && !Array.isArray(servers)) throw new Error("invalid servers");
+      const sessionCwd = resolveSessionCwd(sessionId) || DEFAULT_CWD;
+      let conn = connManager?.get(sessionId);
+      if (!conn || !conn.connected) {
+        conn = await openSession(sessionId, sessionCwd, { resume: false });
+      }
+      conn.sendSetSessionMcp({ sessionId, cwd: sessionCwd, servers });
+      return { ok: true };
+    });
+
     // The daemon owns the tier vocabulary (`emrg/server/policy.py::SANDBOX_MODES`).
     // This copy is only the GUI boundary's cheap check before the wire; the daemon
     // refuses an unknown mode on its own (`_handle_set_sandbox`) and says so.
