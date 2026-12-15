@@ -1407,13 +1407,15 @@ export function Shell() {
           </>
         ) : null}
         <main className="react-shell-main" data-testid="react-shell-main">
+          {/* 切换被拒时人还停在原视图，而原视图可能是会话视图 —— 横幅属于整个主区，
+              不属于面板分支（issue #2637 只搬进了面板，会话视图里点远程会话失败仍然没反应）。 */}
+          {switchError ? (
+            <div className="switch-banner" role="alert" data-testid="switch-error">
+              {t("app.switchFailed", { msg: switchError })}
+            </div>
+          ) : null}
           {isPanelView ? (
             <>
-              {switchError ? (
-                <div className="switch-banner" role="alert" data-testid="switch-error">
-                  {t("app.switchFailed", { msg: switchError })}
-                </div>
-              ) : null}
               <WorkspaceView
                 activeView={activeView}
                 onSwitch={switchView}

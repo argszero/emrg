@@ -401,3 +401,82 @@ def test_another_machines_conversations_join_the_one_listing_with_the_machine_on
         "remote": True,
         "title": "on S2",
     }], rows
+
+
+# ── 7. the two ways a remote conversation failed to open (2026-12-15) ──────
+
+
+def test_a_remote_dial_carries_the_token_and_the_machine_id(monkeypatch):
+    """The service refuses a tunnel dialled without them — HTTP 401, seen on this host."""
+    from emrg.server.remote_config import MACHINE_HEADER
+
+    seen: dict = {}
+
+    class _Conn:
+        def __aiter__(self):
+            async def _empty():
+                if False:
+                    yield None
+            return _empty()
+
+        async def send(self, data):
+            return None
+
+        async def close(self):
+            return None
+
+    def _connect(url, **kwargs):
+        seen["url"] = url
+        seen.update(kwargs)
+        conn = _Conn()
+
+        async def _open():
+            return conn
+
+        return _open()
+
+    monkeypatch.setattr(relay_mod, "connect", _connect)
+    link = _link(_FakeServer([]))
+    client = _FakeWS()
+
+    async def _send(frame: dict) -> None:
+        return None
+
+    link._ws_send = _send  # type: ignore[assignment]
+    _run(link.carry(client, "m-2", "s_live", {
+        "type": "resume_session",
+        "session_id": "remote|m-2|s_live",
+        "cwd": "/here",
+    }))
+
+    assert "/relay/session?" in seen.get("url", ""), seen
+    headers = seen.get("additional_headers") or {}
+    assert headers.get("Authorization") == "Bearer t", (
+        f"the session tunnel must ask as the same account the daemon's own link is — {headers}"
+    )
+    assert headers.get(MACHINE_HEADER) == "m-1", headers
+
+
+def test_a_session_frame_arriving_without_a_directory_gets_this_machines_own():
+    """The other end strips `cwd` (a path from there does not exist here); every session-scoped
+    command this daemon serves asks for one, so the tunnel supplies the directory it resolved."""
+    async def _never(_tunnel, _payload):
+        return None
+
+    async def _go():
+        sock = TunnelSocket(tunnel="t4", send_frame=_never, cwd="/p/agent")
+        sock.deliver('{"type":"resume_session","session_id":"s_live"}')
+        filled = json.loads(await sock.recv())
+        sock.deliver('{"type":"resume_session","session_id":"s_live","cwd":"/p/other"}')
+        kept = json.loads(await sock.recv())
+        sock.deliver('{"type":"list_agents"}')
+        plain = json.loads(await sock.recv())
+        return filled, kept, plain
+
+    filled, kept, plain = _run(_go())
+
+    assert filled.get("cwd") == "/p/agent", (
+        f"a resume_session with no directory is refused by name — {filled}"
+    )
+    assert kept.get("cwd") == "/p/other", "a frame that carries its own directory keeps it"
+    assert "cwd" not in plain, "a frame naming no session is not given one"
