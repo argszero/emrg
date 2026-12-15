@@ -6080,6 +6080,60 @@ def _drive_read_loop(monkeypatch, tmp_path, frames: list[dict]) -> list[dict]:
     return socket.sent
 
 
+class _SlowClosingSocket(_FakeSocket):
+    """A socket whose stream ends a moment after the last frame.
+
+    `_FakeSocket` raises `ConnectionClosed` on the very next `recv`, so a handler the
+    read loop started as a task would be cancelled in the disconnect cleanup before it
+    could answer. A real client stays connected while it waits for its command; this
+    gives the in-flight handler that same moment.
+    """
+
+    async def recv(self) -> str:
+        if self._frames:
+            return self._frames.pop(0)
+        await asyncio.sleep(0.5)
+        from websockets.exceptions import ConnectionClosed
+        raise ConnectionClosed(None, None)
+
+
+def test_a_ping_is_answered_while_a_config_command_waits_on_the_service(
+    tmp_path, monkeypatch
+):
+    """The read loop keeps reading while `login_poll` waits on app.args.fun.
+
+    Measured 2026-12-15 on the host's Mac: the service's GitHub call was failing and
+    `login_poll` retried for the whole 25 s budget while `_handle_client` sat in it,
+    so the GUI's heartbeat `ping` went unanswered past its 3 s pong bound. The GUI
+    dropped the connection every 18 s and the login screen kept saying `unreachable`.
+    """
+    asked: list[str] = []
+
+    def slow_login_poll(device_code):
+        asked.append(device_code)
+        threading.Event().wait(0.3)
+        return {"ok": False, "kind": "upstream"}
+
+    monkeypatch.setattr(daemon_mod.config_service, "command_login_poll", slow_login_poll)
+    server = _make_server()
+    server._auth_token = "test-token"
+    socket = _SlowClosingSocket([
+        {"type": "auth", "token": "test-token"},
+        {"type": "login_poll", "device_code": "dc"},
+        {"type": "ping"},
+    ])
+
+    asyncio.run(server._handle_client(socket))
+
+    types = [frame.get("type") for frame in socket.sent]
+    assert asked == ["dc"], asked
+    assert "pong" in types, types
+    assert "login_poll_result" in types, types
+    assert types.index("pong") < types.index("login_poll_result"), types
+    answer = next(f for f in socket.sent if f.get("type") == "login_poll_result")
+    assert answer["kind"] == "upstream", answer
+
+
 def test_delete_session_refuses_an_id_that_is_not_one_component(tmp_path):
     """A refused delete leaves the agent alone and says so in a frame."""
     agent = _agent_with_a_neighbour(tmp_path)
