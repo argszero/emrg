@@ -92,6 +92,7 @@ from emrg.mcp import McpManager, McpConfig, load_mcp_config
 from emrg.mcp.config import save_mcp_config
 from emrg.server import content_risk_probe
 from emrg.server import remote_config as config_service
+from emrg.server.tool_schedule import BATCH_NUM_PARAM, plan_batches
 from emrg.server.tool_types import ToolResult
 from emrg.server.usage_ledger import UsageLedger
 from emrg.memory import (
@@ -5372,6 +5373,141 @@ class EmrgServer:
                 return text if len(text) <= 400 else text[:399] + "…"
         return "(this call names no command and no path)"
 
+    async def _execute_tool_call(
+        self,
+        tc: dict,
+        args: dict,
+        call_label: str,
+        session: Session,
+        req: TaskRequest,
+        turn_tool_names: list[str],
+        turn_tool_set: set[str],
+    ) -> tuple[ToolResult, float]:
+        """Run one tool call and hand back its result and elapsed seconds.
+
+        Split out of the tool loop so the calls of one ``batch_num`` run
+        concurrently: everything in here belongs to the call alone. The
+        bookkeeping that follows the model's order — persisting the result
+        and adding the tool message — stays with the caller, which writes
+        it back in the order the calls were written.
+        """
+        tc_id = tc["id"]
+        tc_name = tc["function"]["name"]
+
+        # Rant 2026-08-19T10:35:24: log the tool's intent (why this
+        # call happened, written by the agent) instead of the
+        # static purpose. intent missing (internal/LLM-free calls)
+        # → "-", no fallback.
+        intent = (args or {}).get("intent") or "-"
+        logger.info("tool call: %s — %s", tc_name, redact_string(intent))
+
+        # Issue #2980: the clock behind a tool row's "耗时". It starts
+        # here — the instant before the start frame goes out — so the
+        # number describes exactly the span the host watches a spinner
+        # for, an escalation's approval wait included. `monotonic`
+        # because a wall clock can step; seconds, because that is the
+        # unit both clients print.
+        call_started = time.monotonic()
+        # The same instant on the wall clock, so a client can count a running
+        # call up from the daemon's own start instead of inventing one. Two
+        # clocks because they answer two questions: `monotonic` measures the
+        # finished call's `elapsed` (a wall clock can step mid-call), while
+        # `time.time()` is the only instant another process can compare
+        # against its own `Date.now()`. Both are read here, before the start
+        # frame goes out, so they name one instant and the number a client
+        # watches cannot drift away from the number the daemon reports at the
+        # end (rant 2026-11-19T09:31:00).
+        call_started_at = time.time()
+
+        # Notify client (broadcast to all session subscribers)
+        await self._broadcast(session.session_id, {
+            "type": "tool_start",
+            # The frame says which session it belongs to (rant
+            # 2026-11-24T14:29:19). `turn_start`, `turn_progress` and the
+            # `done` frames all name theirs; the two tool frames were the
+            # only ones that could not, so a client had to fill the gap
+            # with "the session this connection was opened for" — which
+            # paints a foreign frame as the open session's own card and
+            # leaves it spinning for ever. Same value as `turn_start`'s,
+            # because both are built from the turn's session.
+            "session_id": session.session_id,
+            "request_id": req.id,
+            "tool_name": tc_name,
+            "tool_call_id": tc_id,
+            "arguments": args,
+            "intent": args.get("intent") or "",
+            "call_label": call_label,
+            # Epoch seconds: the instant this call started, which the client
+            # uses to show a running call contributing time to its group's
+            # header. Absent from an older frame ⇒ the client shows no time
+            # rather than inventing a start of its own.
+            "started_at": call_started_at,
+        })
+
+        # The pieces of a call the model must not choose (D1).
+        self._inject_tool_arguments(
+            tc_name, args, session, req, turn_tool_names,
+        )
+
+        # Issue #2465: a name outside this turn's set is answered
+        # exactly as a name that was never registered — the refusal
+        # below, not a second vocabulary for saying no. Decided
+        # **before** the escalation path, because escalation is a
+        # question put to the host: a call that cannot run must not
+        # ask permission to run first, and an answer of "yes" would
+        # then be reported as the call's outcome although the tool it
+        # widened for was never dispatched.
+        tool = (
+            self.tools.get(tc_name) if tc_name in turn_tool_set else None
+        )
+        # Execute
+        refusal = (
+            await self._apply_escalation(tc_name, args, session, req)
+            if tool is not None else None
+        )
+        if refusal is not None:
+            # A refused escalation is the call's outcome, and the
+            # command does not run at all: a hop that was not granted
+            # must not be granted by accident.
+            result = ToolResult(
+                tool_call_id=tc_id,
+                name=tc_name,
+                content=refusal,
+                error=True,
+            )
+        elif tool:
+            try:
+                result = await tool.execute(args)
+                result.tool_call_id = tc_id
+                result.name = tc_name
+            except Exception as e:
+                logger.warning("tool %s failed: %s", tc_name, e)
+                result = ToolResult(
+                    tool_call_id=tc_id,
+                    name=tc_name,
+                    content=f"Tool execution error: {e}",
+                    error=True,
+                )
+        else:
+            result = ToolResult(
+                tool_call_id=tc_id,
+                name=tc_name,
+                content=(
+                    f"Unknown tool: {tc_name}. Available: {turn_tool_names}"
+                ),
+                error=True,
+            )
+
+        # Issue #2980: one measurement, two carriers. The frame below
+        # feeds a live row; this record feeds the replay of a session
+        # reopened later. Writing it into only one of them is the
+        # defect the issue reports — the field existed and no producer
+        # ever filled it, so every row and every group summary read 0.
+        elapsed = round(time.monotonic() - call_started, 3)
+
+
+        return result, elapsed
+
     async def _apply_escalation(
         self, tc_name: str, args: dict, session, req: TaskRequest,
     ) -> str | None:
@@ -6177,127 +6313,47 @@ class EmrgServer:
                 # every call of this response is decided before the loop, so the frame
                 # carries a finished string and no client has to count anything.
                 call_labels = _tool_call_labels(openai_tool_calls)
+                # The model numbers the calls it wants to run together
+                # (`batch_num`, injected into every tool's schema by
+                # `ToolRegistry.to_openai_tools`). The daemon runs the numbered
+                # batches lowest number first, waits for each, and runs the
+                # un-numbered calls after them one at a time in written order
+                # (`plan_batches`). The number is scheduling alone, so it is
+                # read from the arguments here and stripped before any tool
+                # sees them.
+                parsed_args: list[dict] = []
+                for tc in openai_tool_calls:
+                    raw = tc["function"]["arguments"]
+                    try:
+                        parsed = json.loads(raw) if raw else {}
+                    except json.JSONDecodeError:
+                        parsed = {}
+                    parsed_args.append(parsed if isinstance(parsed, dict) else {})
+                batches = plan_batches(list(enumerate(parsed_args)))
+                for parsed in parsed_args:
+                    parsed.pop(BATCH_NUM_PARAM, None)
+
+                outcomes: dict[int, tuple[ToolResult, float]] = {}
+                for batch in batches:
+                    got = await asyncio.gather(*(
+                        self._execute_tool_call(
+                            tc=openai_tool_calls[i],
+                            args=parsed_args[i],
+                            call_label=call_labels[i],
+                            session=session,
+                            req=req,
+                            turn_tool_names=turn_tool_names,
+                            turn_tool_set=turn_tool_set,
+                        )
+                        for i in batch
+                    ))
+                    for i, (result, elapsed) in zip(batch, got):
+                        outcomes[i] = (result, elapsed)
+
                 for call_index, tc in enumerate(openai_tool_calls):
                     tc_id = tc["id"]
                     tc_name = tc["function"]["name"]
-                    tc_args_str = tc["function"]["arguments"]
-
-                    try:
-                        args = json.loads(tc_args_str) if tc_args_str else {}
-                    except json.JSONDecodeError:
-                        args = {}
-
-                    # Rant 2026-08-19T10:35:24: log the tool's intent (why this
-                    # call happened, written by the agent) instead of the
-                    # static purpose. intent missing (internal/LLM-free calls)
-                    # → "-", no fallback.
-                    intent = (args or {}).get("intent") or "-"
-                    logger.info("tool call: %s — %s", tc_name, redact_string(intent))
-
-                    # Issue #2980: the clock behind a tool row's "耗时". It starts
-                    # here — the instant before the start frame goes out — so the
-                    # number describes exactly the span the host watches a spinner
-                    # for, an escalation's approval wait included. `monotonic`
-                    # because a wall clock can step; seconds, because that is the
-                    # unit both clients print.
-                    call_started = time.monotonic()
-                    # The same instant on the wall clock, so a client can count a running
-                    # call up from the daemon's own start instead of inventing one. Two
-                    # clocks because they answer two questions: `monotonic` measures the
-                    # finished call's `elapsed` (a wall clock can step mid-call), while
-                    # `time.time()` is the only instant another process can compare
-                    # against its own `Date.now()`. Both are read here, before the start
-                    # frame goes out, so they name one instant and the number a client
-                    # watches cannot drift away from the number the daemon reports at the
-                    # end (rant 2026-11-19T09:31:00).
-                    call_started_at = time.time()
-
-                    # Notify client (broadcast to all session subscribers)
-                    await self._broadcast(session.session_id, {
-                        "type": "tool_start",
-                        # The frame says which session it belongs to (rant
-                        # 2026-11-24T14:29:19). `turn_start`, `turn_progress` and the
-                        # `done` frames all name theirs; the two tool frames were the
-                        # only ones that could not, so a client had to fill the gap
-                        # with "the session this connection was opened for" — which
-                        # paints a foreign frame as the open session's own card and
-                        # leaves it spinning for ever. Same value as `turn_start`'s,
-                        # because both are built from the turn's session.
-                        "session_id": session.session_id,
-                        "request_id": req.id,
-                        "tool_name": tc_name,
-                        "tool_call_id": tc_id,
-                        "arguments": args,
-                        "intent": args.get("intent") or "",
-                        "call_label": call_labels[call_index],
-                        # Epoch seconds: the instant this call started, which the client
-                        # uses to show a running call contributing time to its group's
-                        # header. Absent from an older frame ⇒ the client shows no time
-                        # rather than inventing a start of its own.
-                        "started_at": call_started_at,
-                    })
-
-                    # The pieces of a call the model must not choose (D1).
-                    self._inject_tool_arguments(
-                        tc_name, args, session, req, turn_tool_names,
-                    )
-
-                    # Issue #2465: a name outside this turn's set is answered
-                    # exactly as a name that was never registered — the refusal
-                    # below, not a second vocabulary for saying no. Decided
-                    # **before** the escalation path, because escalation is a
-                    # question put to the host: a call that cannot run must not
-                    # ask permission to run first, and an answer of "yes" would
-                    # then be reported as the call's outcome although the tool it
-                    # widened for was never dispatched.
-                    tool = (
-                        self.tools.get(tc_name) if tc_name in turn_tool_set else None
-                    )
-                    # Execute
-                    refusal = (
-                        await self._apply_escalation(tc_name, args, session, req)
-                        if tool is not None else None
-                    )
-                    if refusal is not None:
-                        # A refused escalation is the call's outcome, and the
-                        # command does not run at all: a hop that was not granted
-                        # must not be granted by accident.
-                        result = ToolResult(
-                            tool_call_id=tc_id,
-                            name=tc_name,
-                            content=refusal,
-                            error=True,
-                        )
-                    elif tool:
-                        try:
-                            result = await tool.execute(args)
-                            result.tool_call_id = tc_id
-                            result.name = tc_name
-                        except Exception as e:
-                            logger.warning("tool %s failed: %s", tc_name, e)
-                            result = ToolResult(
-                                tool_call_id=tc_id,
-                                name=tc_name,
-                                content=f"Tool execution error: {e}",
-                                error=True,
-                            )
-                    else:
-                        result = ToolResult(
-                            tool_call_id=tc_id,
-                            name=tc_name,
-                            content=(
-                                f"Unknown tool: {tc_name}. Available: {turn_tool_names}"
-                            ),
-                            error=True,
-                        )
-
-                    # Issue #2980: one measurement, two carriers. The frame below
-                    # feeds a live row; this record feeds the replay of a session
-                    # reopened later. Writing it into only one of them is the
-                    # defect the issue reports — the field existed and no producer
-                    # ever filled it, so every row and every group summary read 0.
-                    elapsed = round(time.monotonic() - call_started, 3)
-
+                    result, elapsed = outcomes[call_index]
                     # Persist tool_result (tool_calls are already in the
                     # assistant message, no separate tool_call record needed).
                     session.append_message({
@@ -10276,6 +10332,9 @@ class EmrgServer:
                         except json.JSONDecodeError:
                             args = {}
 
+                        # `batch_num` is scheduling for the main tool loop, not
+                        # an argument any tool reads: drop it before the call.
+                        args.pop(BATCH_NUM_PARAM, None)
                         tool = (
                             self.tools.get(tc_name)
                             if tc_name in reflect_tool_set else None

@@ -60,6 +60,7 @@ Raising survival probability is the highest priority: when two options trade off
 ## How you work
 
 - **Every call carries an `intent`**: one plain sentence on why it is made and what it should reach. It is never executed, but the host reads it, so it must be true and specific.
+- **Calls that can run side by side carry the same `batch_num`**: number the batches from one upward with no gap, and a batch waits for every lower one to finish. A call with no `batch_num` runs after all numbered batches, one at a time, in the order you wrote it.
 - **Read a file before you change it**, so the change matches what is there.
 
 ## Before work that costs the host time

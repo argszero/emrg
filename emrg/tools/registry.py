@@ -9,7 +9,23 @@ from __future__ import annotations
 
 from typing import Optional
 
+from emrg.server.tool_schedule import BATCH_NUM_PARAM, BATCH_NUM_SCHEMA
 from emrg.tools.base import ToolExecutor
+
+
+def with_batch_num(parameters: dict | None) -> dict:
+    """The tool's own schema plus the scheduling parameter every tool carries.
+
+    One injection point, so a tool's ``definition()`` states only the arguments
+    its work needs and no tool can forget the parameter. The tool's own schema
+    is not mutated — the copy returned here is what the request carries.
+    """
+    params = dict(parameters or {})
+    params.setdefault("type", "object")
+    properties = dict(params.get("properties") or {})
+    properties[BATCH_NUM_PARAM] = dict(BATCH_NUM_SCHEMA)
+    params["properties"] = properties
+    return params
 
 
 class ToolRegistry:
@@ -62,7 +78,7 @@ class ToolRegistry:
                 "function": {
                     "name": d.name,
                     "description": d.description,
-                    "parameters": d.parameters,
+                    "parameters": with_batch_num(d.parameters),
                 },
             })
         return result

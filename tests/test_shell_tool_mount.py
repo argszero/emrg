@@ -366,9 +366,19 @@ def test_a_read_is_told_only_who_is_asking(injected):
 
 
 def test_the_injection_runs_before_every_execution(injected):
-    """One call site, not two: the loop must not keep a parallel copy of the rule."""
+    """One call site, not two: the loop must not keep a parallel copy of the rule.
+
+    The call site moved into `_execute_tool_call` when the calls of one batch
+    began running concurrently (2026-12-15) — still one call site for every
+    execution, so the count is taken over both methods, and the rule's copy
+    (writing `workdir` by hand) may live in neither.
+    """
     from emrg.server import daemon
 
-    source = inspect.getsource(daemon.EmrgServer._run_tool_loop)
-    assert source.count("_inject_tool_arguments(") == 1
-    assert 'args["workdir"] = ' not in source
+    loop = inspect.getsource(daemon.EmrgServer._run_tool_loop)
+    execute = inspect.getsource(daemon.EmrgServer._execute_tool_call)
+    assert loop.count("_inject_tool_arguments(") + execute.count(
+        "_inject_tool_arguments("
+    ) == 1
+    assert 'args["workdir"] = ' not in loop
+    assert 'args["workdir"] = ' not in execute
