@@ -30,6 +30,8 @@ const EXPECTED_INVOKE_METHODS = [
   "listSessions",
   "usageWindow",
   "checkUpdate",
+  // Windows 一键升级（宿主 2026-12-15）：下载当前 release 的安装器、校验 SHA-256 后静默安装。
+  "startWinUpgrade",
   "restartDaemon",
   "relaunchGui",
   "switchSession",
