@@ -242,6 +242,11 @@ const RESPONSE_TYPES = {
   // 而文件其实已经读出来 / 写进去了。
   stat_file: "file_stat", // 右栏编辑器：磁盘是否变动（daemon.py stat_file）
   write_file: "file_written", // 右栏编辑器：写回（daemon.py write_file）
+  // 宿主 2026-12-15：远程会话里粘贴图片失败——图片字节交给拥有该会话的 daemon 落盘
+  // （daemon.py save_image → image_saved），显示历史图片时再按路径取回字节
+  // （daemon.py read_image → image_content）。缺这两行，客户端会按命令名等回包。
+  save_image: "image_saved",
+  read_image: "image_content",
   // rant 2026-08-12T18:23:15 P2/P3：任务 + 自定义类型 CRUD（daemon.py task_create 等）
   task_create: "task_result",
   task_update: "task_result",
