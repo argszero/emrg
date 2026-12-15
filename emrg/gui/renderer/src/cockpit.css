@@ -817,8 +817,6 @@ body.col-resizing * {
   gap: 5px;
   font-size: var(--fs-small);
   color: var(--text-3);
-  max-width: 200px;
-  overflow: hidden;
   white-space: nowrap;
 }
 
@@ -837,7 +835,13 @@ button.conn-chip.model-chip {
   background: transparent;
   padding: 0;
   margin: 0;
-  font: inherit;
+  /* `font: inherit` also took the composer's 15px body size, while the sandbox
+     buttons beside it are 11px — so the chip read as a different kind of thing.
+     Family and weight inherit; the size stays the label's own. */
+  font-family: inherit;
+  font-size: var(--fs-small);
+  font-weight: inherit;
+  line-height: inherit;
   text-align: left;
 }
 
@@ -858,6 +862,42 @@ button.conn-chip.model-chip:not(:disabled):hover {
    accent colour, which is the same way the sandbox tier marks its active button. */
 button.conn-chip.model-chip.own {
   color: var(--accent);
+}
+
+/* The row above the composer: the sandbox tier pill, then each chip as its own
+   control separated by a hairline. The chips used to sit *inside* the tier pill,
+   where they merged with the tier buttons into one run of text and nothing said
+   they were separately clickable. */
+.composer-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.composer-toolbar .mode-switcher {
+  margin-bottom: 0;
+}
+
+.toolbar-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border);
+  flex: none;
+}
+
+/* Leading icon of a chip: 12px stroke drawing in the text colour, like the status
+   band's own buttons. */
+.chip-icon {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .model-chip-wrap {
