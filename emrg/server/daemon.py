@@ -515,6 +515,24 @@ SESSION_ATTACHING_MESSAGE_TYPES = frozenset({
     "approval_response",
 })
 
+#: The messages whose handler can wait on the config service for the whole login budget.
+#:
+#: `login_poll` and `login_start` retry against GitHub until the 25-second budget is spent
+#: (`remote_config.LOGIN_TIMEOUT_SECONDS`). Awaiting one inside `_handle_client`'s read
+#: loop stops that loop reading the next frame, so a heartbeat `ping` sent meanwhile goes
+#: unanswered past the GUI's 3-second pong bound: the GUI drops the connection (and the
+#: in-flight command's answer with it) and shows the login as `unreachable`, retrying
+#: every 18 seconds. Measured 2026-12-15 on the host's Mac: `login_poll` blocked the loop,
+#: `client disconnected during send` followed, and the login screen never recovered even
+#: though the service's own answer was `upstream`. Each of these runs as its own task, so
+#: the loop keeps answering `ping`. The config read/write messages stay on the serial
+#: path: they are fast, and `set_config` followed by `get_config` must keep its order.
+LOGIN_MESSAGE_TYPES = frozenset({
+    "login_start",
+    "login_poll",
+    "logout",
+})
+
 # Windows TIME_WAIT retry: SO_EXCLUSIVEADDRUSE (the only anti-hijack option on
 # Windows) blocks rebinding while accepted connections linger in TIME_WAIT.
 # serve() treats EADDRINUSE-with-no-listener as a TIME_WAIT remnant and retries
@@ -2092,6 +2110,7 @@ class EmrgServer:
         last_cwd: str | None = None
         _tool_task: asyncio.Task | None = None
         _cancel_event: asyncio.Event | None = None
+        _config_tasks: set[asyncio.Task] = set()
         try:
             # ── First-frame auth (local & remote unified) ──
             # Timeout is mandatory: a client that connects and never sends auth
@@ -2375,10 +2394,32 @@ class EmrgServer:
                         logcontext.session_label.reset(_ctx_token)
                     continue
 
+                if data.get("type") in LOGIN_MESSAGE_TYPES:
+                    # These handlers wait on the config service (app.args.fun). Awaiting
+                    # one here stops this loop reading the next frame, so a heartbeat
+                    # `ping` sent meanwhile goes unanswered and the client drops the
+                    # connection — the answer it was waiting for becomes `unreachable`
+                    # (see the constant's comment for the 2026-12-15 measurement).
+                    task = asyncio.create_task(self._process_message(data, ws))
+                    _config_tasks.add(task)
+                    task.add_done_callback(_config_tasks.discard)
+                    continue
+
                 await self._process_message(data, ws)
         except Exception:
             logger.warning("client error", exc_info=True)
         finally:
+            # Cancel any config-service command still waiting on the network: this
+            # connection is gone, so its answer has nowhere to go.
+            for task in list(_config_tasks):
+                task.cancel()
+            for task in list(_config_tasks):
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    pass
             # Cancel any running tool task on disconnect
             if _tool_task and not _tool_task.done():
                 if _cancel_event:
