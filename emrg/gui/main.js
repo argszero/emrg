@@ -20,6 +20,7 @@ const { saveFromPath: saveAttachmentFromPath, saveFromBase64: saveAttachment } =
 const settingsStore = require("./settings_store.js");
 const { ConnManager } = require("./conn-manager");
 const {
+  projectNameOf,
   guiStatePath,
   sanitizeOpenSessions,
   restorableOpenSessions,
@@ -1959,10 +1960,6 @@ function main() {
   }
 
   // ── P4 openSessions 簿记 + gui_state.json 持久化 ──────────────────
-
-  function projectNameOf(projectPath) {
-    return path.basename(projectPath) || projectPath;
-  }
 
   // 记录/刷新一个打开会话（复用连接、恢复重开、recoverAll 均刷新）
   // issue #3022：数组顺序就是侧边栏顺序，Map 的插入顺序照着它重建。

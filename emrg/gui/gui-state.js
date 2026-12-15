@@ -25,6 +25,15 @@ const path = require("path");
 
 const DEFAULT_CAP = 20;
 
+// 项目名是路径最后一段，两种分隔符都切。远程会话的项目路径来自另一台机器：Windows 上写的
+// `C:\Users\Administrator\.emrg\global\evolution\emrg` 在 macOS 上 path.basename 不按反斜杠
+// 切，整条路径成了"项目名"，侧边栏一行被撑满（宿主 2026-12-15T21:03）。
+function projectNameOf(projectPath) {
+  const s = String(projectPath || "");
+  const parts = s.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] || s;
+}
+
 function guiStatePath(homeDir) {
   return path.join(homeDir, ".emrg", "global", "gui_state.json");
 }
@@ -125,6 +134,7 @@ function saveGuiState(homeDir, state) {
 }
 
 module.exports = {
+  projectNameOf,
   guiStatePath,
   sanitizeOpenSessions,
   restorableOpenSessions,
