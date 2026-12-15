@@ -1,0 +1,193 @@
+"use strict";
+/**
+ * remote-image.test.js — 远程会话里的图片（宿主 2026-12-15「打开 remote session 后无法粘贴
+ * 图片」）。
+ *
+ * 错在哪：`emrg:saveImage` 用会话的 cwd 在本机拼 `<cwd>/.emrg/sessions/<sid>/images`，而远程
+ * 会话的 cwd 是另一台机器的路径——GUI 日志里的原始行就是
+ *   `mkdir 'C:\Users\Administrator\...\.emrg\sessions\remote|.../images'` → ENOENT，
+ * 图片没落盘，界面退回 `[📷 image]`。
+ *
+ * `main.js` 不被单测执行（require electron、顶层建窗口），所以判断住在 `remote-image.js`：
+ * 本文件拿真临时目录、假 `sendCommand` 跑它，钉住四条：
+ *   1. 粘贴的图发给会话所在那台 daemon（`save_image`），本机只写一份缓存副本，返回的是副本路径；
+ *   2. 界面递回来的副本路径被换回记录里该写的那条（远程路径），且本地会话一个字不改；
+ *   3. 历史消息里的远程路径换成副本路径，取回的字节真的落盘，第二次不再取；
+ *   4. 取不回来的那条原样留下，历史其余部分照常返回。
+ */
+
+const { test } = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const {
+  isRemoteSessionId,
+  cachedPathFor,
+  extensionFor,
+  createRemoteImages,
+} = require("../remote-image");
+
+const REMOTE_SID = "remote|bbaf5ee7|s_261214_0924_a21a1c72";
+const LOCAL_SID = "s_261214_0924_a21a1c72";
+const REMOTE_PATH = "C:\\Users\\Administrator\\.emrg\\sessions\\s_261214_0924_a21a1c72\\images\\shot_ab12cd34.png";
+
+function tmpRoot(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "emrg-remote-image-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("isRemoteSessionId：只有 remote| 前缀的会话 id 是远程会话", () => {
+  assert.equal(isRemoteSessionId(REMOTE_SID), true);
+  assert.equal(isRemoteSessionId(LOCAL_SID), false);
+  assert.equal(isRemoteSessionId(""), false);
+  assert.equal(isRemoteSessionId(undefined), false);
+});
+
+test("cachedPathFor：同一条远程路径永远同一个本机文件，后缀取自远程名字", () => {
+  const root = "/cache";
+  const a = cachedPathFor(root, REMOTE_PATH);
+  assert.equal(a, cachedPathFor(root, REMOTE_PATH));
+  assert.equal(path.dirname(a), root);
+  // 远程路径是 Windows 写法，后缀仍然取到最后一段的 .png
+  assert.equal(extensionFor(REMOTE_PATH), "png");
+  assert.equal(path.extname(a), ".png");
+  assert.equal(extensionFor("/tmp/a.JPEG"), "jpeg");
+  assert.equal(extensionFor("/tmp/noext"), "png");
+  // 换一条路径就是另一个文件
+  assert.notEqual(cachedPathFor(root, REMOTE_PATH), cachedPathFor(root, REMOTE_PATH + "x"));
+});
+
+test("save：字节发给那台 daemon，本机写一份副本，返回副本路径并记得记录该写哪条", async (t) => {
+  const cacheRoot = tmpRoot(t);
+  const bridge = createRemoteImages({ cacheRoot });
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+  const calls = [];
+  const sendCommand = async (type, body) => {
+    calls.push({ type, body });
+    assert.equal(type, "save_image");
+    assert.equal(body.session_id, REMOTE_SID);
+    assert.equal(body.label, "shot");
+    return { type: "image_saved", path: REMOTE_PATH, mime: "image/png" };
+  };
+
+  const saved = await bridge.save({
+    sessionId: REMOTE_SID,
+    data: bytes.toString("base64"),
+    label: "shot",
+    mime: "image/png",
+    sendCommand,
+  });
+
+  assert.equal(calls.length, 1);
+  // 返回的是本机副本的路径，不是那台机器的路径
+  assert.equal(saved.path, cachedPathFor(cacheRoot, REMOTE_PATH));
+  assert.notEqual(saved.path, REMOTE_PATH);
+  assert.equal(saved.mime, "image/png");
+  // 副本真的写了，字节与粘贴的那份一致
+  assert.deepEqual(fs.readFileSync(saved.path), bytes);
+  // 界面把它递回来时，记录里写的是那台机器的路径
+  assert.equal(bridge.recordPathFor(saved.path), REMOTE_PATH);
+  // 没见过的路径原样返回（本地会话一个字节都不动）
+  assert.equal(bridge.recordPathFor("/Users/me/local.png"), "/Users/me/local.png");
+});
+
+test("save：那台 daemon 拒了，错误带着它说的原因抛给调用方", async (t) => {
+  const cacheRoot = tmpRoot(t);
+  const bridge = createRemoteImages({ cacheRoot });
+  const sendCommand = async () => ({ type: "image_saved", error: "session not found" });
+  await assert.rejects(
+    bridge.save({ sessionId: REMOTE_SID, data: "AAA", label: "x", mime: "image/png", sendCommand }),
+    /session not found/,
+  );
+  // 拒绝时没有留下缓存文件
+  assert.equal(fs.existsSync(cachedPathFor(cacheRoot, REMOTE_PATH)), false);
+});
+
+test("localize：远程历史里的图片路径换成副本路径，字节落盘，第二次不再取", async (t) => {
+  const cacheRoot = tmpRoot(t);
+  const bridge = createRemoteImages({ cacheRoot });
+  const bytes = Buffer.from([1, 2, 3, 4]);
+  let reads = 0;
+  const sendCommand = async (type, body) => {
+    assert.equal(type, "read_image");
+    assert.equal(body.session_id, REMOTE_SID);
+    assert.equal(body.path, REMOTE_PATH);
+    reads += 1;
+    return { type: "image_content", path: REMOTE_PATH, mime: "image/png", data: bytes.toString("base64") };
+  };
+  const messages = [
+    { record_index: 0, kind: "message", role: "user", content: "[📷 shot]", images: [{ path: REMOTE_PATH, label: "[📷 shot]" }] },
+    { record_index: 1, kind: "message", role: "assistant", content: "ok" },
+  ];
+
+  const out = await bridge.localize({ sessionId: REMOTE_SID, messages, sendCommand });
+  assert.equal(reads, 1);
+  const local = cachedPathFor(cacheRoot, REMOTE_PATH);
+  assert.equal(out[0].images[0].path, local);
+  assert.equal(out[0].images[0].label, "[📷 shot]");
+  assert.equal(out[1].content, "ok");
+  assert.deepEqual(fs.readFileSync(local), bytes);
+  // 记录里的那条原样没被改坏（调用方拿的是新对象）
+  assert.equal(messages[0].images[0].path, REMOTE_PATH);
+  // 记录->显示的反向映射也记下了
+  assert.equal(bridge.recordPathFor(local), REMOTE_PATH);
+
+  // 再来一次：缓存已在，一条 read_image 都不发
+  await bridge.localize({ sessionId: REMOTE_SID, messages, sendCommand });
+  assert.equal(reads, 1);
+});
+
+test("localize：本地会话、或没有图片的消息，一个字都不动也不发命令", async (t) => {
+  const cacheRoot = tmpRoot(t);
+  const bridge = createRemoteImages({ cacheRoot });
+  const sendCommand = async () => {
+    throw new Error("should not be called");
+  };
+  const messages = [{ record_index: 0, images: [{ path: REMOTE_PATH, label: "x" }] }];
+  const local = await bridge.localize({ sessionId: LOCAL_SID, messages, sendCommand });
+  assert.equal(local, messages);
+  assert.equal(local[0].images[0].path, REMOTE_PATH);
+
+  const none = await bridge.localize({ sessionId: REMOTE_SID, messages: null, sendCommand });
+  assert.equal(none, null);
+});
+
+test("localize：两条消息引用同一张图，只向那台机器取一次", async (t) => {
+  const cacheRoot = tmpRoot(t);
+  const bridge = createRemoteImages({ cacheRoot });
+  const bytes = Buffer.from([9, 8, 7]);
+  let reads = 0;
+  const sendCommand = async () => {
+    reads += 1;
+    return { type: "image_content", path: REMOTE_PATH, mime: "image/png", data: bytes.toString("base64") };
+  };
+  const messages = [
+    { record_index: 0, images: [{ path: REMOTE_PATH, label: "[📷 a]" }] },
+    { record_index: 1, images: [{ path: REMOTE_PATH, label: "[📷 a]" }] },
+  ];
+  const out = await bridge.localize({ sessionId: REMOTE_SID, messages, sendCommand });
+  assert.equal(reads, 1);
+  const local = cachedPathFor(cacheRoot, REMOTE_PATH);
+  assert.equal(out[0].images[0].path, local);
+  assert.equal(out[1].images[0].path, local);
+});
+
+test("localize：取不回来的那张原样留下，其余历史照常返回", async (t) => {
+  const cacheRoot = tmpRoot(t);
+  const warnings = [];
+  const bridge = createRemoteImages({ cacheRoot, logger: { warn: (line) => warnings.push(line) } });
+  const sendCommand = async () => ({ type: "image_content", error: "the file is gone" });
+  const messages = [
+    { record_index: 0, images: [{ path: REMOTE_PATH, label: "[📷 shot]" }], content: "[📷 shot]" },
+  ];
+  const out = await bridge.localize({ sessionId: REMOTE_SID, messages, sendCommand });
+  assert.equal(out[0].images[0].path, REMOTE_PATH);
+  assert.equal(out[0].content, "[📷 shot]");
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /the file is gone/);
+  // 失败不留半个缓存文件
+  assert.equal(fs.existsSync(cachedPathFor(cacheRoot, REMOTE_PATH)), false);
+});

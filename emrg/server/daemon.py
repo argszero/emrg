@@ -956,6 +956,29 @@ def _tool_call_labels(tool_calls) -> list[str]:
     return [f"({index}/{total}) " for index in range(1, total + 1)]
 
 
+def _image_mime_of(data: bytes) -> str:
+    """The image type these bytes start with, or a neutral fallback.
+
+    Needed because `Session.save_image` stores every picture under a `.png` name
+    whatever it was handed; a client reading it back needs the type the bytes
+    actually are, not the one the name claims. Magic numbers, not a decode.
+    """
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    if data.startswith(b"GIF8"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith(b"BM"):
+        return "image/bmp"
+    head = data[:512].lstrip()
+    if head.startswith(b"<svg") or head.startswith(b"<?xml"):
+        return "image/svg+xml"
+    return "application/octet-stream"
+
+
 def _projected_images(record: dict):
     """The pictures a projected record carries, as a copy of that record's own list.
 
@@ -3895,6 +3918,17 @@ class EmrgServer:
                 msg.get("cwd") or "",
                 ws,
             )
+
+        elif msg_type == "save_image":
+            # A pasted image, stored where the session lives (host report, 2026-12-15):
+            # the client pastes on its own machine, but the daemon that reads the file
+            # for the turn is the one that owns the conversation.
+            await self._handle_save_image(msg, ws)
+
+        elif msg_type == "read_image":
+            # The bytes of an image the session itself holds, for a client that
+            # displays a message recorded on another machine (host report, 2026-12-15).
+            await self._handle_read_image(msg, ws)
 
         elif msg_type == "rant":
             # Store user rant/feedback for evolution analysis
@@ -9273,6 +9307,181 @@ class EmrgServer:
             "session_id": session_id,
             "cwd": canonical,
             "source": "index",
+        })
+
+    # ── Session images by command (host report, 2026-12-15) ──────────────
+    #: The image types a client may hand a session, and the extension each one is
+    #: stored under. The GUI keeps the same whitelist (`EXT_BY_SUB` in `emrg/gui/main.js`);
+    #: anything else is refused rather than stored under a name that lies about it.
+    _IMAGE_MIME_TO_EXT = {
+        "image/png": "png",
+        "image/jpeg": "jpg",
+        "image/gif": "gif",
+        "image/webp": "webp",
+        "image/bmp": "bmp",
+        "image/svg+xml": "svg",
+    }
+
+    def _session_for_image(self, session_id: str, cwd: str) -> Optional[Session]:
+        """The session an image command names, or None when this machine has no such session.
+
+        Exists so that neither image command can create a session directory: a
+        conversation is opened from its listing, and an image command for an id this
+        machine does not hold is an error rather than an empty conversation to be born
+        from a paste. The cwd is the index's when the index knows the session, and the
+        caller's otherwise — the same order `resolve_session_cwd` answers in.
+        """
+        if not session_id or session_id_refusal_reason(session_id):
+            return None
+        base = self._canonical_session_cwd(session_id) or cwd
+        if not base:
+            return None
+        try:
+            entry = session_dir(Path(base), session_id)
+        except (OSError, ValueError):
+            return None
+        if not (entry / "meta.json").exists():
+            return None
+        try:
+            return Session.load(session_id, Path(base))
+        except (OSError, ValueError):
+            return None
+
+    async def _handle_save_image(self, msg: dict, ws) -> None:
+        """Store a pasted image in the named session's own `images/` directory.
+
+        Why the bytes travel here at all: the GUI's `emrg:saveImage` built that path
+        itself from the session's cwd. For a conversation on another machine that cwd
+        is *that* machine's path, so the local `mkdir` failed with ENOENT and the
+        picture never landed anywhere (host report, 2026-12-15: the GUI log reads
+        `mkdir 'C:\\Users\\...\\sessions\\remote|.../images'`). The daemon that owns the
+        conversation is the only one whose path the turn can open, so it is the one
+        that stores the file, and the path it answers is the one a later message
+        names.
+
+        The frame echoes `session_id`, so the relay's projection puts the remote
+        prefix back on the reply and the client pairs it with its own request.
+        """
+        session_id = msg.get("session_id") or ""
+        if not isinstance(session_id, str) or not session_id:
+            await self._send(ws, {"type": "image_saved", "error": "save_image requires session_id"})
+            return
+        data_b64 = msg.get("data")
+        if not isinstance(data_b64, str) or not data_b64:
+            await self._send(ws, {
+                "type": "image_saved",
+                "session_id": session_id,
+                "error": "save_image requires image data",
+            })
+            return
+        try:
+            raw = base64.b64decode(data_b64, validate=True)
+        except ValueError:
+            await self._send(ws, {
+                "type": "image_saved",
+                "session_id": session_id,
+                "error": "save_image: data is not valid base64",
+            })
+            return
+        if not raw:
+            await self._send(ws, {
+                "type": "image_saved",
+                "session_id": session_id,
+                "error": "save_image: image data is empty",
+            })
+            return
+        mime = str(msg.get("mime") or "image/png").lower()
+        if mime not in self._IMAGE_MIME_TO_EXT:
+            await self._send(ws, {
+                "type": "image_saved",
+                "session_id": session_id,
+                "error": f"save_image: unsupported image type {mime}",
+            })
+            return
+        label = msg.get("label")
+        label = label if isinstance(label, str) else ""
+        session = self._session_for_image(session_id, str(msg.get("cwd") or ""))
+        if session is None:
+            await self._send(ws, {
+                "type": "image_saved",
+                "session_id": session_id,
+                "error": f"session {session_id} not found",
+            })
+            return
+        filename = session.save_image(raw, label)
+        path = str(session.images_dir / filename)
+        logger.info("image saved for %s: %s (%d bytes)", session_id, path, len(raw))
+        await self._send(ws, {
+            "type": "image_saved",
+            "session_id": session_id,
+            "path": path,
+            "mime": mime,
+        })
+
+    async def _handle_read_image(self, msg: dict, ws) -> None:
+        """The bytes of an image the named session itself holds, as base64.
+
+        A remote conversation's message names a path on the machine that owns it, and
+        the client displaying that message has no such file. This answers those bytes
+        and nothing else: the subject must be a regular file **directly inside the
+        session's own `images/` directory**, so a tunnel that can display a picture
+        cannot be turned into a way to read arbitrary files.
+        """
+        session_id = msg.get("session_id") or ""
+        path_str = msg.get("path") or ""
+        if not isinstance(session_id, str) or not session_id or not isinstance(path_str, str) or not path_str:
+            await self._send(ws, {"type": "image_content", "error": "read_image requires session_id and path"})
+            return
+        session = self._session_for_image(session_id, str(msg.get("cwd") or ""))
+        if session is None:
+            await self._send(ws, {
+                "type": "image_content",
+                "session_id": session_id,
+                "error": f"session {session_id} not found",
+            })
+            return
+        try:
+            target = Path(path_str).resolve()
+            images_dir = session.images_dir.resolve()
+        except (OSError, ValueError):
+            await self._send(ws, {
+                "type": "image_content",
+                "session_id": session_id,
+                "error": "read_image: unreadable image path",
+            })
+            return
+        # `normcase` is identity on POSIX and folds on Windows, where the two spellings
+        # of one directory can differ only by case without naming two directories.
+        if os.path.normcase(str(target.parent)) != os.path.normcase(str(images_dir)):
+            await self._send(ws, {
+                "type": "image_content",
+                "session_id": session_id,
+                "error": "read_image: only the session's own images can be read",
+            })
+            return
+        kind = _non_regular_kind(target)
+        if kind is not None:
+            await self._send(ws, {
+                "type": "image_content",
+                "session_id": session_id,
+                "error": f"read_image: {path_str} is {kind}, not a regular file",
+            })
+            return
+        try:
+            raw = target.read_bytes()
+        except OSError as exc:
+            await self._send(ws, {
+                "type": "image_content",
+                "session_id": session_id,
+                "error": f"read_image: {exc}",
+            })
+            return
+        await self._send(ws, {
+            "type": "image_content",
+            "session_id": session_id,
+            "path": str(target),
+            "mime": _image_mime_of(raw),
+            "data": base64.b64encode(raw).decode("ascii"),
         })
 
     # ── GUI workspace panel: list_files / read_file (rant 2026-08-11T12:20:35 P1.1) ──
