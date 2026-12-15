@@ -15,6 +15,7 @@ import { SessionColumn } from "./SessionColumn";
 import { IconRail } from "./IconRail";
 import { StatusBand } from "./StatusBand";
 import { ModelChip } from "./ModelChip";
+import { McpChip } from "./McpChip";
 import { UsageRanking } from "./UsageRanking";
 import type { UsageSegment } from "../lib/usageRanking";
 import { SearchOverlay } from "./SearchOverlay";
@@ -1512,6 +1513,15 @@ export function Shell() {
                     sid={activeSid}
                     onList={() => bridge.listSessionModels(activeSid)}
                     onChoose={(model) => bridge.setSessionModel(activeSid, model)}
+                  />
+                }
+                mcpChip={
+                  <McpChip
+                    connected={appState.connected}
+                    sid={activeSid}
+                    sessionMcp={activeSid ? appState.mcpBySid[activeSid] : undefined}
+                    onList={() => bridge.getMcp()}
+                    onChoose={(servers) => bridge.setSessionMcp(activeSid, servers)}
                   />
                 }
               />

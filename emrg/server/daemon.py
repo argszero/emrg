@@ -89,6 +89,7 @@ from emrg.sandbox.roots import (
     stored_grants,
 )
 from emrg.mcp import McpManager, McpConfig, load_mcp_config
+from emrg.mcp.config import save_mcp_config
 from emrg.server import content_risk_probe
 from emrg.server import remote_config as config_service
 from emrg.server.tool_types import ToolResult
@@ -4038,6 +4039,21 @@ class EmrgServer:
                 ws, str(msg.get("session_id") or ""), str(msg.get("cwd") or ""),
             )
 
+        elif msg_type == "get_mcp":
+            await self._handle_get_mcp(ws)
+
+        elif msg_type == "set_mcp":
+            await self._handle_set_mcp(msg, ws)
+
+        elif msg_type == "set_session_mcp":
+            await self._handle_set_session_mcp(
+                str(msg.get("session_id") or ""),
+                str(msg.get("cwd") or ""),
+                msg.get("servers") if "servers" in msg else None,
+                ws,
+                servers_given=("servers" in msg),
+            )
+
         elif msg_type == "set_model":
             model_name = msg.get("model", "").strip()
             scoped_session = str(msg.get("session_id") or "").strip()
@@ -5524,9 +5540,17 @@ class EmrgServer:
         # read by all three enforcement points — the table the model is offered,
         # the lookup that runs a named tool, and the memory-reflection loop —
         # because a filter at only one of them is a gate in name only.
+        # The MCP surface this conversation may use: its own explicit choice, or
+        # the global enabled set when it has none. A chosen server that is off
+        # globally is connected on demand here; others' tools stay registered but
+        # are filtered out of this turn's tool table.
+        selected_mcp = self._mcp_servers_in_effect(session)
+        if selected_mcp:
+            await self.mcp.ensure(selected_mcp)
         turn_tool_names = judge_tool_names(
             effective_tool_names(
-                self.tools, req.tools, extra=self.mcp.tool_names(),
+                self.tools, req.tools,
+                extra=self.mcp.tool_names_for(selected_mcp),
             ), session.cwd,
         )
         turn_tool_set = set(turn_tool_names)
@@ -8267,6 +8291,117 @@ class EmrgServer:
             "inherits_global": choice.inherits_global,
         }
 
+    # ── MCP configuration and session selection ───────────────
+
+    def _mcp_servers_in_effect(self, session) -> list[str]:
+        """The configured MCP server names a turn of ``session`` may use."""
+        usable = []
+        seen: set[str] = set()
+        for cfg in self.mcp.config.servers:
+            if cfg.problem() or cfg.name in seen:
+                continue
+            seen.add(cfg.name)
+            usable.append(cfg)
+        chosen = session.mcp_servers if session is not None else None
+        if chosen is not None:
+            wanted = set(chosen)
+            return [cfg.name for cfg in usable if cfg.name in wanted]
+        if not self.mcp.config.enabled:
+            return []
+        return [cfg.name for cfg in usable if cfg.enabled]
+
+    def _mcp_status_frame(self) -> dict:
+        return {
+            "type": "mcp_status",
+            "enabled": self.mcp.config.enabled,
+            "servers": self.mcp.describe(),
+        }
+
+    async def _handle_get_mcp(self, ws) -> None:
+        await self._send(ws, self._mcp_status_frame())
+
+    async def _handle_set_mcp(self, msg: dict, ws) -> None:
+        """Edit this machine's local ``[mcp]`` config and apply it live."""
+        cfg = load_mcp_config()
+        if isinstance(msg.get("enabled"), bool):
+            cfg.enabled = bool(msg["enabled"])
+        if isinstance(msg.get("servers"), dict):
+            wanted = msg["servers"]
+            for server in cfg.servers:
+                if server.name in wanted:
+                    server.enabled = bool(wanted[server.name])
+        elif isinstance(msg.get("servers"), list):
+            wanted_list = {}
+            for entry in msg["servers"]:
+                if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                    wanted_list[entry["name"]] = entry.get("enabled", True)
+            for server in cfg.servers:
+                if server.name in wanted_list:
+                    server.enabled = bool(wanted_list[server.name])
+        try:
+            save_mcp_config(cfg)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("mcp config save failed: %s", exc)
+            await self._send(ws, {
+                "type": "mcp_status",
+                "error": f"could not write local MCP config: {exc}",
+            })
+            return
+        try:
+            await self.mcp.apply_config(cfg)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("mcp config apply failed", exc_info=True)
+            await self._send(ws, {
+                "type": "mcp_status",
+                "error": f"could not apply MCP config: {exc}",
+            })
+            return
+        frame = self._mcp_status_frame()
+        await self._send(ws, frame)
+        await self._broadcast_all(frame, exclude=ws)
+
+    async def _handle_set_session_mcp(
+        self, session_id: str, cwd: str, servers,
+        ws, servers_given: bool = True,
+    ) -> None:
+        """Set one conversation's MCP server selection (or restore global)."""
+        if not session_id or not cwd:
+            await self._send(ws, {
+                "type": "session_mcp_set",
+                "error": "set_session_mcp requires session_id and cwd",
+            })
+            return
+        if servers is not None and not isinstance(servers, list):
+            await self._send(ws, {
+                "type": "session_mcp_set",
+                "session_id": session_id,
+                "error": "set_session_mcp: servers must be a list or null",
+            })
+            return
+        if not servers_given:
+            await self._send(ws, {
+                "type": "session_mcp_set",
+                "session_id": session_id,
+                "error": "set_session_mcp: servers is required (list or null)",
+            })
+            return
+        session = self._get_or_create_session(session_id, Path(cwd))
+        session.set_mcp_servers(servers)
+        selected = self._mcp_servers_in_effect(session)
+        if selected:
+            try:
+                await self.mcp.ensure(selected)
+            except Exception:  # noqa: BLE001
+                logger.error("mcp ensure failed for session %s", session_id, exc_info=True)
+        frame = {
+            "type": "session_mcp_set",
+            "session_id": session_id,
+            "servers": session.mcp_servers,
+            "effective": selected,
+        }
+        await self._send(ws, frame)
+        await self._broadcast(session_id, frame)
+
     async def _handle_set_sandbox(
         self, session_id: str, cwd: str, mode: str, ws
     ) -> None:
@@ -8990,6 +9125,10 @@ class EmrgServer:
                 # here, because the two part company the moment the global model
                 # moves.
                 "model": session.model,
+                # The MCP servers this conversation selected, or None when it
+                # follows the global configuration. Always present so a client
+                # can tell "follows global" from "daemon did not report it".
+                "mcp_servers": session.mcp_servers,
                 # The tier a turn started *here* runs at (rant 2026-09-30T09:30:16):
                 # the session's own when it has one, else the ruling's default. It
                 # travels with the session snapshot for the same reason `turn` does —

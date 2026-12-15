@@ -68,6 +68,17 @@ interface EmrgWindow {
      */
     setModel?: (p: { model: string; sessionId?: string }) => Promise<unknown>;
     /**
+     * This machine's MCP configuration and every server's state (host request,
+     * 2026-12-15). Listed here for the same reason as the channels above: a name
+     * missing from *this* literal reaches the bridge as `undefined`, and the
+     * settings page then reads "this build cannot ask" as "no MCP servers".
+     */
+    getMcp?: () => Promise<unknown>;
+    /** The global `[mcp]` default-enabled switches. */
+    setMcp?: (p: { enabled?: boolean; servers?: Record<string, boolean> }) => Promise<unknown>;
+    /** One conversation's MCP server selection; `servers: null` = follow global. */
+    setSessionMcp?: (p: { sessionId: string; servers: string[] | null }) => Promise<unknown>;
+    /**
      * The model table plus which one a conversation is on. Listed for the same
      * reason, with one difference worth naming: a missing *read* channel must not
      * reach the picker as an empty list, because "this build cannot ask" and
@@ -321,6 +332,25 @@ export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
           const emrg = (window as unknown as EmrgWindow).emrg;
           if (!emrg?.setModel) throw new Error("setModel unavailable");
           return emrg.setModel(p);
+        },
+        // The three MCP channels (host request, 2026-12-15), on the same terms: read
+        // `window.emrg` per call and throw when the channel is missing, so the bridge
+        // can answer `false` / `null` for "this build cannot do it" rather than
+        // reporting a configuration it never read.
+        getMcp: async () => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.getMcp) throw new Error("getMcp unavailable");
+          return emrg.getMcp();
+        },
+        setMcp: async (p) => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.setMcp) throw new Error("setMcp unavailable");
+          return emrg.setMcp(p);
+        },
+        setSessionMcp: async (p) => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.setSessionMcp) throw new Error("setSessionMcp unavailable");
+          return emrg.setSessionMcp(p);
         },
         // The model table, and the same distinction one layer up: "this build cannot
         // ask" must not reach the picker as an empty list, which would read as

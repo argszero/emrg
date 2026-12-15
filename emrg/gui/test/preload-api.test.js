@@ -40,6 +40,10 @@ const EXPECTED_INVOKE_METHODS = [
   "getOpenSessions",
   "renameSession",
   "setModel",
+  // 本机 MCP 配置（宿主 2026-12-15）：读配置与服务器状态、改默认启用开关、设会话自己的选择。
+  "getMcp",
+  "setMcp",
+  "setSessionMcp",
   "setSandbox",
   "setSandboxRoots",
   "clearSession",

@@ -17,7 +17,7 @@ import type { ConfigState } from "./LoginGate";
  *   默认模型 + [[llm.models]] 增删改设默认（vanilla renderModelList/saveModelForm 对等）。
  * - 主题三选（vanilla applyTheme 对等：data-theme attr）；语言选择（i18n setLocale）。
  */
-export type SettingsTab = "model" | "sandbox" | "appearance" | "shortcuts" | "about";
+export type SettingsTab = "model" | "mcp" | "sandbox" | "appearance" | "shortcuts" | "about";
 
 export interface SettingsPanelProps {
   /** 版本号（Shell appState.currentVersion 注入） */
@@ -94,9 +94,29 @@ export interface RecentImprovement {
  * 一处——服务自己那条设备码流程（未配置那道门与这里的配置区块），所以那两条连同它们的
  * 对话框、主进程通道一起删了：留着它们，界面就又在问同一件事第三遍。
  */
+/** One configured MCP server, as this machine's `[mcp]` section and the daemon report it. */
+interface McpServerRow {
+  name: string;
+  transport?: string;
+  enabled?: boolean;
+  state?: string;
+  error?: string;
+  tools?: string[];
+}
+
+/** This machine's MCP configuration: the master switch and every server's default. */
+interface McpStatus {
+  enabled: boolean;
+  servers: McpServerRow[];
+}
+
 interface EmrgBridge {
   getSettings(): Promise<GetSettingsResult>;
   saveSettings(cfg: unknown): Promise<unknown>;
+  /** This machine's `[mcp]` section and every server's state. */
+  getMcp?(): Promise<McpStatus | null>;
+  /** Edit the default-enabled switches; answers with the daemon's new reading. */
+  setMcp?(p: { enabled?: boolean; servers?: Record<string, boolean> }): Promise<McpStatus | null>;
   openExternal(p: { url: string }): Promise<unknown>;
   /**
    * 这台机器上的配置（profile）：列出、切换、新建。
@@ -249,6 +269,7 @@ export function recentText(it: RecentImprovement): string {
  */
 const TABS: { id: SettingsTab; labelKey: string }[] = [
   { id: "model", labelKey: "settings.tabModel" },
+  { id: "mcp", labelKey: "settings.tabMcp" },
   { id: "sandbox", labelKey: "settings.tabSandbox" },
   { id: "appearance", labelKey: "settings.tabAppearance" },
   { id: "shortcuts", labelKey: "settings.tabShortcuts" },
@@ -346,6 +367,11 @@ export function SettingsPanel({
   // 自动控件（issue #3221）：清单与现值放在一起，改一个值只替换那一条。控件是照清单画出来的，
   // 所以"加一个配置字段"等于在 JSON 里加一条，而不是在这里再加一段表单。
   const [fields, setFields] = useState<ConfigFieldEntry[]>([]);
+  // MCP（宿主 2026-12-15）：这份配置在本机的 `~/.emrg/global/config.toml`，不在配置服务，
+  // 所以它不走 `getSettings`/`saveSettings` 那两条通道，而是自己那两条；每次打开这一页重读，
+  // 因为配置可以热改。
+  const [mcpStatus, setMcpStatus] = useState<McpStatus | null>(null);
+  const [mcpError, setMcpError] = useState<string>("");
   // 主进程拒绝了哪个值：拒绝原话显示在那个控件下面（验收 3：就地报错、文件不变）。
   const [badField, setBadField] = useState<{ field: string; message: string } | null>(null);
   // 主题 / GitHub 状态
@@ -425,6 +451,47 @@ export function SettingsPanel({
     }
   }, [t]);
 
+  /** 读本机的 MCP 配置：有哪些服务器、哪些默认启用、现在连没连上。 */
+  const loadMcp = useCallback(async () => {
+    const b = bridge();
+    if (!b?.getMcp) {
+      setMcpError("no_channel");
+      return;
+    }
+    try {
+      const st = await b.getMcp();
+      if (!st) {
+        setMcpError("no_answer");
+        return;
+      }
+      setMcpStatus(st);
+      setMcpError("");
+    } catch (e) {
+      setMcpError(String((e as Error)?.message || e));
+    }
+  }, []);
+
+  /** 改默认启用开关。daemon 落盘并热应用，回帧是屏幕唯一的来源。 */
+  const saveMcp = useCallback(
+    async (patch: { enabled?: boolean; servers?: Record<string, boolean> }) => {
+      const b = bridge();
+      if (!b?.setMcp) {
+        setMcpError("no_channel");
+        return;
+      }
+      try {
+        const st = await b.setMcp(patch);
+        if (st) {
+          setMcpStatus(st);
+          setMcpError("");
+        }
+      } catch (e) {
+        setMcpError(String((e as Error)?.message || e));
+      }
+    },
+    [],
+  );
+
   /** 读这台机器上有哪些配置、当前用哪一个。读不到是另一种答案，不画成「一个都没有」。 */
   const loadProfiles = useCallback(async () => {
     const b = bridge();
@@ -451,6 +518,11 @@ export function SettingsPanel({
     void loadProfiles();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // MCP 那一页打开时才问：这一份是本机文件，改完立刻生效，读一次放缓存就会过期。
+  useEffect(() => {
+    if (tab === "mcp") void loadMcp();
+  }, [tab, loadMcp]);
 
   /** 换一个配置。daemon 就地应用，界面随后把这一页的值与配置列表都重读一遍。 */
   const switchProfile = useCallback(
@@ -854,6 +926,70 @@ export function SettingsPanel({
         {msg && (
           <div className={`settings-msg ${msg.kind}`} data-testid="settings-msg">
             {msg.text}
+          </div>
+        )}
+
+        {/* ── MCP ── */}
+        {tab === "mcp" && (
+          <div className="panel-tab-body" data-settings-body="mcp" data-testid="settings-body-mcp">
+            <div className="settings-group" data-testid="settings-mcp">
+              <div className="settings-group-title">{t("settings.mcpTitle")}</div>
+              <div className="hint">{t("settings.mcpHint")}</div>
+              {mcpError ? (
+                <div className="hint" data-testid="settings-mcp-failed">
+                  {mcpError === "no_channel"
+                    ? t("settings.mcpNoChannel")
+                    : t("settings.mcpLoadFailed", { msg: mcpError })}
+                </div>
+              ) : mcpStatus === null ? (
+                <div className="hint" data-testid="settings-mcp-loading">
+                  {t("settings.mcpLoading")}
+                </div>
+              ) : (
+                <>
+                  <label className="hint" style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                    <input
+                      type="checkbox"
+                      data-testid="settings-mcp-master"
+                      checked={mcpStatus.enabled}
+                      onChange={(e) => void saveMcp({ enabled: e.target.checked })}
+                    />
+                    {t("settings.mcpMaster")}
+                  </label>
+                  {mcpStatus.servers.length === 0 ? (
+                    <div className="hint" data-testid="settings-mcp-empty">
+                      {t("settings.mcpEmpty")}
+                    </div>
+                  ) : (
+                    mcpStatus.servers.map((s) => (
+                      <label
+                        key={s.name}
+                        className="hint"
+                        style={{ display: "flex", gap: 6, marginTop: 6, alignItems: "center" }}
+                        data-testid={`settings-mcp-row-${s.name}`}
+                      >
+                        <input
+                          type="checkbox"
+                          data-testid={`settings-mcp-toggle-${s.name}`}
+                          checked={Boolean(s.enabled)}
+                          disabled={!mcpStatus.enabled}
+                          onChange={(e) =>
+                            void saveMcp({ servers: { [s.name]: e.target.checked } })
+                          }
+                        />
+                        <span>{s.name}</span>
+                        <span className="hint" data-testid={`settings-mcp-state-${s.name}`}>
+                          {t("settings.mcpState", {
+                            state: s.state || "unknown",
+                            n: String((s.tools || []).length),
+                          })}
+                        </span>
+                      </label>
+                    ))
+                  )}
+                </>
+              )}
+            </div>
           </div>
         )}
 

@@ -71,6 +71,10 @@ class McpServerConfig:
     reconnect_initial_ms: int = DEFAULT_RECONNECT_INITIAL_MS
     reconnect_max_ms: int = DEFAULT_RECONNECT_MAX_MS
     reconnect_max_attempts: int = DEFAULT_RECONNECT_MAX_ATTEMPTS
+    #: Whether this server is enabled by default. A session can override the
+    #: set it starts (see ``Session.mcp_servers``); this is the global default
+    #: the GUI's MCP settings page edits.
+    enabled: bool = True
 
     def problem(self) -> Optional[str]:
         """Why this entry cannot be used, or ``None`` when it can.
@@ -152,6 +156,7 @@ def _server_from(raw: dict) -> McpServerConfig:
         reconnect_max_attempts=_int(
             raw.get("reconnect_max_attempts"), DEFAULT_RECONNECT_MAX_ATTEMPTS, 1,
         ),
+        enabled=bool(raw.get("enabled", True)),
     )
 
 
@@ -191,3 +196,142 @@ def load_mcp_config() -> McpConfig:
     except _UNREADABLE_CONFIG:
         return McpConfig()
     return _mcp_from(data)
+
+
+def _toml_key(key: str) -> str:
+    return key if key and all(c.isalnum() or c in "_-" for c in key) else _toml_string(key)
+
+
+def _toml_string(value: str) -> str:
+    import json as _json
+    return _json.dumps(value, ensure_ascii=False)
+
+
+def _toml_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return _toml_string(value)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "{ " + ", ".join(
+            f"{_toml_key(str(k))} = {_toml_value(v)}" for k, v in value.items()
+        ) + " }"
+    return _toml_string(str(value))
+
+
+def render_mcp_section(config: McpConfig) -> str:
+    """The ``[mcp]`` section as TOML text (the local config file's own shape)."""
+    lines = ["[mcp]", f"enabled = {_toml_value(config.enabled)}"]
+    for server in config.servers:
+        lines.append("")
+        lines.append("[[mcp.servers]]")
+        lines.append(f"name = {_toml_value(server.name)}")
+        lines.append(f"transport = {_toml_value(server.transport)}")
+        lines.append(f"enabled = {_toml_value(server.enabled)}")
+        if server.command:
+            lines.append(f"command = {_toml_value(server.command)}")
+        if server.args:
+            lines.append(f"args = {_toml_value(server.args)}")
+        if server.env:
+            lines.append(f"env = {_toml_value(server.env)}")
+        if server.cwd:
+            lines.append(f"cwd = {_toml_value(server.cwd)}")
+        if server.url:
+            lines.append(f"url = {_toml_value(server.url)}")
+        if server.headers:
+            lines.append(f"headers = {_toml_value(server.headers)}")
+        lines.append(f"call_timeout_ms = {_toml_value(server.call_timeout_ms)}")
+        if server.fail_on_startup_error:
+            lines.append("fail_on_startup_error = true")
+        if server.max_instruction_bytes != DEFAULT_MAX_INSTRUCTION_BYTES:
+            lines.append(f"max_instruction_bytes = {_toml_value(server.max_instruction_bytes)}")
+        if not server.reconnect_enabled:
+            lines.append("reconnect_enabled = false")
+        if server.reconnect_initial_ms != DEFAULT_RECONNECT_INITIAL_MS:
+            lines.append(f"reconnect_initial_ms = {_toml_value(server.reconnect_initial_ms)}")
+        if server.reconnect_max_ms != DEFAULT_RECONNECT_MAX_MS:
+            lines.append(f"reconnect_max_ms = {_toml_value(server.reconnect_max_ms)}")
+        if server.reconnect_max_attempts != DEFAULT_RECONNECT_MAX_ATTEMPTS:
+            lines.append(
+                f"reconnect_max_attempts = {_toml_value(server.reconnect_max_attempts)}"
+            )
+    return "\n".join(lines) + "\n"
+
+
+def _strip_mcp_section(text: str) -> str:
+    """Remove any top-level ``[mcp]`` / ``[[mcp.servers]]`` blocks from ``text``."""
+    import re
+    out: list[str] = []
+    skipping = False
+    mcp_header = re.compile(r"^\s*\[\[?\s*mcp(\s*\.|\s*\])")
+    any_header = re.compile(r"^\s*\[")
+    for line in text.splitlines(keepends=False):
+        if any_header.match(line):
+            skipping = bool(mcp_header.match(line))
+            if skipping:
+                continue
+        if skipping:
+            continue
+        out.append(line)
+    while out and not out[-1].strip():
+        out.pop()
+    return "\n".join(out)
+
+
+def save_mcp_config(config: McpConfig) -> None:
+    """Write the ``[mcp]`` section to this machine's local ``config.toml``.
+
+    Only the ``[mcp]`` section is replaced; every other section and comment in
+    the file survives. The write is atomic (temp file + replace) so a crash
+    mid-write never leaves a half config the daemon would read on next start.
+    """
+    import os
+    target = config_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    existing = ""
+    if target.exists():
+        try:
+            from emrg.config import _read_config_text
+            existing = _read_config_text(target)
+        except Exception:
+            existing = ""
+    rest = _strip_mcp_section(existing)
+    text = (rest + "\n\n" if rest else "") + render_mcp_section(config)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def ensure_local_mcp_config(legacy: McpConfig | None = None) -> McpConfig:
+    """Read the local ``[mcp]`` section, migrating a legacy remote one once.
+
+    MCP configuration belongs to this machine, not the configuration service.
+    An install whose ``config.toml`` has no ``[mcp]`` section yet but whose
+    legacy (remote profile) section carries servers gets those servers written
+    locally once; a legacy master switch that was off is carried as every
+    server disabled, so the effective behaviour does not change.
+    """
+    target = config_path()
+    has_section = False
+    if target.exists():
+        try:
+            data = tomllib.loads(_read_config_text(target))
+            has_section = "mcp" in data
+        except Exception:
+            has_section = False
+    if has_section:
+        return load_mcp_config()
+    if legacy is not None and legacy.servers:
+        servers = [
+            McpServerConfig(**{**server.__dict__,
+                               "enabled": bool(server.enabled and legacy.enabled)})
+            for server in legacy.servers
+        ]
+        migrated = McpConfig(enabled=True, servers=servers)
+        save_mcp_config(migrated)
+        return migrated
+    return load_mcp_config()

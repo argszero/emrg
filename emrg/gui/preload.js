@@ -51,6 +51,12 @@ const api = {
   getOpenSessions: () => ipcRenderer.invoke("emrg:getOpenSessions"),
   renameSession: (payload) => ipcRenderer.invoke("emrg:renameSession", payload),
   setModel: (payload) => ipcRenderer.invoke("emrg:setModel", payload),
+  // 本机 MCP 配置（宿主 2026-12-15）：配置在 `~/.emrg/global/config.toml`，不在配置服务。
+  // `getMcp` 读当前配置与各服务器状态，`setMcp` 改默认启用开关，`setSessionMcp` 设这条
+  // 会话自己的选择（`servers: null` = 跟随全局）。
+  getMcp: () => ipcRenderer.invoke("emrg:getMcp"),
+  setMcp: (payload) => ipcRenderer.invoke("emrg:setMcp", payload),
+  setSessionMcp: (payload) => ipcRenderer.invoke("emrg:setSessionMcp", payload),
   // rant 2026-09-30T09:30:16（GUI 半边）：会话 sandbox 档位——客户端只发意图，
   // daemon 落盘并广播 `sandbox_set`（自己那份回执与其他客户端收到的广播同形）。
   setSandbox: (payload) => ipcRenderer.invoke("emrg:setSandbox", payload),

@@ -104,7 +104,7 @@ describe("SettingsPanel", () => {
     const ids = Array.from(nav.querySelectorAll("[data-settings-tab]")).map((el) =>
       el.getAttribute("data-settings-tab"),
     );
-    expect(ids).toEqual(["model", "sandbox", "appearance", "shortcuts", "about"]);
+    expect(ids).toEqual(["model", "mcp", "sandbox", "appearance", "shortcuts", "about"]);
     expect(screen.getByTestId("settings-body-model")).toBeTruthy();
     expect(screen.queryByTestId("settings-body-about")).toBeNull();
     // The two tabs the prototype does not have are gone, not hidden.
