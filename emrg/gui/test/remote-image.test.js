@@ -47,7 +47,7 @@ test("isRemoteSessionId：只有 remote| 前缀的会话 id 是远程会话", ()
 });
 
 test("cachedPathFor：同一条远程路径永远同一个本机文件，后缀取自远程名字", () => {
-  const root = "/cache";
+  const root = path.join(os.tmpdir(), "emrg-cache");
   const a = cachedPathFor(root, REMOTE_PATH);
   assert.equal(a, cachedPathFor(root, REMOTE_PATH));
   assert.equal(path.dirname(a), root);
