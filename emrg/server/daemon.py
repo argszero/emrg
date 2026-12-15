@@ -8980,6 +8980,16 @@ class EmrgServer:
                 "created_at": session._created_at,
                 "updated_at": session._updated_at,
                 "title": session.title,
+                # The model this conversation chose, or None when it follows the
+                # global one (host request, 2026-12-14, GUI half). It rides the
+                # snapshot for the same reason `sandbox` does: `session_model_set`
+                # is a broadcast and a broadcast is never replayed, so this is the
+                # only frame a client opening the session later can learn the
+                # choice from. None is a fact ("no choice of its own"), not an
+                # absence of reporting — the global name is never substituted
+                # here, because the two part company the moment the global model
+                # moves.
+                "model": session.model,
                 # The tier a turn started *here* runs at (rant 2026-09-30T09:30:16):
                 # the session's own when it has one, else the ruling's default. It
                 # travels with the session snapshot for the same reason `turn` does —

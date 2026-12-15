@@ -233,11 +233,15 @@ describe("词典完整性守卫（防漂移）", () => {
   // 合并编辑器分支时：批注开关与浏览器前进/后退两栏的文案共八条并进来
   // （annoAdd/annoClear/annoPlaceholder/annoRemove/annoSend/annotate、back、forward），
   // 在 629 之上 → 629 + 8 = 637，两侧键集合逐字对齐，下面这道守卫量它。
-  it("zh/en 各 637 个 key 且完全对齐", () => {
+  // 2026-12-14：宿主「模型那个标签应该可以点」。会话级模型芯片的文案——芯片的三种
+  // 提示、「跟随全局」一行与它的提示、读不到清单时那句话、上下文窗口短标签，中英
+  // 各加七条 → 637 + 7 = 644。（同一天早先加的两条 modelLoading/switchModel 当时
+  // 没有组件渲染，是这次接线才用上的。）
+  it("zh/en 各 644 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(637);
-    expect(enKeys.length).toBe(637);
+    expect(zhKeys.length).toBe(644);
+    expect(enKeys.length).toBe(644);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);

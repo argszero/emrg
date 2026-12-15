@@ -825,11 +825,15 @@ test("帧分类（G21+G58）：各帧事件分发正确", async () => {
   send({ type: "resume_result", session_id: "s1" });
   send({ type: "model_set", model: "m2" });
   send({ type: "session_deleted", session_id: "s1" });
+  // 会话级模型切换的回帧（host request 2026-12-14, GUI half）：daemon 给会话作用域
+  // 的 `set_model` 回的是这个名字，不是 `model_set`。
+  send({ type: "session_model_set", session_id: "s1", model: "big", inherits_global: false });
 
   const types = seen.map(([t]) => t);
   assert.deepStrictEqual(types, [
     "tool_started", "tool_finished", "message_delta", "group_cleared", "done", "cancelled", "error", "pong",
     "list_result", "list_result", "command_result", "command_result", "command_result",
+    "session_model_set",
   ]);
   // pong 帧数据
   const pong = seen.find(([t]) => t === "pong")[1];
@@ -839,6 +843,43 @@ test("帧分类（G21+G58）：各帧事件分发正确", async () => {
   // resume_result/model_set/session_deleted 落 command_result
   const cmd = seen.filter(([t]) => t === "command_result");
   assert.strictEqual(cmd.length, 3);
+});
+
+test("session_model_set 的拒绝帧（带 error）→ 仍走模型这一面，不落进通用 error 流", async () => {
+  // daemon 对「给了 session_id 却没给 cwd」的拒绝，回的就是 `session_model_set`
+  // 这个名字（`_handle_set_model`）。它必须在 `frame.error` 兜底**之前**被认领：
+  // 否则宿主点了一下模型，看到的是一条来路不明的全局错误，而那一行芯片什么也没说。
+  const client = new DaemonClient();
+  await connectClient(client);
+  const seen = [];
+  client.onEvent((type, data) => seen.push([type, data]));
+
+  currentMockWs.emit("message", Buffer.from(JSON.stringify({
+    type: "session_model_set",
+    session_id: "s1",
+    error: "set_model with a session_id requires cwd as well",
+  })));
+
+  assert.deepStrictEqual(seen.map(([t]) => t), ["session_model_set"]);
+  assert.strictEqual(seen[0][1].error, "set_model with a session_id requires cwd as well");
+});
+
+test("sendSetSessionModel：会话作用域的 set_model 带 session_id 与 cwd，且不等回帧", async () => {
+  // 「跟随全局」发的是空模型名——daemon 把它存成**没有选择**。这条载荷上少了
+  // session_id 或 cwd，daemon 就会去改全局模型：一次点击动了所有会话。
+  const client = new DaemonClient();
+  await connectClient(client);
+
+  client.sendSetSessionModel({ sessionId: "s1", cwd: "/p/emrg", model: "big" });
+  client.sendSetSessionModel({ sessionId: "s1", cwd: "/p/emrg", model: "" });
+
+  const sent = currentMockWs.sent
+    .map((s) => JSON.parse(s))
+    .filter((f) => f.type === "set_model"); // 连接自己先发 auth 首帧，它不是这次点击的载荷
+  assert.deepStrictEqual(sent[0], { type: "set_model", session_id: "s1", cwd: "/p/emrg", model: "big" });
+  assert.deepStrictEqual(sent[1], { type: "set_model", session_id: "s1", cwd: "/p/emrg", model: "" });
+  // fire-and-forget：回帧就是事件本身，挂进 `_pending` 会在渲染层看到之前把它吃掉。
+  assert.strictEqual(client._pending.size, 0);
 });
 
 test("#2982：有人 await 时 resume_result 仍然到达渲染层（等待者与渲染层都要）", async () => {

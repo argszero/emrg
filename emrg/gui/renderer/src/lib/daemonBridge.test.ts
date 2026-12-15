@@ -21,6 +21,15 @@ function setup() {
   const sendMessage = vi.fn().mockResolvedValue({ requestId: "req-1" });
   const setSandbox = vi.fn().mockResolvedValue({ ok: true });
   const setSandboxRoots = vi.fn().mockResolvedValue({ ok: true });
+  const setModel = vi.fn().mockResolvedValue({ ok: true, scope: "session" });
+  const listModels = vi.fn().mockResolvedValue({
+    models: [
+      { name: "global-model", context_window: 200000 },
+      { name: "big", context_window: 1024000 },
+    ],
+    current: "global-model",
+    inheritsGlobal: true,
+  });
   let cb: ((evt: DaemonEventFrame) => void) | null = null;
   const disposeCb = vi.fn();
   const onEvent = vi.fn((handler: (evt: DaemonEventFrame) => void) => {
@@ -32,13 +41,13 @@ function setup() {
   });
   const bridge = createDaemonBridge({
     onEvent,
-    emrg: { sendMessage, setSandbox, setSandboxRoots, usageWindow },
+    emrg: { sendMessage, setSandbox, setSandboxRoots, setModel, listModels, usageWindow },
     transcript,
     t,
   });
   return {
-    bridge, transcript, t, sendMessage, setSandbox, setSandboxRoots, usageWindow, onEvent,
-    disposeCb,
+    bridge, transcript, t, sendMessage, setSandbox, setSandboxRoots, setModel, listModels,
+    usageWindow, onEvent, disposeCb,
     emit: (f: DaemonEventFrame) => cb?.(f),
   };
 }
@@ -846,6 +855,125 @@ describe("createDaemonBridge", () => {
       sid: "s1",
     } as DaemonEventFrame);
     expect(bridge.store.get().sandboxBySid["s1"]).toBeUndefined();
+  });
+
+  // ── 会话的模型（host request 2026-12-14，GUI 半边）──────────────────────────
+  // 与沙箱档位同一套权威：广播进 store、快照进 store、点击只上报。多一件要测的是
+  // **三个状态**——键缺席（daemon 没说）、`null`（跟随全局）、名字（自己选的）。
+
+  it("session_model_set → 该会话的模型进 store（另一个客户端设的那一份同形）", () => {
+    const { emit, bridge } = setup();
+    emit({
+      type: "session_model_set",
+      sid: "s1",
+      data: { type: "session_model_set", session_id: "s1", model: "big", inherits_global: false },
+    });
+    expect(bridge.store.get().modelBySid["s1"]).toBe("big");
+  });
+
+  it("session_model_set 报 inherits_global → store 里是 null，不是全局模型的名字", () => {
+    // 「跟随全局」与「被设成了全局当前那个模型」是两个状态：全局一动，前者跟着动、
+    // 后者不动。把 null 折成名字，芯片就会显示一个这条会话从没选过的模型。
+    const { emit, bridge } = setup();
+    emit({
+      type: "session_model_set",
+      sid: "s1",
+      data: {
+        type: "session_model_set", session_id: "s1", model: "",
+        api_model: "global-model", inherits_global: true,
+      },
+    });
+    expect(bridge.store.get().modelBySid["s1"]).toBeNull();
+  });
+
+  it("session_model_set 的拒绝帧（带 error）→ 不写模型：拒绝不是一次切换", () => {
+    const { emit, bridge } = setup();
+    emit({
+      type: "session_model_set",
+      sid: "s1",
+      data: { type: "session_model_set", session_id: "s1", error: "requires cwd as well" },
+    });
+    expect(bridge.store.get().modelBySid["s1"]).toBeUndefined();
+  });
+
+  it("resume_result 的 meta.model → 会话一打开就显示已存模型", () => {
+    const { emit, bridge } = setup();
+    emit({
+      type: "command_result",
+      data: { type: "resume_result", session_id: "s1", meta: { model: "big" } },
+      sid: "s1",
+    } as DaemonEventFrame);
+    expect(bridge.store.get().modelBySid["s1"]).toBe("big");
+  });
+
+  it("resume_result 的 meta.model 为 null → 跟随全局，写 null 而不是缺席", () => {
+    const { emit, bridge } = setup();
+    emit({
+      type: "command_result",
+      data: { type: "resume_result", session_id: "s1", meta: { model: null } },
+      sid: "s1",
+    } as DaemonEventFrame);
+    expect(bridge.store.get().modelBySid["s1"]).toBeNull();
+  });
+
+  it("resume_result 没有 model 这个键 → 不写：旧 daemon 没说，不是「跟随全局」", () => {
+    const { emit, bridge } = setup();
+    emit({
+      type: "command_result",
+      data: { type: "resume_result", session_id: "s1", meta: { turn: { running: false, started_at: null } } },
+      sid: "s1",
+    } as DaemonEventFrame);
+    expect(bridge.store.get().modelBySid["s1"]).toBeUndefined();
+  });
+
+  it("setSessionModel 只上报：store 不动，模型等 daemon 的 session_model_set 回来", async () => {
+    const { bridge, setModel } = setup();
+    await bridge.setSessionModel("s1", "big");
+    expect(setModel).toHaveBeenCalledWith({ sessionId: "s1", model: "big" });
+    expect(bridge.store.get().modelBySid["s1"]).toBeUndefined();
+  });
+
+  it("setSessionModel 跟随全局 = 发空模型名（不是发全局那个名字）", async () => {
+    const { bridge, setModel } = setup();
+    await bridge.setSessionModel("s1", "");
+    expect(setModel).toHaveBeenCalledWith({ sessionId: "s1", model: "" });
+  });
+
+  it("setSessionModel 没有会话 → false：不能把一次点击落到全局模型上", async () => {
+    // 没有会话时切的是 daemon 自己的模型，那是另一条通道（/model 不带会话）。
+    // 走到这里来，一次点击就动了所有会话。
+    const { bridge, setModel } = setup();
+    expect(await bridge.setSessionModel(null, "big")).toBe(false);
+    expect(setModel).not.toHaveBeenCalled();
+  });
+
+  it("listSessionModels 问的是这条会话：带上 sessionId，答出清单与当前项", async () => {
+    const { bridge, listModels } = setup();
+    const answer = await bridge.listSessionModels("s1");
+    expect(listModels).toHaveBeenCalledWith({ sessionId: "s1" });
+    expect(answer?.models.map((m) => m.name)).toEqual(["global-model", "big"]);
+    expect(answer?.current).toBe("global-model");
+    expect(answer?.inheritsGlobal).toBe(true);
+  });
+
+  it("listSessionModels 没有会话、或这条构建没接线 → null，不是空清单", async () => {
+    const { bridge } = setup();
+    expect(await bridge.listSessionModels(null)).toBeNull();
+  });
+
+  it("listSessionModels 收到旧主进程的裸数组 → 清单可用，当前项说不知道", async () => {
+    // 渲染层比主进程新时不该整屏读不出来：清单照给，只是标不出哪一个是当前的。
+    const { bridge, listModels } = setup();
+    listModels.mockResolvedValueOnce([{ name: "a" }, { name: "b" }]);
+    const answer = await bridge.listSessionModels("s1");
+    expect(answer?.models.map((m) => m.name)).toEqual(["a", "b"]);
+    expect(answer?.current).toBe("");
+  });
+
+  it("listSessionModels 答了一个空清单 → null：至少有一个默认模型，空就是没答上", async () => {
+    const { bridge, listModels } = setup();
+    listModels.mockResolvedValueOnce({ models: [], current: "", inheritsGlobal: true });
+    expect(await bridge.listSessionModels("s1")).toBeNull();
   });
 
   it("setSandbox 只上报：store 不动，档位等 daemon 的 sandbox_set 回来", async () => {

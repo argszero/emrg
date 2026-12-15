@@ -1367,9 +1367,30 @@ function main() {
       return { ok: true };
     });
 
-    ipcMain.handle("emrg:setModel", async (_e, { model }) => {
+    ipcMain.handle("emrg:setModel", async (_e, { model, sessionId }) => {
+      // Two scopes behind one channel, because the daemon has two scopes behind one
+      // command (`_handle_set_model`): naming a session switches *that conversation*,
+      // naming none switches the daemon's model that every conversation follows.
+      // The renderer states the intent and nothing else — the cwd the command must
+      // carry is resolved here, with the same helper `emrg:setSandbox` uses, so no
+      // client holds a copy of it.
+      if (sessionId) {
+        if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+        const sessionCwd = resolveSessionCwd(sessionId) || DEFAULT_CWD;
+        let conn = connManager?.get(sessionId);
+        if (!conn || !conn.connected) {
+          // Same defensive open as `emrg:setSandbox`: a click after a reconnect must
+          // work rather than silently doing nothing.
+          conn = await openSession(sessionId, sessionCwd, { resume: false });
+        }
+        // Fire-and-forget: the `session_model_set` frame is the answer, and it is
+        // forwarded to the renderer by `daemon_client._classify`. Awaiting it here
+        // would claim the requester's own reply before the renderer saw it.
+        conn.sendSetSessionModel({ sessionId, cwd: sessionCwd, model });
+        return { ok: true, scope: "session" };
+      }
       await requireConn().sendCommandAndWait("set_model", { model }, 5000);
-      return { ok: true };
+      return { ok: true, scope: "global" };
     });
 
     // The daemon owns the tier vocabulary (`emrg/server/policy.py::SANDBOX_MODES`).
@@ -1431,9 +1452,36 @@ function main() {
       return { ok: err === "", error: err || "" };
     });
 
-    ipcMain.handle("emrg:listModels", async () => {
+    ipcMain.handle("emrg:listModels", async (_e, payload) => {
+      // One frame answers all three questions a picker has (`_handle_list_models`):
+      // the list, which entry is current, and whether the conversation chose one at
+      // all. Without `inherits_global` the picker could show only a name, and
+      // "follows the global model" would read the same as "was set to the model the
+      // global one happens to be" until the global model moved.
+      //
+      // The shape is an object on both paths rather than the bare array it used to
+      // return: nothing consumed the array (no renderer call site existed), and a
+      // channel that answers two shapes depending on its argument is one a caller
+      // has to guess at.
+      const sessionId = payload?.sessionId;
+      if (sessionId) {
+        if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+        const sessionCwd = resolveSessionCwd(sessionId) || DEFAULT_CWD;
+        let conn = connManager?.get(sessionId);
+        if (!conn || !conn.connected) {
+          conn = await openSession(sessionId, sessionCwd, { resume: false });
+        }
+        const frame = await conn.sendCommandAndWait(
+          "list_models", { session_id: sessionId, cwd: sessionCwd }, 5000,
+        );
+        return {
+          models: frame.models || [],
+          current: frame.current || "",
+          inheritsGlobal: frame.inherits_global !== false,
+        };
+      }
       const frame = await requireConn().sendCommandAndWait("list_models", {}, 5000);
-      return frame.models || [];
+      return { models: frame.models || [], current: frame.current || "", inheritsGlobal: true };
     });
 
     ipcMain.handle("emrg:getSettings", async () => {
