@@ -794,6 +794,10 @@ export interface DaemonBridgeDeps {
      * would be right about itself and wrong as soon as main refused.
      */
     reorderOpenSessions?(p: { sids: string[] }): Promise<unknown>;
+    /** Host, 2026-12-16: Settings → Machines (list, rename, delete). */
+    listMachines?(): Promise<unknown>;
+    renameMachine?(p: { machineId: string; name: string }): Promise<unknown>;
+    deleteMachine?(p: { machineId: string }): Promise<unknown>;
     init?(): Promise<InitResult>;
     /**
      * The daemon's rolling 24-hour token window (preload.usageWindow；未接线时为
@@ -936,6 +940,10 @@ export interface DaemonBridgeDeps {
 }
 
 export interface DaemonBridge {
+  /** 宿主 2026-12-16：设置 → 机器。 */
+  listMachines?: () => Promise<unknown>;
+  renameMachine?: (p: { machineId: string; name: string }) => Promise<unknown>;
+  deleteMachine?: (p: { machineId: string }) => Promise<unknown>;
   /** App 级状态（sessions/连接/openSessions/每会话锁） */
   store: SnapshotStore<DaemonAppState>;
   /** 取消订阅（组件卸载/断连清理时调用） */
@@ -1510,9 +1518,22 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         // 新消息落盘的回执：这一行是客户端乐观画出来的，时刻只有 daemon 知道
         // （`daemon.py` 的 `user_message` 帧带 `request_id` + `timestamp`）。
         // 中间层此前把它当无人认领的帧丢掉，于是用户行的时钟永远空着 ——
-        // 现在按帧点名的那一行补上，别的客户端的行认不到就什么也不做。
+        // 现在按帧点名的那一行补上。
+        //
+        // 宿主 2026-12-16：远程会话里从另一个 GUI 发消息，只有发起的那个 GUI 画了用户行，
+        // 这边只看到 assistant 的流 —— 因为这一端没有那一行的乐观副本。daemon 现在把
+        // 正文（`content`，有图时还有 `images`）一起广播，认不到 rid 的行就补成一行。
         const rid = (data as QueuedData).request_id;
-        if (rid) transcript.stampUserMessage(rid, (data as QueuedData).timestamp, sid);
+        const ts = (data as QueuedData).timestamp;
+        const body = data as unknown as { content?: unknown; images?: unknown };
+        const stamped = rid ? transcript.stampUserMessage(rid, ts, sid) : false;
+        if (!stamped && rid && typeof body.content === "string" && body.content !== "") {
+          transcript.addUserMessage(body.content, sid, {
+            requestId: rid,
+            timestamp: typeof ts === "string" ? ts : undefined,
+            images: Array.isArray(body.images) ? (body.images as never) : undefined,
+          });
+        }
         break;
       }
       case "message_delta":

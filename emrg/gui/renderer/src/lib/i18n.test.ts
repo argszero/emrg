@@ -237,13 +237,11 @@ describe("词典完整性守卫（防漂移）", () => {
   // 提示、「跟随全局」一行与它的提示、读不到清单时那句话、上下文窗口短标签，中英
   // 各加七条 → 637 + 7 = 644。（同一天早先加的两条 modelLoading/switchModel 当时
   // 没有组件渲染，是这次接线才用上的。）
-  // 2026-12-15：Windows 一键升级横幅——提示 / 按钮 / 下载校验中 / 正在安装 / 失败五条，
-  // 中英各加五条 → 664 + 5 = 669。数由这道守卫量出来，别处不再写这个数。
-  it("zh/en 各 669 个 key 且完全对齐", () => {
+  it("zh/en 各 687 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(669);
-    expect(enKeys.length).toBe(669);
+    expect(zhKeys.length).toBe(687);
+    expect(enKeys.length).toBe(687);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);

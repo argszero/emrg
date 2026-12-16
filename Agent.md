@@ -1,6 +1,6 @@
 # EMRG — Agent.md
 
-> **Principles and conventions only** — what to obey and how to decide. History lives in docstrings, commits and records.
+> **Principles and conventions only** — what to obey and how to decide. History lives in commits and records.
 
 ## Project Overview
 
@@ -11,7 +11,7 @@ EMRG is a self-evolving AI agent architecture experiment: a **micro-kernel** —
 **The server is the living core; a client is only the interface.** Task understanding, tool scheduling, and self-evolution live there; one server serves many clients and outlives them.
 
 - `emrg/` — core: `__main__.py` (CLI), `protocol.py`, `config.py`, `connect.py` (WebSocket, token auth)
-- `emrg/server/` — the daemon: `daemon.py` (messages, the evolution thread, the tool loop), `llm.py`, `tool_types.py`, task templates
+- `emrg/server/` — the daemon: `daemon.py` (messages, the evolution thread, the tool loop), `llm.py`, `tool_types.py`, templates
 - `emrg/tools/` — bash, read, write, edit, glob, grep, base + registry
 - `emrg/skills/` — skills from `.emrg/skills/` (progressive disclosure) + the installable-skill catalog
 - `emrg/client/` — TUI: `daemon_manager.py` (daemon lifecycle + protocol client, shared with the GUI), `app.py`
@@ -34,7 +34,7 @@ EMRG is a self-evolving AI agent architecture experiment: a **micro-kernel** —
 - Every sentence has someone doing something. A clause crushed into a noun phrase (`名字撞上它赢`) is not speech, nor is a clipped fragment.
 - Never say what the reader saw or thought.
 - The test: a person in a novel could say it, and the reader learns one new thing.
-- Be short. A long answer is not what a person says. When length is truly needed: the point first, then its parts, each as long as it earns.
+- Be short. A long answer is not what a person says either. When length is truly needed: the point first, then its parts, each as long as it earns.
 
 ## Terminology
 
@@ -60,8 +60,8 @@ What EMRG does today — capabilities, not a changelog.
 Foreground daemon: `python -m emrg`.
 
 - Python: `uv run pytest tests/ -v` — re-count with `uv run --no-sync python3 scripts/check-doc-count.py --measure`.
-GUI: `cd emrg/gui && npm test` (302: 110 daemon_client + 23 settings_store + 22 conn-manager + 18 boot-contract + 14 annotation-wiring + 13 gui-state + 12 browser-policy + 10 build-config + 10 config_fields + 9 theme-setting + 8 switch-session + 7 integration + 7 nav-policy + 7 win-upgrade + 6 attachment-save + 6 browser-wiring + 5 window-title + 4 frame-route + 4 gui-op-log + 3 preload-api + 2 image-hash + 2 theme-guard) — syntax: `node --check main.js preload.js daemon_client.js`
-Renderer: `cd emrg/gui/renderer && npm run typecheck && npm test` (1360: 100 Composer + 96 daemonBridge + 71 Shell + 67 TranscriptView + 59 EditorPanel + 43 composer + 42 cockpit + 42 transcript + 40 SettingsPanel + 40 annotation + 38 editorDoc + 33 markdown + 32 CodeEditor + 32 workspaceView + 30 historyReplay + 26 DialogHost + 24 FileTree + 24 StatusBand + 24 UsageRanking + 22 history + 22 selection + 20 OpenSessionDialog + 20 SandboxRootsDialog + 19 LoginGate + 19 page + 18 TaskFormDialog + 18 WorkspaceView + 17 ModelChip + 15 AnnotationMode + 14 NewSessionDialog + 14 i18n + 14 sidebar + 13 DaemonBridgeProvider + 13 dialogLists + 13 utils + 12 commands + 11 conversationType + 10 dialog + 10 highlightTheme + 9 ConfirmDialog + 9 MemoryDialog + 9 RenameDialog + 9 fileTree + 9 usageRanking + 8 ApprovalDialog + 8 IconRail + 8 RewindDialog + 8 SkillsDialog + 8 openSession + 8 userImages + 8 vendorMarkdown + 7 rewind + 6 Dialog + 6 SearchOverlay + 6 SessionColumn + 6 WelcomeDialog + 5 EmrgMark + 5 RantDialog + 5 ResizeHandle + 5 contextMenu + 5 log + 5 snapshot-store + 4 MarkdownText + 4 copywriting + 4 editorSelectionCascade + 3 ErrorBoundary + 3 HelpDialog + 2 App + 1 residue)
+GUI: `cd emrg/gui && npm test` (307: 110 daemon_client + 23 settings_store + 22 conn-manager + 18 boot-contract + 14 annotation-wiring + 13 gui-state + 12 browser-policy + 10 build-config + 10 config_fields + 9 theme-setting + 10 switch-session + 10 remote-image + 7 integration + 7 nav-policy + 6 attachment-save + 6 browser-wiring + 5 window-title + 4 frame-route + 4 gui-op-log + 3 preload-api + 2 image-hash + 2 theme-guard) — syntax: `node --check main.js preload.js daemon_client.js`
+Renderer: `cd emrg/gui/renderer && npm run typecheck && npm test` (1361: 100 Composer + 98 daemonBridge + 70 Shell + 67 TranscriptView + 59 EditorPanel + 43 composer + 42 cockpit + 42 transcript + 40 SettingsPanel + 40 annotation + 38 editorDoc + 33 markdown + 32 CodeEditor + 32 workspaceView + 30 historyReplay + 26 DialogHost + 24 FileTree + 24 StatusBand + 24 UsageRanking + 22 history + 22 selection + 20 OpenSessionDialog + 20 SandboxRootsDialog + 19 LoginGate + 19 page + 18 TaskFormDialog + 18 WorkspaceView + 17 ModelChip + 15 AnnotationMode + 14 NewSessionDialog + 14 i18n + 14 sidebar + 13 DaemonBridgeProvider + 13 dialogLists + 13 utils + 12 commands + 11 conversationType + 10 dialog + 10 highlightTheme + 9 ConfirmDialog + 9 MemoryDialog + 9 RenameDialog + 9 fileTree + 9 usageRanking + 8 ApprovalDialog + 8 IconRail + 8 RewindDialog + 8 SkillsDialog + 8 openSession + 8 userImages + 8 vendorMarkdown + 7 rewind + 6 Dialog + 6 SearchOverlay + 6 SessionColumn + 6 WelcomeDialog + 5 EmrgMark + 5 RantDialog + 5 ResizeHandle + 5 contextMenu + 5 log + 5 snapshot-store + 4 MarkdownText + 4 copywriting + 4 editorSelectionCascade + 3 ErrorBoundary + 3 HelpDialog + 2 App + 1 residue)
 - CI: pytest on ubuntu **and windows-2025**, the GUI suites, and an actionlint gate over `.github/workflows/`; re-trigger a dropped push with `scripts/re-trigger-ci.sh <branch>`, never an empty commit
 - Merge gates, run before merging — `uv run --no-sync python3 scripts/check-vote-count.py` · `scripts/check-pr-base.py` · `scripts/check-merge-freshness.py` · `scripts/check-merge-order.py` · `scripts/check-merge-landing-diff.py` · `scripts/check-merge-pairs.py`/`scripts/check-merge-sequence.py` · `scripts/check-merge-tree-health.py` (the merged tree passes one guard) · `scripts/check-merge-plan-suite.py` — all under `uv run --no-sync python3`
 - Post-merge audit: `uv run --no-sync python3 scripts/check-merge-landed.py <N>` (did it land the reviewed tree)
@@ -83,4 +83,4 @@ Only `icon.svg` is committed; generated icons are gitignored, built by CI (`bash
 
 ## Configuration
 
-Configuration belongs to the service: `[llm]` sets the default model and each `[[llm.models]]` entry adds one for `/model`, all of them fields of the startup profile. The only local state is `~/.emrg/global/auth.json` — token and machine id; only the daemon reads or writes it, and a client asks it.
+Configuration is the service's, not a file here: `[llm]` sets the default model and each `[[llm.models]]` entry adds one for `/model`, all of them fields of the startup profile. The only local state is `~/.emrg/global/auth.json` — token and machine id; only the daemon reads or writes it, and a client asks it.

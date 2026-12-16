@@ -25,6 +25,9 @@ const PRELOAD = fs.readFileSync(path.join(__dirname, "..", "preload.js"), "utf8"
 
 /** 冻结的期望 API 面：preload.js 暴露的每一个 invoke 方法（按 preload.js 实际顺序）+ onEvent */
 const EXPECTED_INVOKE_METHODS = [
+  "listMachines",
+  "renameMachine",
+  "deleteMachine",
   "init",
   "sendMessage",
   "listSessions",

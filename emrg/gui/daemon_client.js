@@ -214,6 +214,11 @@ const RESPONSE_TYPES = {
   // issue #2484：`resolve_session_cwd` 由 daemon 以 `session_cwd_result` 回答
   // （daemon.py `_process_message`）。缺这一行，GUI 连"会话到底在哪个项目"都问不出去。
   resolve_session_cwd: "session_cwd_result",
+  // 宿主 2026-12-16：设置里的「机器」一页。daemon 对每条命令各答一个名字——缺了这三行，
+  // 客户端按命令名等回包，帧永远没人认领，页面就一直等到超时。
+  list_machines: "machines",
+  rename_machine: "machine_renamed",
+  delete_machine: "machine_deleted",
   delete_session: "session_deleted",
   set_model: "model_set",
   // MCP configuration lives on this machine (`~/.emrg/global/config.toml`), not in
@@ -242,6 +247,14 @@ const RESPONSE_TYPES = {
   // 而文件其实已经读出来 / 写进去了。
   stat_file: "file_stat", // 右栏编辑器：磁盘是否变动（daemon.py stat_file）
   write_file: "file_written", // 右栏编辑器：写回（daemon.py write_file）
+  // 宿主 2026-12-15：远程会话里粘贴图片失败——图片字节交给拥有该会话的 daemon 落盘
+  // （daemon.py save_image → image_saved），显示历史图片时再按路径取回字节
+  // （daemon.py read_image → image_content）。缺这两行，客户端会按命令名等回包。
+  save_image: "image_saved",
+  read_image: "image_content",
+  // Host, 2026-12-16: a dropped file in a remote session travels to the daemon that
+  // owns the conversation in chunks (`save_attachment` → `attachment_saved`).
+  save_attachment: "attachment_saved",
   // rant 2026-08-12T18:23:15 P2/P3：任务 + 自定义类型 CRUD（daemon.py task_create 等）
   task_create: "task_result",
   task_update: "task_result",

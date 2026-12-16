@@ -74,6 +74,10 @@ interface EmrgWindow {
      * settings page then reads "this build cannot ask" as "no MCP servers".
      */
     getMcp?: () => Promise<unknown>;
+    /** The account's machines, and the two edits the settings page offers (host, 2026-12-16). */
+    listMachines?: () => Promise<unknown>;
+    renameMachine?: (p: { machineId: string; name: string }) => Promise<unknown>;
+    deleteMachine?: (p: { machineId: string }) => Promise<unknown>;
     /** The global `[mcp]` default-enabled switches. */
     setMcp?: (p: { enabled?: boolean; servers?: Record<string, boolean> }) => Promise<unknown>;
     /** One conversation's MCP server selection; `servers: null` = follow global. */
@@ -366,6 +370,21 @@ export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
           const emrg = (window as unknown as EmrgWindow).emrg;
           if (!emrg?.reorderOpenSessions) throw new Error("reorderOpenSessions unavailable");
           return emrg.reorderOpenSessions(p);
+        },
+        listMachines: async () => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.listMachines) throw new Error("listMachines unavailable");
+          return emrg.listMachines();
+        },
+        renameMachine: async (p) => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.renameMachine) throw new Error("renameMachine unavailable");
+          return emrg.renameMachine(p);
+        },
+        deleteMachine: async (p) => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.deleteMachine) throw new Error("deleteMachine unavailable");
+          return emrg.deleteMachine(p);
         },
       },
       transcript,
