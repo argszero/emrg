@@ -137,6 +137,8 @@ interface EmrgBridge {
   configState?(): Promise<ConfigState | null>;
   configSwitchProfile?(p: { name: string }): Promise<{ ok?: boolean; kind?: string; active?: string } | null>;
   configCreateProfile?(p: { name: string }): Promise<{ ok?: boolean; kind?: string; active?: string; created?: boolean } | null>;
+  /** Host, 2026-12-16: delete one configuration of the account. */
+  configDeleteProfile?(p: { name: string }): Promise<{ ok?: boolean; kind?: string; deleted?: string } | null>;
   taskTemplateList(): Promise<TemplateRec[]>;
   taskTemplateCreate(p: { name: string; prompt: string }): Promise<unknown>;
   taskTemplateUpdate(p: { name: string; prompt: string }): Promise<unknown>;
@@ -680,6 +682,52 @@ export function SettingsPanel({
       setBusy(false);
     }
   }, [loadProfiles, loadSettings, newProfile, t]);
+
+  /** 删除一个配置（宿主 2026-12-16）：先确认，再交给主进程；服务端拒绝「正在被某台机器用着」的那一个。 */
+  const deleteProfile = useCallback(
+    async (name: string) => {
+      const b = bridge();
+      if (!b?.configDeleteProfile) {
+        setProfileMsg({ kind: "err", text: t("settings.profileNoChannel") });
+        return;
+      }
+      setBusy(true);
+      setProfileMsg(null);
+      try {
+        const res = await b.configDeleteProfile({ name });
+        if (!res || res.ok === false) {
+          setProfileMsg({
+            kind: "err",
+            text: t("settings.profileDeleteFailed", { kind: (res && res.kind) || "unknown" }),
+          });
+          return;
+        }
+        setProfileMsg({ kind: "ok", text: t("settings.profileDeleted", { name }) });
+        await loadProfiles();
+      } catch (e) {
+        setProfileMsg({
+          kind: "err",
+          text: t("settings.profileDeleteFailed", { kind: String((e as Error)?.message || e) }),
+        });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [loadProfiles, t],
+  );
+
+  function requestDeleteProfile(name: string) {
+    dispatch({
+      type: "open-confirm",
+      payload: {
+        title: t("settings.profileDelete"),
+        message: t("settings.profileDeleteConfirm", { name }),
+        okText: t("settings.profileDelete"),
+        danger: true,
+        onOk: () => deleteProfile(name),
+      },
+    });
+  }
 
   // templates tab 激活 → 加载类型列表（vanilla initTaskManagement 每次打开刷新）
   useEffect(() => {
@@ -1226,16 +1274,29 @@ export function SettingsPanel({
                       </div>
                     ) : (
                       profileState.profiles.map((p) => (
-                        <button
-                          key={p.name}
-                          type="button"
-                          className={`btn${p.name === profileState.active ? " btn-primary" : ""}`}
-                          data-testid={`settings-profile-${p.name}`}
-                          disabled={busy || p.name === profileState.active}
-                          onClick={() => void switchProfile(p.name)}
-                        >
-                          {p.name}
-                        </button>
+                        <span key={p.name} style={{ display: "inline-flex", gap: 4 }}>
+                          <button
+                            type="button"
+                            className={`btn${p.name === profileState.active ? " btn-primary" : ""}`}
+                            data-testid={`settings-profile-${p.name}`}
+                            disabled={busy || p.name === profileState.active}
+                            onClick={() => void switchProfile(p.name)}
+                          >
+                            {p.name}
+                          </button>
+                          {p.name !== profileState.active ? (
+                            <button
+                              type="button"
+                              className="btn btn-ghost"
+                              data-testid={`settings-profile-delete-${p.name}`}
+                              title={t("settings.profileDelete")}
+                              disabled={busy}
+                              onClick={() => requestDeleteProfile(p.name)}
+                            >
+                              ✕
+                            </button>
+                          ) : null}
+                        </span>
                       ))
                     )}
                   </div>

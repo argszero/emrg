@@ -1271,3 +1271,68 @@ def test_set_config_sends_a_table_array_instead_of_refusing_it(monkeypatch):
         {"name": "a", "vision": True},
         {"name": "b"},
     ]
+
+
+# --------------------------------------------------------------- machines (host, 2026-12-16)
+#
+# The settings page lists the account's machines, renames one, or deletes one (which
+# revokes that machine's token). These three commands are the daemon's end of it; the
+# daemon's `list_machines` handler calls `command_list_machines`, so the names here are
+# the contract that handler relies on.
+
+
+def test_list_machines_asks_the_documented_address_and_reads_the_rows():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"machines": [
+            {"machine_id": "m-1", "name": "mbp", "online": True},
+            {"machine_id": "m-2", "name": "", "online": False},
+        ]})
+
+    got = rc.RemoteConfig(auth(), client=client_for(handler)).machines()
+
+    assert seen[0].method == "GET"
+    assert str(seen[0].url) == f"{rc.DEFAULT_BASE_URL}{rc.API_PREFIX}/machines"
+    assert got == [
+        {"machine_id": "m-1", "name": "mbp", "online": True},
+        {"machine_id": "m-2", "name": "", "online": False},
+    ]
+
+
+def test_rename_machine_patches_the_named_machine_with_its_new_name():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    rc.RemoteConfig(auth(), client=client_for(handler)).rename_machine("m-1", "mbp")
+
+    assert seen[0].method == "PATCH"
+    assert str(seen[0].url) == f"{rc.DEFAULT_BASE_URL}{rc.API_PREFIX}/machines/m-1"
+    assert json.loads(seen[0].content) == {"name": "mbp"}
+
+
+def test_delete_machine_deletes_the_named_machine():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    rc.RemoteConfig(auth(), client=client_for(handler)).delete_machine("m-1")
+
+    assert seen[0].method == "DELETE"
+    assert str(seen[0].url) == f"{rc.DEFAULT_BASE_URL}{rc.API_PREFIX}/machines/m-1"
+
+
+def test_the_three_machine_commands_exist_and_refuse_what_they_cannot_name():
+    # The daemon's list_machines / rename_machine / delete_machine handlers call these by
+    # name; a missing one was an AttributeError at runtime (measured 2026-12-16, the
+    # machines section showed nothing).
+    for name in ("command_list_machines", "command_rename_machine", "command_delete_machine"):
+        assert hasattr(rc, name), f"remote_config must define {name}"
+    assert rc.command_rename_machine("", "x")["kind"] == "bad_request"
+    assert rc.command_delete_machine("")["kind"] == "bad_request"

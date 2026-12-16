@@ -44,6 +44,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional
+from urllib.parse import quote
 
 import httpx
 
@@ -816,6 +817,72 @@ class RemoteConfig:
                 "bad_response", status=response.status_code, detail=response.text[:200]
             )
 
+    def machines(self) -> list[dict[str, Any]]:
+        """``GET /emrg/api/machines`` — every machine of this account, running or not.
+
+        One row per machine: `machine_id`, the `name` the account gave it, and whether it
+        is `online` right now. Answers the whole account rather than only what is
+        connected, because the settings page lists machines a person may rename or remove
+        whether or not they are running.
+        """
+        response = self._request("GET", "/machines", machine=True)
+        self._refuse_auth(response)
+        if response.status_code != 200:
+            raise RemoteConfigError(
+                "bad_response", status=response.status_code, detail=response.text[:200]
+            )
+        body = _json_object(response, what="GET /machines")
+        rows = body.get("machines")
+        if not isinstance(rows, list):
+            raise RemoteConfigError(
+                "bad_response",
+                status=200,
+                detail=f"GET /machines: machines is {type(rows).__name__}, not a list",
+            )
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            machine_id = row.get("machine_id")
+            if not isinstance(machine_id, str) or not machine_id:
+                continue
+            name = row.get("name")
+            out.append({
+                "machine_id": machine_id,
+                "name": name if isinstance(name, str) else "",
+                "online": row.get("online") is True,
+            })
+        return out
+
+    def rename_machine(self, machine_id: str, name: str) -> None:
+        """``PATCH /emrg/api/machines/{id}`` — the name this account calls the machine."""
+        response = self._request(
+            "PATCH",
+            f"/machines/{quote(machine_id, safe='')}",
+            machine=True,
+            json_body={"name": name},
+        )
+        self._refuse_auth(response)
+        if response.status_code != 200:
+            raise RemoteConfigError(
+                "bad_response", status=response.status_code, detail=response.text[:200]
+            )
+
+    def delete_machine(self, machine_id: str) -> None:
+        """``DELETE /emrg/api/machines/{id}`` — revoke the machine's token.
+
+        The service ends every session bound to that machine, so its key file stops
+        working there; a fresh login on that machine brings it back under the same id.
+        """
+        response = self._request(
+            "DELETE", f"/machines/{quote(machine_id, safe='')}", machine=True
+        )
+        self._refuse_auth(response)
+        if response.status_code not in (200, 204, 404):
+            raise RemoteConfigError(
+                "bad_response", status=response.status_code, detail=response.text[:200]
+            )
+
 
 def request_device_code(
     *,
@@ -1351,6 +1418,72 @@ def command_logout(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
         if exc.kind != "unauthorized":
             return exc.as_dict()
     return {"ok": True, "was_logged_in": clear_auth(), "cleared_unreadable_key": False}
+
+
+def command_list_machines(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
+    """``list_machines`` — every machine of this account, with its name and whether it runs."""
+    try:
+        auth = read_auth()
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    except (OSError, ValueError) as exc:
+        return RemoteConfigError("bad_token_file", detail=str(exc)).as_dict()
+    if auth is None:
+        return RemoteConfigError(
+            "not_logged_in", detail="no key file — this machine has not logged in"
+        ).as_dict()
+    try:
+        return {"ok": True, "machines": RemoteConfig(auth, client=client).machines()}
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+
+
+def command_rename_machine(
+    machine_id: Any, name: Any, *, client: Optional[httpx.Client] = None
+) -> dict[str, Any]:
+    """``rename_machine`` — the name this account shows for one of its machines."""
+    if not isinstance(machine_id, str) or not machine_id.strip():
+        return RemoteConfigError("bad_request", detail="rename_machine needs machine_id").as_dict()
+    if not isinstance(name, str):
+        return RemoteConfigError("bad_request", detail="rename_machine needs a name").as_dict()
+    try:
+        auth = read_auth()
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    except (OSError, ValueError) as exc:
+        return RemoteConfigError("bad_token_file", detail=str(exc)).as_dict()
+    if auth is None:
+        return RemoteConfigError(
+            "not_logged_in", detail="no key file — this machine has not logged in"
+        ).as_dict()
+    try:
+        RemoteConfig(auth, client=client).rename_machine(machine_id.strip(), name.strip())
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    return {"ok": True, "machine_id": machine_id.strip(), "name": name.strip()}
+
+
+def command_delete_machine(
+    machine_id: Any, *, client: Optional[httpx.Client] = None
+) -> dict[str, Any]:
+    """``delete_machine`` — revoke that machine's token on the service."""
+    if not isinstance(machine_id, str) or not machine_id.strip():
+        return RemoteConfigError("bad_request", detail="delete_machine needs machine_id").as_dict()
+    try:
+        auth = read_auth()
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    except (OSError, ValueError) as exc:
+        return RemoteConfigError("bad_token_file", detail=str(exc)).as_dict()
+    if auth is None:
+        return RemoteConfigError(
+            "not_logged_in", detail="no key file — this machine has not logged in"
+        ).as_dict()
+    try:
+        RemoteConfig(auth, client=client).delete_machine(machine_id.strip())
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    return {"ok": True, "machine_id": machine_id.strip()}
 
 
 # ------------------------------------------------------------------------ the migration

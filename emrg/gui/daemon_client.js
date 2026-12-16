@@ -277,6 +277,8 @@ const RESPONSE_TYPES = {
   login_poll: "login_poll_result",
   switch_profile: "switch_profile_result",
   put_profile: "put_profile_result",
+  // 宿主 2026-12-16：设置页删除一个配置（daemon `delete_profile` → `delete_profile_result`）。
+  delete_profile: "delete_profile_result",
   logout: "logout_result",
 };
 
