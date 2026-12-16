@@ -65,6 +65,8 @@ from emrg.server.llm import (
     CONTENT_RISK,
     CONTEXT_TOO_LONG,
     EMPTY_ANSWER_ERROR,
+    LENGTH_CONTINUE_NOTE,
+    LENGTH_LIMIT_ERROR,
     LlmClient,
     carries_provider_reason,
     classify_llm_error,
@@ -5922,6 +5924,10 @@ class EmrgServer:
         # SAME round once. Bounded deliberately — a retry that also fails has to
         # report, not loop.
         overlong_retries_left = 1
+        # Host, 2026-12-16: how many times this turn may continue after the
+        # model was cut off by its output limit (`finish_reason=length`). One
+        # budget for the turn, like the overlong retry above.
+        length_continues_left = 2
         # Content-risk L2 (rant 2026-09-29T15:55:44.643795+08:00): the L1 ladder
         # inside the LLM client replaces codepoints and spaces the text out — a
         # cure for one *class* of trigger, and the rant that measured it says so
@@ -6371,6 +6377,60 @@ class EmrgServer:
                     reasoning=full_reasoning,
                     exchange=exchange,
                 )
+
+                # Host, 2026-12-16: a reply the output limit cut off
+                # (`finish_reason=length`) is not a finished answer — the model
+                # spent the whole budget on reasoning and wrote nothing (measured
+                # 26,719 chars of reasoning, content_len=0), or stopped half-way.
+                # Continue the turn instead of reporting: keep what was written,
+                # tell the model the previous attempt hit the limit, and let it
+                # carry on. Bounded per turn — a model that keeps hitting the
+                # limit is reported, never looped.
+                if final_finish == "length":
+                    if length_continues_left > 0:
+                        length_continues_left -= 1
+                        partial = full_content or ""
+                        logger.warning(
+                            "round %d: the model hit its output limit (finish_reason=length, "
+                            "%d character(s) of text, %d of reasoning) — continuing the turn, "
+                            "%d continue(s) left",
+                            round_num, len(partial), len(full_reasoning or ""),
+                            length_continues_left,
+                        )
+                        if partial:
+                            partial_stamp = datetime.now().isoformat()
+                            session.append_message({
+                                "type": "message",
+                                "role": "assistant",
+                                "content": partial,
+                                "timestamp": partial_stamp,
+                            })
+                            messages.append({"role": "assistant", "content": partial})
+                        session.append_message({
+                            "type": "context",
+                            "content": LENGTH_CONTINUE_NOTE,
+                        })
+                        messages.append({"role": "user", "content": LENGTH_CONTINUE_NOTE})
+                        round_num += 1
+                        continue
+                    if not full_content:
+                        logger.error(
+                            "round %d: the model produced no text at its output limit "
+                            "(finish_reason=length, no tool calls, %d character(s) of "
+                            "reasoning) and the continue budget is spent — reporting it",
+                            round_num, len(full_reasoning or ""),
+                        )
+                        await self._broadcast(session.session_id, {
+                            "request_id": req.id,
+                            "error": LENGTH_LIMIT_ERROR,
+                            "session_id": session.session_id,
+                        })
+                        await self._broadcast(session.session_id, {
+                            "done": True,
+                            "request_id": req.id,
+                            "session_id": session.session_id,
+                        })
+                        return
 
                 # Case 1a: the round arrived with nothing in it (issue #1723).
                 # The branch is entered on the finish reason alone, so an empty

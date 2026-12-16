@@ -4742,6 +4742,65 @@ def test_an_answer_that_exists_still_stamps_the_completed_round(tmp_path, monkey
     )
 
 
+# Host, 2026-12-16: a reply the output limit cut off (finish_reason=length) is not
+# a finished answer. Measured on the host's session s_260902_1439_90a11567: the whole
+# budget went into reasoning (26,719 chars), content_len=0 came back, and the daemon
+# reported EMPTY_ANSWER_ERROR — whose own text named finish_reason=stop — and ended the
+# turn. The turn now continues, and the model is told its last attempt hit the limit.
+
+
+def test_a_reply_cut_by_the_output_limit_continues_and_tells_the_model(tmp_path, monkeypatch):
+    rounds: list[list[dict]] = []
+
+    async def stream(messages, tools=None, exchange=None):
+        rounds.append([dict(m) for m in messages])
+        if len(rounds) == 1:
+            yield {"content": None, "tool_calls": None,
+                   "finish_reason": "length", "usage": None}
+            return
+        yield {"content": "the answer after continuing", "tool_calls": None,
+               "finish_reason": "stop", "usage": None}
+
+    session, frames = _drive_tool_loop_with_stream(tmp_path, monkeypatch, stream)
+
+    assert len(rounds) == 2, f"the turn must continue after finish_reason=length, got {len(rounds)} request(s)"
+    notes = [
+        m for m in rounds[1]
+        if m.get("role") == "user" and "finish_reason=length" in str(m.get("content") or "")
+    ]
+    assert notes, "the model was not told that its previous attempt stopped at the limit"
+    assert "do not repeat" in notes[0]["content"], notes[0]["content"]
+    assert not [f for f in frames if "error" in f], frames
+    assert any(f.get("done") for f in frames)
+    persisted = session._read_history()
+    answers = [m.get("content") for m in persisted if m.get("role") == "assistant"]
+    assert answers == ["the answer after continuing"], answers
+    assert (tmp_path / "planted-fire-round-complete").exists(), (
+        "the continued turn finished with a real answer and must stamp the completed round"
+    )
+
+
+def test_a_model_that_always_hits_the_output_limit_is_reported_not_looped(tmp_path, monkeypatch):
+    rounds: list[int] = []
+
+    async def stream(messages, tools=None, exchange=None):
+        rounds.append(1)
+        yield {"content": None, "tool_calls": None,
+               "finish_reason": "length", "usage": None}
+
+    session, frames = _drive_tool_loop_with_stream(tmp_path, monkeypatch, stream)
+
+    assert len(rounds) == 3, f"the continue budget must bound the loop, got {len(rounds)} request(s)"
+    errors = [f for f in frames if "error" in f]
+    assert len(errors) == 1, frames
+    assert "finish_reason=length" in errors[0]["error"], errors[0]["error"]
+    assert "max_tokens" in errors[0]["error"], errors[0]["error"]
+    assert any(f.get("done") for f in frames), "the turn ended without a terminal frame"
+    assert not (tmp_path / "planted-fire-round-complete").exists(), (
+        "a round that produced nothing must not stamp the completed-round marker"
+    )
+
+
 # ── the subject has to be a regular file ──────────────────────────
 #
 # An open is not a read: on a FIFO a read blocks until a writer appears, on a socket
