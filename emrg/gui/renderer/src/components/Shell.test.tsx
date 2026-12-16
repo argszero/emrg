@@ -63,6 +63,8 @@ function mockEmrg() {
   // 于是「表单拿到的就是上报值」这件事在接线层可断言。
   const taskLimits = vi.fn().mockResolvedValue({ minInterval: 120 });
   const sendRant = vi.fn().mockResolvedValue({ ok: true, count: 11 });
+  // Host, 2026-12-16: machine id → name, for the sidebar's remote session label.
+  const listMachines = vi.fn().mockResolvedValue({ machines: [], linked: true, error: null });
   const restartDaemon = vi.fn().mockResolvedValue({ ok: true });
   // Windows 一键升级（宿主 2026-12-15）：界面把要装的 tag 交给 main，下载/校验/安装都在
   // 那一边；init 里 can_self_update 为真的是那台能自更新的 Windows 安装版。
@@ -106,6 +108,7 @@ function mockEmrg() {
     taskTemplateList,
     taskLimits,
     sendRant,
+    listMachines,
     restartDaemon,
     startWinUpgrade,
     setModel,
@@ -140,6 +143,7 @@ function mockEmrg() {
     taskTemplateList,
     taskLimits,
     sendRant,
+    listMachines,
     restartDaemon,
     startWinUpgrade,
     setModel,
@@ -1009,6 +1013,21 @@ describe("Shell (Batch 5 slice 3 chat wiring)", () => {
     // 人没有被搬走：仍在会话视图，输入框还在
     expect(screen.getByTestId("composer")).toBeInTheDocument();
     expect(screen.queryByTestId("panel-tasks")).not.toBeInTheDocument();
+  });
+
+  it("侧栏里远程会话有机器名时印名字而不是 id 前 8 位（宿主 2026-12-16）", async () => {
+    const m = mockEmrg();
+    m.listMachines.mockResolvedValue({
+      machines: [{ machine_id: "m1", name: "mbp", online: true }],
+      linked: true,
+      error: null,
+    });
+    render(wrapper(<Shell />));
+    await waitFor(() => expect(m.onEvent).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(m.listMachines).toHaveBeenCalled());
+    m.emit(openSessionsFrame([{ sid: "remote|m1|s2" }]));
+    await waitFor(() => expect(screen.getAllByTestId("open-session-item")).toHaveLength(1));
+    expect(screen.getByTestId("open-session-item").textContent).toContain("/mbp/s2");
   });
 
   // ── Batch 5 slice 8：任务表单 + Rant 对话框接线 ──

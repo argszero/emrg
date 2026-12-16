@@ -10,7 +10,7 @@ import { TaskFormDialog, type TaskFormPayload } from "./TaskFormDialog";
 import { RantDialog } from "./RantDialog";
 import type { AgentRec, RantRec, TaskRec } from "../lib/workspaceView";
 import type { SessionRow } from "../lib/openSession";
-import { resolveEntryTitle, type SessionInfo } from "../lib/sidebar";
+import { machineIdOfRemote, resolveEntryTitle, sessionLabel, type SessionInfo } from "../lib/sidebar";
 import { SessionColumn } from "./SessionColumn";
 import { IconRail } from "./IconRail";
 import { StatusBand } from "./StatusBand";
@@ -219,6 +219,28 @@ export function Shell() {
   // file from the session column is what opens it.
   const [rightOpen, setRightOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  // Host, 2026-12-16: machine id → the name the account gave it, so a remote
+  // conversation in the list shows "mbp" where the id's first 8 characters stood.
+  const [machineNames, setMachineNames] = useState<Record<string, string>>({});
+  // The remote machines named in the open list: refetched on mount, when a new one
+  // appears, and when the window leaves the settings page (where a name is edited).
+  const remoteMachineKey = appState.openSessions
+    .map((o) => machineIdOfRemote(o.sid))
+    .filter(Boolean)
+    .sort()
+    .join(",");
+  useEffect(() => {
+    let live = true;
+    void bridge
+      .machineNames()
+      .then((names) => {
+        if (live) setMachineNames(names);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [bridge, remoteMachineKey, activeView]);
   // The window width is read once and then tracked: the left column's ceiling is what
   // the window leaves the body, so it has to be a live number, not a constant.
   const [windowWidth, setWindowWidth] = useState(() =>
@@ -1458,6 +1480,7 @@ export function Shell() {
                 onReorder={(sids) => void reorderOpenSessionList(sids)}
                 onSearch={() => setSearchOpen(true)}
                 onNew={() => dialogHost.current?.openNewSession()}
+                labelFn={(agent, title, sid) => sessionLabel(agent, title, sid, machineNames)}
               />
               {/* The two trees, under the session list (issue #3068): what is running
                   above, what it is writing to below. */}

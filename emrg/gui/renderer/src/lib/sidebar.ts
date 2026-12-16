@@ -26,17 +26,36 @@ export interface SessionInfo {
 }
 
 /** 远程会话的 id 形状（`emrg/server/relay.py`）：`remote|<machine>|<session>`。 */
-export function shortSessionId(sid: string): string {
+export function machineIdOfRemote(sid: string): string {
+  if (!sid.startsWith("remote|")) return "";
+  const rest = sid.slice("remote|".length);
+  const bar = rest.indexOf("|");
+  return bar === -1 ? "" : rest.slice(0, bar);
+}
+
+/**
+ * 远程会话的机器那一段：有名字用名字，没有才退回机器 id 的前 8 位（宿主 2026-12-16：
+ * 「会话列表里的机器 id，如果这个机器已经有名字了，应该显示名字」）。
+ */
+export function shortSessionId(sid: string, machineNames?: Record<string, string>): string {
   if (!sid.startsWith("remote|")) return sid;
   const rest = sid.slice("remote|".length);
   const bar = rest.indexOf("|");
   if (bar === -1) return rest;
-  return `${rest.slice(0, bar).slice(0, 8)}/${rest.slice(bar + 1)}`;
+  const machineId = rest.slice(0, bar);
+  const named = machineNames && machineNames[machineId];
+  const machine = named && named.trim() ? named.trim() : machineId.slice(0, 8);
+  return `${machine}/${rest.slice(bar + 1)}`;
 }
 
 /** 会话条目统一格式：有标题显示 agent/title，无标题显示 agent/id（rant 2026-08-20T22:04:57）。 */
-export function sessionLabel(agent: string, title: string, sid: string): string {
-  return title ? `${agent}/${title}` : `${agent}/${shortSessionId(sid)}`;
+export function sessionLabel(
+  agent: string,
+  title: string,
+  sid: string,
+  machineNames?: Record<string, string>,
+): string {
+  return title ? `${agent}/${title}` : `${agent}/${shortSessionId(sid, machineNames)}`;
 }
 
 /**

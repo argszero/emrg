@@ -958,3 +958,21 @@ describe("SettingsPanel — config fields (issue #3221)", () => {
     expect(screen.queryByTestId("settings-profile-create")).toBeNull();
   });
 });
+
+// ── machines: the id beside the name (host, 2026-12-16) ──────────────────────
+describe("SettingsPanel — machines (host, 2026-12-16)", () => {
+  it("shows each machine's id beside its name, so the name and the id are read together", async () => {
+    const id = "80e51d63-4d22-47d8-bcd0-0b5a63b8d4cd";
+    const listMachines = vi.fn().mockResolvedValue({
+      machines: [{ machine_id: id, name: "mbp", online: true }],
+      linked: true,
+      error: null,
+    });
+    setup({ listMachines }, { version: "0.4.3" });
+    fireEvent.click(screen.getByTestId("settings-tab-about"));
+
+    await waitFor(() => expect(screen.getByTestId(`settings-machine-label-${id}`)).toBeTruthy());
+    expect(screen.getByTestId(`settings-machine-label-${id}`).textContent).toBe("mbp");
+    expect(screen.getByTestId(`settings-machine-id-${id}`).textContent).toBe(id);
+  });
+});

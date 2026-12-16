@@ -942,6 +942,12 @@ export interface DaemonBridgeDeps {
 export interface DaemonBridge {
   /** 宿主 2026-12-16：设置 → 机器。 */
   listMachines?: () => Promise<unknown>;
+  /**
+   * Machine id → the name the account gave it (host, 2026-12-16): the sidebar shows a
+   * remote conversation's machine by name when it has one. An absent channel or a failed
+   * read answers `{}`, so the label falls back to the id's first 8 characters.
+   */
+  machineNames(): Promise<Record<string, string>>;
   renameMachine?: (p: { machineId: string; name: string }) => Promise<unknown>;
   deleteMachine?: (p: { machineId: string }) => Promise<unknown>;
   /** App 级状态（sessions/连接/openSessions/每会话锁） */
@@ -2015,6 +2021,26 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     return { enabled: obj.enabled !== false, servers };
   }
 
+  async function machineNames(): Promise<Record<string, string>> {
+    const sender = emrg.listMachines;
+    if (typeof sender !== "function") return {};
+    try {
+      const res = (await sender()) as
+        | { machines?: Array<{ machine_id?: unknown; name?: unknown }> }
+        | null;
+      const out: Record<string, string> = {};
+      const rows = res && Array.isArray(res.machines) ? res.machines : [];
+      for (const row of rows) {
+        const id = row && typeof row.machine_id === "string" ? row.machine_id : "";
+        const name = row && typeof row.name === "string" ? row.name.trim() : "";
+        if (id && name) out[id] = name;
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
   async function getMcp(): Promise<McpStatus | null> {
     const sender = emrg.getMcp;
     if (typeof sender !== "function") return null;
@@ -2321,6 +2347,7 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     setSessionMcp,
     getMcp,
     setMcp,
+    machineNames,
     listSessionModels,
     setSandboxRoots,
     closeSession,
