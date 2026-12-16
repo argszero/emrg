@@ -1,3 +1,3 @@
 """EMRG — a self-evolving AI agent architecture."""
 
-__version__ = "0.3.124"
+__version__ = "0.4.0"
