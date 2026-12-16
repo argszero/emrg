@@ -431,6 +431,30 @@ EMPTY_ANSWER_ERROR = (
     "a different model."
 )
 
+#: Host, 2026-12-16: what the model is told when its reply was cut off by the
+#: output limit (`finish_reason=length`). Measured on the host's session
+#: `s_260902_1439_90a11567`: 26,719 characters of reasoning spent the whole
+#: `max_tokens` budget and `content_len=0` came back; the daemon reported
+#: EMPTY_ANSWER_ERROR (whose text even named `finish_reason=stop`) and ended the
+#: turn. The turn continues instead, and this is the note that carries the fact
+#: to the model: a `context` record, so it reaches the model as a user message
+#: and reaches no client (`records_to_messages`).
+LENGTH_CONTINUE_NOTE = (
+    "[emrg] Your previous reply was cut off by the output limit "
+    "(finish_reason=length) before it was finished. Continue from exactly where it "
+    "stopped — do not repeat what you already wrote, and keep the remainder short "
+    "(answer directly, or make one tool call)."
+)
+
+#: The client-facing text when the continue budget is spent and the model still
+#: produced nothing: the host has to know the limit is what stopped it, and what
+#: to change.
+LENGTH_LIMIT_ERROR = (
+    "the model stopped at its output limit (finish_reason=length) and produced "
+    "no text even after continuing — raise llm.max_tokens in settings, or use "
+    "a different model."
+)
+
 
 def content_risk_retry(stage: int, original: list[dict]) -> tuple[str, list[dict]] | None:
     """The next rung for a content refusal, or ``None`` when the ladder is spent.
