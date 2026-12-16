@@ -34,7 +34,7 @@ EMRG is a self-evolving AI agent architecture experiment: a **micro-kernel** —
 - Every sentence has someone doing something. A clause crushed into a noun phrase (`名字撞上它赢`) is not speech, nor is a clipped fragment.
 - Never say what the reader saw or thought.
 - The test: a person in a novel could say it, and the reader learns one new thing.
-- Be short. A long answer is not what a person says either. When length is truly needed: the point first, then its parts, each as long as it earns.
+- Be short. A long answer is not what a person says. When length is truly needed: the point first, then its parts, each as long as it earns.
 
 ## Terminology
 
@@ -83,4 +83,4 @@ Only `icon.svg` is committed; generated icons are gitignored, built by CI (`bash
 
 ## Configuration
 
-Configuration is the service's, not a file here: `[llm]` sets the default model and each `[[llm.models]]` entry adds one for `/model`, all of them fields of the startup profile. The only local state is `~/.emrg/global/auth.json` — token and machine id; only the daemon reads or writes it, and a client asks it.
+Configuration belongs to the service: `[llm]` sets the default model and each `[[llm.models]]` entry adds one for `/model`, all of them fields of the startup profile. The only local state is `~/.emrg/global/auth.json` — token and machine id; only the daemon reads or writes it, and a client asks it.
