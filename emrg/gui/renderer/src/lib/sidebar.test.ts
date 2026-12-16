@@ -39,6 +39,21 @@ describe("sessionLabel", () => {
     ).toBe("emrg/bbaf5ee7/s_261214_0924_a21a1c72");
   });
 
+  it("远程会话的机器有名字 → 标签印名字而不是 id（宿主 2026-12-16）", () => {
+    const sid = "remote|80e51d63-4d22-47d8-bcd0-0b5a63b8d4cd|s_260803_0946_bf50";
+    expect(sessionLabel("pku-paper-3d", "", sid, { "80e51d63-4d22-47d8-bcd0-0b5a63b8d4cd": "mbp" })).toBe(
+      "pku-paper-3d/mbp/s_260803_0946_bf50",
+    );
+  });
+
+  it("机器没有名字（或不在表里）→ 退回机器 id 前 8 位", () => {
+    const sid = "remote|80e51d63-4d22-47d8-bcd0-0b5a63b8d4cd|s_260803_0946_bf50";
+    expect(sessionLabel("emrg", "", sid, {})).toBe("emrg/80e51d63/s_260803_0946_bf50");
+    expect(sessionLabel("emrg", "", sid, { "80e51d63-4d22-47d8-bcd0-0b5a63b8d4cd": "  " })).toBe(
+      "emrg/80e51d63/s_260803_0946_bf50",
+    );
+  });
+
   it("远程会话有标题 → 仍是 agent/title，机器不进标签", () => {
     expect(
       sessionLabel("emrg", "hello", "remote|bbaf5ee7-d85b-4a34-95e5-011c8876174c|s_261214_0924_a21a1c72"),

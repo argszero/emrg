@@ -1669,6 +1669,15 @@ export function SettingsPanel({
                           <span className="machine-name" data-testid={`settings-machine-label-${m.machine_id}`}>
                             {m.name || m.machine_id.slice(0, 8)}
                           </span>
+                          {/* Host, 2026-12-16: the name alone does not say which machine it
+                              is — the id is what the session list and the relay name it by. */}
+                          <span
+                            className="machine-id hint"
+                            data-testid={`settings-machine-id-${m.machine_id}`}
+                            style={{ fontFamily: "var(--font-mono, ui-monospace, monospace)", fontSize: "0.85em" }}
+                          >
+                            {m.machine_id}
+                          </span>
                           <span className="hint">
                             {m.online ? t("settings.machinesOnline") : t("settings.machinesOffline")}
                             {m.this_machine ? ` · ${t("settings.machinesThisMachine")}` : ""}
