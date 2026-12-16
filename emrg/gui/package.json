@@ -49,6 +49,7 @@
       "gui-state.js",
       "daemon_client.js",
       "attachment-save.js",
+      "win-upgrade.js",
       "remote-image.js",
       "nav-policy.js",
     "browser-policy.js",

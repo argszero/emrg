@@ -337,6 +337,12 @@ Source: "$STAGE_WIN/payload\\*"; DestDir: "{app}"; Flags: recursesubdirs createa
 Source: "$STAGE_WIN/payload\\bin\\stop_all.py"; DestDir: "{tmp}"; Flags: dontcopy
 [Icons]
 Name: "{userprograms}\\EMRG"; Filename: "{app}\\emrg-gui\\EMRG\\EMRG.exe"; IconFilename: "{app}\\emrg-gui\\EMRG\\EMRG.exe"
+[Run]
+; 宿主 2026-12-15：装完打开 GUI。界面里的「立即升级」是 /VERYSILENT 静默安装，旧进程
+; 已由 PrepareToInstall 的 stop_all.py 关掉，装完不拉起新版本的话宿主面前什么都不剩。
+; 不带 skipifsilent —— 静默安装正是要它执行的那一次；nowait 让安装器自己退出，
+; 新 GUI 由这一步起的新进程接管（它再去拉起新 daemon）。
+Filename: "{app}\\emrg-gui\\EMRG\\EMRG.exe"; Description: "Launch EMRG"; Flags: nowait
 [UninstallRun]
 Filename: "{app}\\bin\\python.exe"; Parameters: "{app}\\bin\\emrg-uninstall"; Flags: runhidden
 [UninstallDelete]

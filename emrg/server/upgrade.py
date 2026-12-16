@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -322,6 +323,19 @@ def prune_upgrade_backups(backup_dir: Optional[Path] = None, keep: int = BACKUP_
     return removed
 
 
+def _session_install_applies_here() -> bool:
+    """Whether an upgrade session is the way a release gets onto this machine.
+
+    On Windows an installed copy is replaced by its release installer: the GUI's
+    「立即升级」 downloads it, checks its SHA-256 and runs it, and the installer stops
+    the old processes itself (`packaging/make-installer.sh` → `stop_all.py`). A session
+    would have to overwrite a running `EMRG.exe`, which Windows refuses — 40 recorded
+    attempts over 2026-12-03..12-15, none completed — so none is started. A checkout
+    (no `INSTALL_DIR`) keeps the old behaviour; `tick` already returns there.
+    """
+    return not (sys.platform == "win32" and INSTALL_DIR is not None)
+
+
 def _published_epoch(published_at: str) -> Optional[float]:
     """ISO published_at → epoch seconds; None on unparseable input."""
     try:
@@ -387,6 +401,8 @@ class UpgradeManager:
             prune_upgrade_backups()
         except Exception:
             logger.warning("upgrade: backup retention failed", exc_info=True)
+        if not _session_install_applies_here():
+            return  # Windows installs are replaced by the release installer
         target = await self._find_target_tag()
         if not target:
             return  # nothing eligible this round

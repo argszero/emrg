@@ -145,6 +145,21 @@ export interface DaemonAppState {
    * version is what is on disk, and this is what exists upstream. `null` is "not asked".
    */
   latestRelease: UpdateCheckReading | null;
+  /**
+   * Whether this window's main process can install a new release itself.
+   *
+   * True only in the installed Windows app (main.js SELF_UPDATE): the prompt's button
+   * hands main a tag, which downloads the installer, verifies its SHA-256 and runs it
+   * silently — the installer closes the old version and opens the new one. Source
+   * checkouts and the other platforms have no such path, so a prompt there would be a
+   * dead button.
+   */
+  canSelfUpdate: boolean;
+  /**
+   * The Windows one-click upgrade prompt (host, 2026-12-15): a newer release the main
+   * process found on its heartbeat, carrying the tag to install. `null` = nothing to offer.
+   */
+  winUpdate: { tag: string; version: string } | null;
   evolutionCount: number | null;
   sessions: SessionSummary[];
   openSessions: OpenSessionEntry[];
@@ -542,6 +557,8 @@ export function createDaemonAppStore(): SnapshotStore<DaemonAppState> {
     vision: null,
     currentVersion: "",
     latestRelease: null,
+    canSelfUpdate: false,
+    winUpdate: null,
     evolutionCount: null,
     sessions: [],
     openSessions: [],
@@ -664,6 +681,12 @@ export interface InitResult {
   installed_version?: string;
   /** The newest published release as last read on demand (issue #3212); see `reportedReading`. */
   latest_release?: unknown;
+  /**
+   * Whether main can install a new release itself (host, 2026-12-15): true only in the
+   * installed Windows app. Absent on an older main process, which leaves the previous
+   * answer alone instead of claiming a capability this build does not have.
+   */
+  can_self_update?: unknown;
   version?: string;
   sessions?: SessionSummary[];
   open_sessions?: OpenSessionEntry[];
@@ -1731,6 +1754,23 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         }
         break;
       }
+      case "update_available": {
+        // Windows 一键升级（宿主 2026-12-15）：主进程在心跳里发现一个更新的 release。
+        // 同一个 tag 只写一次 store，重复的帧不重复渲染。
+        const wu = data as { tag?: unknown; version?: unknown };
+        const tag = typeof wu?.tag === "string" ? wu.tag : "";
+        if (tag && tag !== store.get().winUpdate?.tag) {
+          store.update((s) => ({
+            ...s,
+            winUpdate: {
+              tag,
+              version:
+                typeof wu.version === "string" && wu.version ? wu.version : tag.replace(/^v/, ""),
+            },
+          }));
+        }
+        break;
+      }
       default:
         // 未知事件类型：忽略（vanilla 同语义，未来类型静默兼容）
         break;
@@ -1858,6 +1898,8 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
       // Absent on a main process older than this field, and absent for a daemon that has
       // never been asked: both leave what was known alone rather than claiming "current".
       latestRelease: reportedReading(result.latest_release) ?? s.latestRelease,
+      canSelfUpdate:
+        typeof result.can_self_update === "boolean" ? result.can_self_update : s.canSelfUpdate,
       // The same test the `upgrade` frame applies, on the opening reading
       // (rant 2026-11-22T13:43:13). One rule, two carriers: the frame arrives every
       // 15 s from a timer, and a timer that never starts used to mean an installed

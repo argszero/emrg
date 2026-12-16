@@ -181,6 +181,30 @@ def test_tick_disabled_by_config(monkeypatch, tmp_path):
     assert calls == [], "enabled=false → no trigger at all"
 
 
+def test_tick_starts_no_session_on_a_windows_install(monkeypatch, tmp_path):
+    """A Windows install is replaced by the release installer, not by a session.
+
+    Windows keeps the running `EMRG.exe` locked, so the session cannot replace the GUI
+    and every recorded attempt ended blocked; the installer (`packaging/make-installer.sh`
+    → `stop_all.py`) replaces it, which is what the GUI's 「立即升级」 runs. A checkout
+    (no `INSTALL_DIR`) keeps the old behaviour.
+    """
+    import types
+
+    import emrg.server.upgrade as up
+
+    releases = [_release("v0.2.57", 60 * 60 * 24 * 2)]
+    monkeypatch.setattr(up, "VERSION_FILE", tmp_path / "version.txt")
+    monkeypatch.setattr(up, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(up, "INSTALL_DIR", tmp_path)
+    calls = asyncio.run(_tick_with_releases(monkeypatch, releases))
+    assert calls == [], "a Windows install must be left to the installer"
+
+    monkeypatch.setattr(up, "INSTALL_DIR", None)
+    calls = asyncio.run(_tick_with_releases(monkeypatch, releases))
+    assert len(calls) == 1, "a checkout (no install tree) is not gated"
+
+
 def test_tick_network_failure_silent(monkeypatch, tmp_path):
     """A failed releases request starts no session.
 

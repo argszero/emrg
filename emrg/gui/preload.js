@@ -40,6 +40,9 @@ const api = {
   // issue #3212：这台机器跑的是不是最新版。按钮按一次问一次；daemon 侧缓存住读数，
   // 所以连按几次不会连打几次 GitHub。
   checkUpdate: (payload) => ipcRenderer.invoke("emrg:checkUpdate", payload),
+  // Windows 一键升级（宿主 2026-12-15）：下载当前 release 的安装器、校验 SHA-256 后
+  // 静默安装；关闭旧版本和打开新版本由安装器完成。
+  startWinUpgrade: (payload) => ipcRenderer.invoke("emrg:startWinUpgrade", payload),
   restartDaemon: () => ipcRenderer.invoke("emrg:restartDaemon"),
   // 宿主 2026-12-16：设置 → 机器。列出本账号的全部机器，改名，删除（删除只让对方那台机器
   // 的 token 失效，它重新登录就回来）。

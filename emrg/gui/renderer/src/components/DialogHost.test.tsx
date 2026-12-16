@@ -31,6 +31,9 @@ function appState(over: Partial<DaemonAppState> = {}): DaemonAppState {
     // No on-demand release reading has reached this fixture: `null` is "never asked",
     // which is what a window that has not pressed the button is holding (issue #3212).
     latestRelease: null,
+    // The installed Windows app answers can_self_update; this fixture is a plain window.
+    canSelfUpdate: false,
+    winUpdate: null,
     evolutionCount: 115,
     sessions: [],
     openSessions: [],

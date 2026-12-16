@@ -64,6 +64,10 @@ function mockEmrg() {
   const taskLimits = vi.fn().mockResolvedValue({ minInterval: 120 });
   const sendRant = vi.fn().mockResolvedValue({ ok: true, count: 11 });
   const restartDaemon = vi.fn().mockResolvedValue({ ok: true });
+  // Windows 一键升级（宿主 2026-12-15）：界面把要装的 tag 交给 main，下载/校验/安装都在
+  // 那一边；init 里 can_self_update 为真的是那台能自更新的 Windows 安装版。
+  const startWinUpgrade = vi.fn().mockResolvedValue({ ok: true, logPath: "C:\\Temp\\install.log" });
+  const init = vi.fn().mockResolvedValue({ can_self_update: true });
   const setModel = vi.fn().mockResolvedValue({ ok: true });
   const setSandbox = vi.fn().mockResolvedValue({ ok: true });
   const setSandboxRoots = vi.fn().mockResolvedValue({ ok: true });
@@ -81,6 +85,7 @@ function mockEmrg() {
   const cancel = vi.fn().mockResolvedValue({ ok: true });
   (window as unknown as { emrg?: unknown }).emrg = {
     onEvent,
+    init,
     sendMessage,
     clearSession,
     compactSession,
@@ -102,6 +107,7 @@ function mockEmrg() {
     taskLimits,
     sendRant,
     restartDaemon,
+    startWinUpgrade,
     setModel,
     setSandbox,
     setSandboxRoots,
@@ -116,6 +122,7 @@ function mockEmrg() {
   return {
     listeners,
     onEvent,
+    init,
     sendMessage,
     clearSession,
     listAgents,
@@ -134,6 +141,7 @@ function mockEmrg() {
     taskLimits,
     sendRant,
     restartDaemon,
+    startWinUpgrade,
     setModel,
     setSandbox,
     setSandboxRoots,
@@ -1157,6 +1165,31 @@ describe("Shell (Batch 5 slice 3 chat wiring)", () => {
       m.emit({ type: "upgrade", data: { current_version: "0.2.83", installed_version: "0.2.84" } });
     });
     expect(screen.queryByTestId("upgrade-banner")).not.toBeInTheDocument();
+  });
+
+  it("Windows 一键升级：update_available 帧 → 横幅；点按钮把 tag/version 交给 main；没开始的原因留在横幅上", async () => {
+    const m = mockEmrg();
+    render(wrapper(<Shell />));
+    await waitFor(() => expect(m.onEvent).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(m.init).toHaveBeenCalled());
+    expect(screen.queryByTestId("win-update-banner")).not.toBeInTheDocument();
+    act(() => {
+      m.emit({ type: "update_available", data: { tag: "v0.3.122", version: "0.3.122" } });
+    });
+    const banner = await screen.findByTestId("win-update-banner");
+    expect(banner).toHaveTextContent("v0.3.122");
+    // main 说「升级没有开始」时，旧版本还在跑：原因必须出现在横幅上。
+    m.startWinUpgrade.mockResolvedValueOnce({ ok: false, error: "no SHA-256 published" });
+    fireEvent.click(screen.getByTestId("win-update-start"));
+    await waitFor(() =>
+      expect(m.startWinUpgrade).toHaveBeenCalledWith({ tag: "v0.3.122", version: "0.3.122" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("win-update-banner-msg")).toHaveTextContent("no SHA-256 published"),
+    );
+    // 同一个 tag dismiss 之后不再出现。
+    fireEvent.click(screen.getByTestId("win-update-dismiss"));
+    expect(screen.queryByTestId("win-update-banner")).not.toBeInTheDocument();
   });
 });
 

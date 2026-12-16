@@ -161,6 +161,14 @@ interface WorkspaceBridge {
    * （daemon 内存 _run_version 不更新 → 心跳持续报版本差 → 横幅永不消失）。
    */
   restartDaemon?(): Promise<unknown>;
+  /**
+   * Windows 一键升级（宿主 2026-12-15）：下载当前 release 的安装器、校验 SHA-256、
+   * 静默启动。返回 `ok:false` 时旧版本还在运行，界面可以显示原因。
+   */
+  startWinUpgrade?(p: {
+    tag: string;
+    version?: string;
+  }): Promise<{ ok?: boolean; error?: string; already?: boolean; logPath?: string }>;
   /** /model 直切模型（rant 2026-09-01T20:22:00：对齐 TUI，preload.js 已暴露 emrg:setModel） */
   setModel?(p: { model: string }): Promise<unknown>;
   /** 历史按需加载（rant 2026-09-01T20:19:40：GUI 打开会话不显示历史——链路从未接线） */
@@ -247,6 +255,11 @@ export function Shell() {
   // 同一版本，不重复弹）；restarting 防重复点击（relaunch 后进程即退出）。
   const [dismissedUpgrade, setDismissedUpgrade] = useState<string | null>(null);
   const [restarting, setRestarting] = useState(false);
+  // Windows 一键升级（宿主 2026-12-15）：phase 是这一次点击的进度，dismissed 记已提示过
+  // 的 tag（同一个版本不重复弹），error 是主进程说「升级没有开始」时的那句话。
+  const [winUpgradePhase, setWinUpgradePhase] = useState<"idle" | "downloading" | "launching">("idle");
+  const [winUpgradeError, setWinUpgradeError] = useState<string | null>(null);
+  const [dismissedWinUpdate, setDismissedWinUpdate] = useState<string | null>(null);
   // 会话信息行（rant 2026-09-01T20:16:55：对齐 TUI 状态栏——id/name/agent/消息数/轮计时）
   //
   // 计时基准是 **daemon 的轮开始时刻**（`turnStartBySid`，由 `turn_start` 帧、或打开会话时的
@@ -1303,9 +1316,37 @@ export function Shell() {
     }
   }
 
+  /** Windows 一键升级（宿主 2026-12-15）：把要装的 tag 交给主进程——下载、校验、静默
+   *  安装、关旧启新都在它那边做；这里只把「没有开始」的原因留在横幅上。 */
+  async function handleWinUpgrade() {
+    const w = appState.winUpdate;
+    if (!w) return;
+    const b = wsBridge();
+    if (!b?.startWinUpgrade) return;
+    setWinUpgradeError(null);
+    setWinUpgradePhase("downloading");
+    try {
+      const res = await b.startWinUpgrade({ tag: w.tag, version: w.version });
+      if (res && res.ok === false) {
+        if (res.already) {
+          setWinUpgradePhase("launching");
+          return;
+        }
+        setWinUpgradePhase("idle");
+        setWinUpgradeError(res.error || t("app.unknownError"));
+        return;
+      }
+      setWinUpgradePhase("launching");
+    } catch (e) {
+      setWinUpgradePhase("idle");
+      setWinUpgradeError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   const upgradeBanner = appState.upgradeBanner;
   const showUpgradeBanner =
     upgradeBanner && upgradeBanner.installed !== "" && upgradeBanner.installed !== dismissedUpgrade;
+  const winUpdate = appState.winUpdate;
 
   return (
     <div className="react-shell" data-testid="react-shell">
@@ -1333,6 +1374,39 @@ export function Shell() {
             title="✕"
             data-testid="upgrade-banner-dismiss"
             onClick={() => setDismissedUpgrade(upgradeBanner.installed)}
+          >
+            ✕
+          </button>
+        </div>
+      ) : null}
+      {appState.canSelfUpdate && winUpdate && winUpdate.tag !== dismissedWinUpdate ? (
+        <div id="win-update-banner" role="status" data-testid="win-update-banner">
+          <span id="win-update-banner-msg" data-testid="win-update-banner-msg">
+            {winUpgradePhase === "downloading"
+              ? t("app.winUpdateDownloading")
+              : winUpgradePhase === "launching"
+                ? t("app.winUpdateLaunching")
+                : winUpgradeError
+                  ? t("app.winUpdateFailed", { msg: winUpgradeError })
+                  : t("app.winUpdateBannerMsg", { version: winUpdate.version })}
+          </span>
+          <button
+            type="button"
+            id="win-update-start"
+            className="btn btn-primary"
+            data-testid="win-update-start"
+            disabled={winUpgradePhase !== "idle"}
+            onClick={() => void handleWinUpgrade()}
+          >
+            {t("app.winUpdateStartBtn")}
+          </button>
+          <button
+            type="button"
+            id="win-update-dismiss"
+            className="btn btn-ghost"
+            title="✕"
+            data-testid="win-update-dismiss"
+            onClick={() => setDismissedWinUpdate(winUpdate.tag)}
           >
             ✕
           </button>
