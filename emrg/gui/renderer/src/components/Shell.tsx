@@ -1527,6 +1527,7 @@ export function Shell() {
                 evolutionCount={appState.evolutionCount}
                 onViewAgentSessions={(p) => void loadProjectSessions(p)}
                 onSelectAgentSession={(p, sid) => void selectProjectSession(p, sid)}
+                onOpenSession={(sid) => void selectSession(sid)}
                 onAddAgent={() => void addProject()}
                 onDeleteAgent={(p) => void deleteAgent(p)}
                 onTriggerTask={(task) => void triggerTask(task)}

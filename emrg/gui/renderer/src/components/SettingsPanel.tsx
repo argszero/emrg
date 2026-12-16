@@ -34,6 +34,12 @@ export interface SettingsPanelProps {
   latestRelease?: UpdateCheckReading | null;
   /** 进化计数（Shell appState.evolutionCount 注入） */
   evolutionCount?: number | null;
+  /**
+   * Host, 2026-12-16: open a session by id (Shell's selectSession). The install
+   * button uses it to show the emrg-upgrade session, which is where an install
+   * by the upgrade agent is watched.
+   */
+  onOpenSession?: (sid: string) => void;
 }
 
 interface ModelRec {
@@ -428,6 +434,7 @@ export function SettingsPanel({
   version = "",
   latestRelease = null,
   evolutionCount = null,
+  onOpenSession,
 }: SettingsPanelProps) {
   const { t } = useI18n();
   const [tab, setTab] = useState<SettingsTab>("model");
@@ -1054,6 +1061,9 @@ export function SettingsPanel({
         return;
       }
       setInstalledVersion(res.version || reading.version);
+      // Host, 2026-12-16: an install opens the emrg-upgrade session, so what was
+      // installed (and by which agent, when the upgrade session did it) is on screen.
+      onOpenSession?.("emrg-upgrade");
     } catch (e) {
       setInstallError(e instanceof Error ? e.message : String(e));
     } finally {
