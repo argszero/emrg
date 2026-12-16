@@ -110,6 +110,15 @@ interface McpStatus {
   servers: McpServerRow[];
 }
 
+/** 本账号的一台机器（daemon `list_machines` 的一行）。 */
+interface MachineRow {
+  machine_id: string;
+  name: string;
+  online: boolean;
+  sessions?: number;
+  this_machine?: boolean;
+}
+
 interface EmrgBridge {
   getSettings(): Promise<GetSettingsResult>;
   saveSettings(cfg: unknown): Promise<unknown>;
@@ -139,6 +148,10 @@ interface EmrgBridge {
    * 当时一次都没出现，宿主在界面上就没有任何重启入口了。
    */
   restartDaemon?(): Promise<unknown>;
+  /** 本账号的全部机器（宿主 2026-12-16）：名字、是否在线、是不是本机。 */
+  listMachines?(): Promise<{ machines: MachineRow[]; linked?: boolean; error?: string | null } | null>;
+  renameMachine?(p: { machineId: string; name: string }): Promise<{ ok?: boolean; error?: string | null; kind?: string | null } | null>;
+  deleteMachine?(p: { machineId: string }): Promise<{ ok?: boolean; error?: string | null; kind?: string | null } | null>;
   /**
    * Ask the daemon once whether a newer release exists (issue #3212).
    *
@@ -384,6 +397,14 @@ export function SettingsPanel({
   // 重启守护进程（rant 2026-11-22T13:43:13）：升级提示缺席时宿主没有别的重启入口，
   // 所以这个动作住在「关于」——那正是“这台机器现在跑的是什么”的那一页。
   const [restarting, setRestarting] = useState(false);
+  // 机器（宿主 2026-12-16）：本账号的全部机器，可改名、可删除（删除让那台机器的 token 失效，
+  // 它重新登录就会回来）。
+  const [machines, setMachines] = useState<MachineRow[] | null>(null);
+  const [machinesError, setMachinesError] = useState<string | null>(null);
+  const [machinesBusy, setMachinesBusy] = useState(false);
+  const [editingMachine, setEditingMachine] = useState<string | null>(null);
+  const [machineName, setMachineName] = useState("");
+  const [machinesMsg, setMachinesMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [restartError, setRestartError] = useState<string | null>(null);
   // 版本读数（issue #3212）。pressReading 为 null 时用 daemon 上次的读数（prop）：
   // 刚打开的窗口不必等宿主点一下才知道有没有新版，点过的则以这次按下的答案为准。
@@ -783,6 +804,93 @@ export function SettingsPanel({
 
   /** 重启守护进程（rant 2026-11-22T13:43:13）。成功时 GUI 会自己 relaunch，本组件随即
    *  卸载——所以 `restarting` 不在这里复位：按钮停在“正在重启”，直到窗口换掉为止。 */
+  /** 读本账号的机器（设置 → 关于页打开时问一次）。 */
+  useEffect(() => {
+    if (tab !== "about") return;
+    const b = bridge();
+    if (!b?.listMachines) {
+      setMachinesError("no_channel");
+      return;
+    }
+    let live = true;
+    void (async () => {
+      try {
+        const res = await b.listMachines!();
+        if (!live) return;
+        if (!res) {
+          setMachinesError("no_answer");
+          return;
+        }
+        setMachines(res.machines || []);
+        setMachinesError(res.error || null);
+      } catch (e) {
+        if (!live) return;
+        setMachinesError(String((e as Error)?.message || e));
+      }
+    })();
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
+  const saveMachineName = useCallback(
+    async (machineId: string) => {
+      const b = bridge();
+      if (!b?.renameMachine) {
+        setMachinesMsg({ kind: "err", text: t("settings.machinesNoChannel") });
+        return;
+      }
+      setMachinesBusy(true);
+      setMachinesMsg(null);
+      try {
+        const res = await b.renameMachine({ machineId, name: machineName });
+        if (!res || res.ok === false) {
+          setMachinesMsg({
+            kind: "err",
+            text: t("settings.machinesRenameFailed", { kind: (res && (res.kind || res.error)) || "unknown" }),
+          });
+          return;
+        }
+        setMachines((rows) => (rows || []).map((r) => (r.machine_id === machineId ? { ...r, name: machineName.trim() } : r)));
+        setEditingMachine(null);
+      } catch (e) {
+        setMachinesMsg({ kind: "err", text: t("settings.machinesRenameFailed", { kind: String((e as Error)?.message || e) }) });
+      } finally {
+        setMachinesBusy(false);
+      }
+    },
+    [machineName, t],
+  );
+
+  const deleteMachine = useCallback(
+    async (machineId: string) => {
+      const b = bridge();
+      if (!b?.deleteMachine) {
+        setMachinesMsg({ kind: "err", text: t("settings.machinesNoChannel") });
+        return;
+      }
+      setMachinesBusy(true);
+      setMachinesMsg(null);
+      try {
+        const res = await b.deleteMachine({ machineId });
+        if (!res || res.ok === false) {
+          setMachinesMsg({
+            kind: "err",
+            text: t("settings.machinesDeleteFailed", { kind: (res && (res.kind || res.error)) || "unknown" }),
+          });
+          return;
+        }
+        setMachines((rows) => (rows || []).filter((r) => r.machine_id !== machineId));
+      } catch (e) {
+        setMachinesMsg({ kind: "err", text: t("settings.machinesDeleteFailed", { kind: String((e as Error)?.message || e) }) });
+      } finally {
+        setMachinesBusy(false);
+      }
+    },
+    [t],
+  );
+
   async function handleRestartDaemon() {
     const b = bridge();
     setRestartError(null);
@@ -1334,6 +1442,116 @@ export function SettingsPanel({
               {restartError ? (
                 <div className="hint" data-testid="settings-restart-error">
                   {restartError}
+                </div>
+              ) : null}
+            </div>
+            <div className="settings-group" data-testid="settings-machines">
+              <div className="settings-group-title">{t("settings.machinesTitle")}</div>
+              <div className="hint">{t("settings.machinesHint")}</div>
+              {machinesError === "no_channel" ? (
+                <div className="hint" data-testid="settings-machines-nochannel">
+                  {t("settings.machinesNoChannel")}
+                </div>
+              ) : machinesError === "not_logged_in" ? (
+                <div className="hint" data-testid="settings-machines-loggedout">
+                  {t("settings.machinesNotLoggedIn")}
+                </div>
+              ) : machinesError ? (
+                <div className="hint" data-testid="settings-machines-failed">
+                  {t("settings.machinesFailed", { kind: machinesError })}
+                </div>
+              ) : machines === null ? (
+                <div className="hint" data-testid="settings-machines-loading">
+                  {t("settings.machinesLoading")}
+                </div>
+              ) : machines.length === 0 ? (
+                <div className="hint" data-testid="settings-machines-empty">
+                  {t("settings.machinesEmpty")}
+                </div>
+              ) : (
+                <div
+                  className="machines-list"
+                  style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}
+                >
+                  {machines.map((m) => (
+                    <div
+                      key={m.machine_id}
+                      className="machine-row"
+                      data-testid={`settings-machine-${m.machine_id}`}
+                      style={{ display: "flex", gap: 8, alignItems: "center" }}
+                    >
+                      {editingMachine === m.machine_id ? (
+                        <>
+                          <input
+                            type="text"
+                            data-testid={`settings-machine-name-${m.machine_id}`}
+                            aria-label={t("settings.machinesName")}
+                            placeholder={t("settings.machinesNamePlaceholder")}
+                            value={machineName}
+                            onChange={(e) => setMachineName(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            data-testid={`settings-machine-save-${m.machine_id}`}
+                            disabled={machinesBusy}
+                            onClick={() => void saveMachineName(m.machine_id)}
+                          >
+                            {t("settings.machinesSave")}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            data-testid={`settings-machine-cancel-${m.machine_id}`}
+                            disabled={machinesBusy}
+                            onClick={() => setEditingMachine(null)}
+                          >
+                            {t("settings.machinesCancel")}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <span className="machine-name" data-testid={`settings-machine-label-${m.machine_id}`}>
+                            {m.name || m.machine_id.slice(0, 8)}
+                          </span>
+                          <span className="hint">
+                            {m.online ? t("settings.machinesOnline") : t("settings.machinesOffline")}
+                            {m.this_machine ? ` · ${t("settings.machinesThisMachine")}` : ""}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn"
+                            data-testid={`settings-machine-rename-${m.machine_id}`}
+                            disabled={machinesBusy}
+                            onClick={() => {
+                              setEditingMachine(m.machine_id);
+                              setMachineName(m.name || "");
+                            }}
+                          >
+                            {t("settings.machinesRename")}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            data-testid={`settings-machine-delete-${m.machine_id}`}
+                            disabled={machinesBusy}
+                            onClick={() => void deleteMachine(m.machine_id)}
+                          >
+                            {t("settings.machinesDelete")}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {machinesMsg ? (
+                <div
+                  className={`settings-msg ${machinesMsg.kind}`}
+                  data-testid="settings-machines-msg"
+                  style={{ marginTop: 6 }}
+                >
+                  {machinesMsg.text}
                 </div>
               ) : null}
             </div>

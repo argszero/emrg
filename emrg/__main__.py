@@ -774,11 +774,20 @@ def _list_machines() -> int:
             listing = machine.get("listing") or {}
             sessions = listing.get("sessions") or []
             agents = listing.get("agents") or []
-            print(
-                f"{machine.get('machine_id', '')[:12]}  running  "
-                f"{len(agents)} agent(s)  {len(sessions)} session(s)  "
-                f"seen {machine.get('seen_seconds_ago', 0)}s ago"
-            )
+            # Host, 2026-12-16: the roster now carries every machine of the account, a name a
+            # person gave each one, and whether it is online — a machine that is off has no
+            # listing to print and says so instead of "running".
+            live = machine.get("online") is True
+            label = machine.get("name") or machine.get("machine_id", "")
+            this_one = "  (this machine)" if machine.get("this_machine") else ""
+            if live:
+                print(
+                    f"{label}  {machine.get('machine_id', '')[:12]}  running{this_one}  "
+                    f"{len(agents)} agent(s)  {len(sessions)} session(s)  "
+                    f"seen {machine.get('seen_seconds_ago', 0)}s ago"
+                )
+            else:
+                print(f"{label}  {machine.get('machine_id', '')[:12]}  offline{this_one}")
             for row in sessions:
                 print(
                     f"    remote|{machine.get('machine_id', '')}|{row.get('session_id', '')}"

@@ -214,6 +214,11 @@ const RESPONSE_TYPES = {
   // issue #2484：`resolve_session_cwd` 由 daemon 以 `session_cwd_result` 回答
   // （daemon.py `_process_message`）。缺这一行，GUI 连"会话到底在哪个项目"都问不出去。
   resolve_session_cwd: "session_cwd_result",
+  // 宿主 2026-12-16：设置里的「机器」一页。daemon 对每条命令各答一个名字——缺了这三行，
+  // 客户端按命令名等回包，帧永远没人认领，页面就一直等到超时。
+  list_machines: "machines",
+  rename_machine: "machine_renamed",
+  delete_machine: "machine_deleted",
   delete_session: "session_deleted",
   set_model: "model_set",
   // MCP configuration lives on this machine (`~/.emrg/global/config.toml`), not in

@@ -480,3 +480,53 @@ def test_a_session_frame_arriving_without_a_directory_gets_this_machines_own():
     )
     assert kept.get("cwd") == "/p/other", "a frame that carries its own directory keeps it"
     assert "cwd" not in plain, "a frame naming no session is not given one"
+
+
+# ── 8. a login starts the link without a restart (host, 2026-12-16) ─────────
+
+
+def test_a_login_while_running_starts_the_relay_link(monkeypatch):
+    """The link is built from the key file; a login writes that file while the daemon runs.
+
+    Measured 2026-12-15 on the host's mbp: the daemon started at 22:08 with no key file, the
+    login wrote one at 22:32, and the machine never reached the account's roster until the
+    daemon was restarted. `_start_relay_link` is what the successful login calls, and this
+    pins that it builds the link once and that `_stop_relay_link` takes it away again.
+    """
+    import asyncio
+
+    from emrg.server import daemon as daemon_mod
+
+    class _Link:
+        def __init__(self):
+            self.closed = False
+
+        async def run(self):
+            await asyncio.sleep(3600)
+
+        def close(self):
+            self.closed = True
+
+    made: list[_Link] = []
+
+    def _build(server):
+        link = _Link()
+        made.append(link)
+        return link
+
+    monkeypatch.setattr(daemon_mod, "_relay_link_from_auth", _build)
+
+    async def _go():
+        srv = object.__new__(daemon_mod.EmrgServer)
+        srv._relay = None
+        srv._relay_task = None
+        srv._start_relay_link()
+        srv._start_relay_link()  # a second call is a no-op, not a second connection
+        link, task = srv._relay, srv._relay_task
+        await srv._stop_relay_link()
+        return link, task
+
+    link, task = asyncio.run(_go())
+    assert link is not None and len(made) == 1, "one login must bring up exactly one link"
+    assert task is not None
+    assert link.closed is True

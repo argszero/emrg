@@ -1061,6 +1061,11 @@ function main() {
     // 让树去说「路径不存在」而不是由这里假装知道。
     ipcMain.handle("emrg:sessionRoots", async (_e, { sessionId } = {}) => {
       if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      // 宿主 2026-12-16：远程会话的目录在另一台机器上。这里曾经按本机路径去算它的会话目录，
+      // 于是右栏的目录树去 `list_files` 一个不存在的 Linux 路径（或一个 Windows 路径被本地
+      // daemon 判成「不是绝对路径」），屏幕上就是「加载历史失败 / path must be absolute」。
+      // 那两棵树本来也没有本机路径可显示——回答「没有」，不再编一个。
+      if (isRemoteSessionId(sessionId)) return { agentRoot: null, sessionRoot: null };
       let cwd = resolveSessionCwd(sessionId);
       if (!cwd) cwd = await askSessionCwd(sessionId, DEFAULT_CWD);
       if (!cwd) return { agentRoot: null, sessionRoot: null };
@@ -1438,6 +1443,38 @@ function main() {
     // channels read and edit that section and nothing else. `set_mcp` answers with
     // the same `mcp_status` frame it broadcasts, so the renderer redraws from the
     // daemon's answer rather than from its own click.
+    // 宿主 2026-12-16：设置 → 机器。三条命令都走 daemon（配置服务的凭据只在 daemon 手里），
+    // 本层只把帧交回去。
+    ipcMain.handle("emrg:listMachines", async () => {
+      const frame = await requireConn().sendCommandAndWait("list_machines", {}, 12000);
+      return {
+        machines: frame.machines || [],
+        linked: frame.linked !== false,
+        error: frame.error || null,
+      };
+    });
+
+    ipcMain.handle("emrg:renameMachine", async (_e, { machineId, name } = {}) => {
+      if (typeof machineId !== "string" || !machineId) throw new Error("invalid machine_id");
+      if (typeof name !== "string") throw new Error("invalid name");
+      const frame = await requireConn().sendCommandAndWait(
+        "rename_machine",
+        { machine_id: machineId, name: name.trim() },
+        12000,
+      );
+      return { ok: frame.ok === true, error: frame.error || null, kind: frame.kind || null };
+    });
+
+    ipcMain.handle("emrg:deleteMachine", async (_e, { machineId } = {}) => {
+      if (typeof machineId !== "string" || !machineId) throw new Error("invalid machine_id");
+      const frame = await requireConn().sendCommandAndWait(
+        "delete_machine",
+        { machine_id: machineId },
+        12000,
+      );
+      return { ok: frame.ok === true, error: frame.error || null, kind: frame.kind || null };
+    });
+
     ipcMain.handle("emrg:getMcp", async () => {
       const frame = await requireConn().sendCommandAndWait("get_mcp", {}, 5000);
       return { enabled: frame.enabled !== false, servers: frame.servers || [] };
