@@ -1792,6 +1792,19 @@ async def interactive(init_auto_evolve: bool = False, console=None):
                             str(data.get("timestamp") or "")):
                         chat.dirty = True
                         _render_throttled()
+                    elif data.get("content"):
+                        # Another client sent it (host, 2026-12-16): this TUI never drew a
+                        # row for it, so the broadcast's text becomes one.
+                        parked_user_rows.park(
+                            str(data.get("request_id") or ""),
+                            chat.add("user", str(data.get("content") or "")),
+                        )
+                        parked_user_rows.fill(
+                            str(data.get("request_id") or ""),
+                            str(data.get("timestamp") or ""),
+                        )
+                        chat.dirty = True
+                        _render_throttled()
                     continue
 
                 if data.get("type") == "turn_start":

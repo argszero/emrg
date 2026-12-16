@@ -43,6 +43,45 @@ function cachedPathFor(cacheRoot, remotePath) {
   return path.join(cacheRoot, `${hash}.${extensionFor(remotePath)}`);
 }
 
+/** 一个上传分片的大小（base64 之前）。三字节对齐，切片再编码不会互相影响。 */
+const UPLOAD_CHUNK_BYTES = 3 * 1024 * 1024;
+
+/**
+ * 把一份字节发到会话所在的那台机器，落在它自己会话目录的 `files/` 下。
+ *
+ * 宿主 2026-12-16：远程会话里拖进来的文件被存成了**本机**的
+ * `<cwd>/.emrg/sessions/remote|…/files/…`，而跑这一轮对话的 daemon 在另一台机器上，
+ * 它读这个路径只得到 `No such file or directory`。所以字节走隧道交给那台 daemon 的
+ * `save_attachment`，记录里写它答回的路径。
+ *
+ * 为什么要分片：两台机器之间的每一段 socket（本机 daemon 的 16MB 帧上限、服务端 relay、
+ * 对端 daemon）都按帧设了上限，把一个大文件塞进一帧就等于给它定了一个随 socket 配置浮动
+ * 的上限。`chunk` 之后只有分片大小这一个数。
+ */
+async function saveAttachment({ sessionId, data, name, sendCommand, chunkBytes = UPLOAD_CHUNK_BYTES }) {
+  const uploadId = crypto.randomUUID();
+  const total = Math.max(1, Math.ceil(data.length / chunkBytes));
+  let answer = null;
+  for (let i = 0; i < total; i++) {
+    const chunk = data.subarray(i * chunkBytes, (i + 1) * chunkBytes);
+    const frame = await sendCommand("save_attachment", {
+      session_id: sessionId,
+      upload_id: uploadId,
+      name: name || "file",
+      chunk: chunk.toString("base64"),
+      last: i === total - 1,
+    });
+    if (!frame || frame.error) {
+      throw new Error((frame && frame.error) || "remote session refused the attachment");
+    }
+    if (i === total - 1) answer = frame;
+  }
+  if (!answer || typeof answer.path !== "string" || !answer.path) {
+    throw new Error("remote session answered no attachment path");
+  }
+  return { path: answer.path, bytes: data.length };
+}
+
 /**
  * 一台 GUI 进程里的两个方向。
  *
@@ -145,4 +184,12 @@ function createRemoteImages({ cacheRoot, exists = fs.existsSync, logger = consol
   return { save, localize, recordPathFor };
 }
 
-module.exports = { REMOTE_PREFIX, isRemoteSessionId, extensionFor, cachedPathFor, createRemoteImages };
+module.exports = {
+  REMOTE_PREFIX,
+  UPLOAD_CHUNK_BYTES,
+  isRemoteSessionId,
+  extensionFor,
+  cachedPathFor,
+  createRemoteImages,
+  saveAttachment,
+};

@@ -267,10 +267,10 @@ class RelayLink:
         remote daemon's business, and this machine is only the way there.
         """
         key = remote_session_id(machine, session)
-        tunnel = self.clients.get(client_ws, key)
-        if tunnel is None:
+
+        async def _dial() -> Optional[ClientTunnel]:
             try:
-                tunnel = await self.clients.dial(
+                return await self.clients.dial(
                     client_ws=client_ws, machine=machine, session=session,
                     url=self._session_url(machine, session),
                     headers=self._headers(),
@@ -285,8 +285,27 @@ class RelayLink:
                         "have stopped since the roster was read."
                     ),
                 })
+                return None
+
+        tunnel = self.clients.get(client_ws, key)
+        if tunnel is None:
+            tunnel = await _dial()
+            if tunnel is None:
                 return False
-        await tunnel.forward(data)
+        if not await tunnel.forward(data):
+            # The tunnel died between the lookup and this frame (a service restart, a
+            # dropped link). One fresh dial, one retry; a frame that still cannot be sent
+            # is reported rather than swallowed — a request vanishing with no error is
+            # what left a remote turn showing as running for minutes (2026-12-16).
+            self.clients.forget(client_ws, key)
+            tunnel = await _dial()
+            if tunnel is None or not await tunnel.forward(data):
+                await self._tell_client(client_ws, {
+                    "type": "error",
+                    "session_id": key,
+                    "error": "the tunnel to that machine closed; try again",
+                })
+                return False
         return True
 
     async def _tell_client(self, client_ws, frame: dict) -> None:
@@ -458,6 +477,11 @@ class ClientTunnel:
         self._client = client_ws
         self._ws = None
 
+    @property
+    def alive(self) -> bool:
+        """Whether this tunnel still has a connection to the service."""
+        return self._ws is not None
+
     async def dial(self, url: str, *, headers: Optional[dict[str, str]] = None) -> None:
         self._ws = await connect(url, additional_headers=headers, open_timeout=15,
                                  ping_interval=20, ping_timeout=60,
@@ -483,14 +507,41 @@ class ClientTunnel:
                         continue
                 await self._client.send(json.dumps(frame, ensure_ascii=False))
         except (ConnectionClosed, OSError):
-            return
+            pass
         finally:
             self.close()
+            await self._tell_client_dropped()
 
-    async def forward(self, data: dict) -> None:
-        """One client frame, to the remote daemon, with its session id stripped."""
-        if self._ws is None:
+    async def _tell_client_dropped(self) -> None:
+        """The tunnel ended: tell the client so its turn stops showing as running.
+
+        Host, 2026-12-16: a turn ran on the other machine, that machine's GUI showed it
+        finished, and the local GUI stayed on "running" for minutes. The reason was here —
+        the service connection carrying the conversation went away (a service restart, a
+        dropped network), so the remote daemon's `done` frame had no way back, and nothing
+        else ever told the client the stream was over.
+
+        `disconnected` is the frame every client already clears a session's busy state on
+        (`emrg/gui/renderer/src/lib/daemonBridge.ts`, `emrg/client/app.py`), and the next
+        frame the client sends dials a fresh tunnel through `carry`.
+        """
+        try:
+            await self._client.send(json.dumps({
+                "type": "disconnected",
+                "session_id": remote_session_id(self.machine, self.session),
+            }, ensure_ascii=False))
+        except Exception:  # noqa: BLE001 — the client may be gone; that is its own event
             return
+
+    async def forward(self, data: dict) -> bool:
+        """One client frame, to the remote daemon, with its session id stripped.
+
+        False when the tunnel has no connection left — the caller dials a fresh one rather
+        than dropping the frame (host, 2026-12-16: a stale tunnel was reused after the
+        service restarted, and every later request timed out in silence).
+        """
+        if self._ws is None:
+            return False
         out = dict(data)
         for key in _SESSION_KEYS:
             value = out.get(key)
@@ -500,7 +551,12 @@ class ClientTunnel:
                     out[key] = split[1]
         # The directory is the remote machine's business: a path from here does not exist there.
         out.pop("cwd", None)
-        await self._ws.send(json.dumps(out, ensure_ascii=False))
+        try:
+            await self._ws.send(json.dumps(out, ensure_ascii=False))
+        except (ConnectionClosed, OSError):
+            self._ws = None
+            return False
+        return True
 
     def close(self) -> None:
         ws, self._ws = self._ws, None
@@ -521,7 +577,25 @@ class ClientTunnels:
         self._by_client: dict[int, dict[str, ClientTunnel]] = {}
 
     def get(self, client_ws, session_id: str) -> Optional[ClientTunnel]:
-        return self._by_client.get(id(client_ws), {}).get(session_id)
+        """The live tunnel for this client and session, or None.
+
+        A tunnel whose connection is gone is dropped here rather than handed back: its
+        `forward` would do nothing and its replies would never arrive, which is a request
+        that times out with no error anywhere (measured 2026-12-16, after the service
+        restarted under a remote conversation).
+        """
+        tunnels = self._by_client.get(id(client_ws))
+        tunnel = tunnels.get(session_id) if tunnels else None
+        if tunnel is not None and not tunnel.alive:
+            tunnels.pop(session_id, None)
+            return None
+        return tunnel
+
+    def forget(self, client_ws, session_id: str) -> None:
+        """Drop one recorded tunnel (its connection died; the next frame dials again)."""
+        tunnels = self._by_client.get(id(client_ws))
+        if tunnels is not None:
+            tunnels.pop(session_id, None)
 
     def drop_client(self, client_ws) -> None:
         """A client went away: its own tunnels go with it, or the remote daemon keeps a turn

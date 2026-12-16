@@ -6777,3 +6777,63 @@ def test_read_image_refuses_anything_but_the_sessions_own_images(tmp_path):
         assert frame["type"] == "image_content"
         assert "error" in frame, (target, frame)
         assert "data" not in frame, (target, frame)
+
+
+# ── a dropped file in a remote session: `save_attachment` (host, 2026-12-16) ──
+#
+# A file dropped into a remote conversation was stored on the calling machine under
+# `<cwd>/.emrg/sessions/remote|…/files/…`, so the turn — run by the daemon that owns the
+# conversation — read a path that does not exist there. The bytes now travel to that daemon
+# in chunks, and the path it answers is the one the message names.
+
+
+def _save_attachment(
+    session_id, tmp_path, data: bytes, name: str = "thesis.docx", upload_id: str = "u1", last: bool = True,
+) -> dict:
+    return {
+        "type": "save_attachment",
+        "session_id": session_id,
+        "cwd": str(tmp_path),
+        "upload_id": upload_id,
+        "name": name,
+        "chunk": base64.b64encode(data).decode("ascii"),
+        "last": last,
+    }
+
+
+def test_save_attachment_lands_in_the_sessions_own_files_directory(tmp_path):
+    server = _make_server()
+    session = _image_session(server, tmp_path, "s_261216_0930_att0ch01")
+
+    frames = _drive(server, _save_attachment("s_261216_0930_att0ch01", tmp_path, b"hello"))
+
+    assert len(frames) == 1, frames
+    frame = frames[0]
+    assert frame["type"] == "attachment_saved"
+    assert "error" not in frame, frame
+    saved = Path(frame["path"])
+    assert saved.parent == session.dir_path / "files"
+    assert saved.read_bytes() == b"hello"
+    assert saved.name.startswith("thesis_") and saved.name.endswith(".docx")
+    assert frame["bytes"] == 5
+
+
+def test_save_attachment_joins_its_chunks_and_dedupes_the_same_bytes(tmp_path):
+    server = _make_server()
+    sid = "s_261216_0930_att0ch02"
+    _image_session(server, tmp_path, sid)
+
+    first = _drive(server, _save_attachment(sid, tmp_path, b"abc", upload_id="u2", last=False))
+    assert first[0]["type"] == "attachment_saved" and "error" not in first[0], first
+    second = _drive(server, _save_attachment(sid, tmp_path, b"def", upload_id="u2", last=True))
+    saved = Path(second[0]["path"])
+    assert saved.read_bytes() == b"abcdef"
+    again = _drive(server, _save_attachment(sid, tmp_path, b"abcdef", upload_id="u3"))
+    assert again[0]["path"] == second[0]["path"]
+
+
+def test_save_attachment_refuses_a_session_this_machine_does_not_hold(tmp_path):
+    server = _make_server()
+    frames = _drive(server, _save_attachment("s_261216_0930_n0such01", tmp_path, b"x"))
+    assert frames[0]["type"] == "attachment_saved"
+    assert "not found" in frames[0]["error"], frames[0]

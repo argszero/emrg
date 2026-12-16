@@ -1288,6 +1288,36 @@ describe("消息时刻的三个来源", () => {
     expect(stampOf(transcript, "s1", "user")).toBeUndefined();
   });
 
+  it("另一个客户端发的用户消息：帧里带正文时补成一行（宿主 2026-12-16，远程会话）", () => {
+    const { bridge, transcript } = setup();
+    bridge.handleFrame({
+      type: "user_message",
+      data: {
+        request_id: "from-other-gui",
+        timestamp: "2026-12-16T09:24:00+08:00",
+        content: "远端抽帧的脚本拿回来",
+      },
+      sid: "remote|m|s1",
+    });
+    const rows = transcript.getEntries("remote|m|s1") as Array<{ kind: string; text: string; rid?: string; timestamp?: string }>;
+    expect(rows.length).toBe(1);
+    expect(rows[0].kind).toBe("user");
+    expect(rows[0].text).toBe("远端抽帧的脚本拿回来");
+    expect(rows[0].rid).toBe("from-other-gui");
+    expect(rows[0].timestamp).toBe("2026-12-16T09:24:00+08:00");
+  });
+
+  it("帧里没带正文时仍旧什么也不做（旧版 daemon 只发时刻）", () => {
+    const { bridge, transcript } = setup();
+    transcript.addUserMessage("mine", "s1", { requestId: "req-1" });
+    bridge.handleFrame({
+      type: "user_message",
+      data: { request_id: "someone-else", timestamp: "2026-10-17T10:27:55+08:00" },
+      sid: "s1",
+    });
+    expect(transcript.getEntries("s1").length).toBe(1);
+  });
+
   it("steer_committed 帧给排队的用户行补时刻（那一行从发送起就在屏幕上）", () => {
     const { bridge, transcript } = setup();
     transcript.addUserMessage("queued", "s1", { requestId: "req-9" });

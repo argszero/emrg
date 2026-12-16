@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -527,10 +528,13 @@ SESSION_ATTACHING_MESSAGE_TYPES = frozenset({
 #: though the service's own answer was `upstream`. Each of these runs as its own task, so
 #: the loop keeps answering `ping`. The config read/write messages stay on the serial
 #: path: they are fast, and `set_config` followed by `get_config` must keep its order.
-LOGIN_MESSAGE_TYPES = frozenset({
+CONFIG_SERVICE_MESSAGE_TYPES = frozenset({
     "login_start",
     "login_poll",
     "logout",
+    "list_machines",
+    "rename_machine",
+    "delete_machine",
 })
 
 # Windows TIME_WAIT retry: SO_EXCLUSIVEADDRUSE (the only anti-hijack option on
@@ -1362,6 +1366,8 @@ class EmrgServer:
         # from a refusal was to give up on the command).
         self._pending_approvals: dict[str, tuple[asyncio.Future, str]] = {}
         self._session_task_cwds: dict[str, str] = {}     # session_id → 运行中任务的 cwd
+        #: Chunks of an attachment being uploaded by a client (host, 2026-12-16), by the client's upload id.
+        self._attachment_uploads: dict[str, list[str]] = {}
         self._session_busy: dict[str, bool] = {}        # session_id → active task?
         # When the session's current turn actually began (epoch), or absent when
         # none is running. `turn_start` carries this instant, but it is a
@@ -1548,10 +1554,9 @@ class EmrgServer:
         # The relay link: this machine's presence on the account, and the tunnels through
         # it. `None` when this machine has never logged in — a fresh install runs exactly
         # as it did before, with no outbound connection and no roster.
-        self._relay = _relay_link_from_auth(self)
-        self._relay_task = (
-            asyncio.create_task(self._relay.run()) if self._relay is not None else None
-        )
+        self._relay = None
+        self._relay_task = None
+        self._start_relay_link()
 
         self._scheduler = TaskScheduler(self.identity)
         self._scheduler.load_and_start()
@@ -1788,6 +1793,34 @@ class EmrgServer:
             return
         self._config_service_error = kind
         logger.warning("no configuration from the service (%s)", exc)
+
+    def _start_relay_link(self) -> None:
+        """Bring up this machine's link to the account's relay, once.
+
+        `serve()` calls this at startup and a successful `login_poll` calls it again: the
+        link is built from the key file, and a login is the moment that file appears while
+        the daemon is already running. Without the second call a freshly logged-in machine
+        stayed off the account's roster until the daemon was restarted (measured
+        2026-12-15: the login succeeded at 22:32, `self._relay` stayed None, and the
+        sibling machine never listed this one).
+        """
+        if self._relay is not None:
+            return
+        link = _relay_link_from_auth(self)
+        if link is None:
+            return
+        self._relay = link
+        self._relay_task = asyncio.create_task(link.run())
+
+    async def _stop_relay_link(self) -> None:
+        """Take this machine off the roster once its token was revoked."""
+        link, task = self._relay, self._relay_task
+        self._relay = None
+        self._relay_task = None
+        if link is not None:
+            link.close()
+        if task is not None and not task.done():
+            task.cancel()
 
     async def _apply_active_profile(self) -> Optional["ApplyOutcome"]:
         """Ask the service which profile this machine runs, and apply it in place.
@@ -2394,7 +2427,7 @@ class EmrgServer:
                         logcontext.session_label.reset(_ctx_token)
                     continue
 
-                if data.get("type") in LOGIN_MESSAGE_TYPES:
+                if data.get("type") in CONFIG_SERVICE_MESSAGE_TYPES:
                     # These handlers wait on the config service (app.args.fun). Awaiting
                     # one here stops this loop reading the next frame, so a heartbeat
                     # `ping` sent meanwhile goes unanswered and the client drops the
@@ -3783,13 +3816,86 @@ class EmrgServer:
             await self._handle_list_sessions(Path(cwd), ws)
 
         elif msg_type == "list_machines":
-            # The account's other machines, as the relay last reported them: which are running,
-            # and what each published. No network call — the link keeps this cache.
+            # Every machine of this account: who is connected right now (the relay's own
+            # roster — being on it is what "online" means), and every machine that has ever
+            # logged in (the service's list, where a name lives and where a machine that is
+            # off still appears). The service is asked here; an install with no key file
+            # answers from the roster and `linked: false` rather than failing.
+            roster = {
+                str(m.get("machine_id")): m
+                for m in (self._relay.machines if self._relay is not None else [])
+                if isinstance(m, dict) and m.get("machine_id")
+            }
+            own = self._relay._machine_id if self._relay is not None else ""
+            known = await asyncio.to_thread(config_service.command_list_machines)
+            rows: list[dict] = []
+            seen: set[str] = set()
+            for row in known.get("machines") or []:
+                if not isinstance(row, dict):
+                    continue
+                machine_id = str(row.get("machine_id") or "")
+                if not machine_id:
+                    continue
+                seen.add(machine_id)
+                live = roster.get(machine_id) or {}
+                listing = live.get("listing") if isinstance(live, dict) else None
+                rows.append({
+                    "machine_id": machine_id,
+                    "name": str(row.get("name") or ""),
+                    "online": bool(live) or row.get("online") is True,
+                    # `listing` and `seen_seconds_ago` are the relay's own row, carried
+                    # through for the CLI printer and for the session count: one shape for
+                    # both readers rather than two spellings of "what this machine holds".
+                    "listing": listing if isinstance(listing, dict) else None,
+                    "seen_seconds_ago": live.get("seen_seconds_ago", 0)
+                    if isinstance(live, dict) else None,
+                    "sessions": len((listing or {}).get("sessions") or [])
+                    if isinstance(listing, dict) else 0,
+                    "this_machine": machine_id == own,
+                })
+            for machine_id, live in roster.items():
+                if machine_id in seen:
+                    continue
+                listing = live.get("listing")
+                rows.append({
+                    "machine_id": machine_id,
+                    "name": "",
+                    "online": True,
+                    "listing": listing if isinstance(listing, dict) else None,
+                    "seen_seconds_ago": live.get("seen_seconds_ago", 0)
+                    if isinstance(live, dict) else None,
+                    "sessions": len((listing or {}).get("sessions") or [])
+                    if isinstance(listing, dict) else 0,
+                    "this_machine": machine_id == own,
+                })
             await self._send(ws, {
                 "type": "machines",
-                "machines": self._relay.machines if self._relay is not None else [],
+                "machines": rows,
                 "linked": self._relay is not None,
+                "error": known.get("error"),
             })
+
+        elif msg_type == "rename_machine":
+            result = await asyncio.to_thread(
+                config_service.command_rename_machine,
+                msg.get("machine_id", ""),
+                msg.get("name", ""),
+            )
+            _log_config_command("rename_machine", result)
+            await self._send(ws, {"type": "machine_renamed", **result})
+
+        elif msg_type == "delete_machine":
+            result = await asyncio.to_thread(
+                config_service.command_delete_machine, msg.get("machine_id", "")
+            )
+            _log_config_command("delete_machine", result)
+            await self._send(ws, {"type": "machine_deleted", **result})
+            if result.get("ok") and str(msg.get("machine_id") or "") == (
+                self._relay._machine_id if self._relay is not None else ""
+            ):
+                # This machine just revoked its own token: the link has nothing left to
+                # carry, and leaving it up would keep the roster naming a dead key.
+                await self._stop_relay_link()
 
         elif msg_type == "list_all_sessions":
             # issue #2978: no `cwd` argument on purpose -- the register is the subject,
@@ -3965,6 +4071,11 @@ class EmrgServer:
             # the client pastes on its own machine, but the daemon that reads the file
             # for the turn is the one that owns the conversation.
             await self._handle_save_image(msg, ws)
+
+        elif msg_type == "save_attachment":
+            # Host, 2026-12-16: a file dropped into a remote session must land on the
+            # machine that owns the conversation — the turn reads the path there.
+            await self._handle_save_attachment(msg, ws)
 
         elif msg_type == "read_image":
             # The bytes of an image the session itself holds, for a client that
@@ -4343,11 +4454,17 @@ class EmrgServer:
                 # A login is the moment a machine stops being unconfigured, so the profile
                 # it selected is read and applied here rather than at a restart.
                 await self._apply_active_profile()
+                # The relay link is built from the key file too: a machine that logged in
+                # while the daemon was already running joins the account's roster now
+                # rather than at the next restart.
+                self._start_relay_link()
 
         elif msg_type == "logout":
             result = await asyncio.to_thread(config_service.command_logout)
             _log_config_command("logout", result)
             await self._send(ws, {"type": "logout_result", **result})
+            if result.get("ok"):
+                await self._stop_relay_link()
 
         elif msg_type == "cancel_queued":
             # Withdraw **one** queued message (issue #3204). Every removal path before
@@ -5728,12 +5845,22 @@ class EmrgServer:
         if req.images:
             user_record["images"] = req.images
         session.append_message(user_record)
-        await self._broadcast(session.session_id, {
+        # `content` rides along (host, 2026-12-16): the client that sent the message draws
+        # its own row before this frame arrives, but another client subscribed to the same
+        # session — a second window, or the GUI on the machine that owns a remote
+        # conversation — has no such row and showed only the assistant's stream. One frame
+        # carries what both need: the stamp for the sender's row and the text for every
+        # other subscriber.
+        user_frame: dict = {
             "type": "user_message",
             "request_id": req.id,
             "session_id": session.session_id,
             "timestamp": user_stamp,
-        })
+            "content": req.prompt,
+        }
+        if req.images:
+            user_frame["images"] = req.images
+        await self._broadcast(session.session_id, user_frame)
 
         user_content = self._build_user_content(req.prompt, req.images, self._active_choice().vision)
         messages: list[dict] = [
@@ -9387,6 +9514,102 @@ class EmrgServer:
             return Session.load(session_id, Path(base))
         except (OSError, ValueError):
             return None
+
+    async def _handle_save_attachment(self, msg: dict, ws) -> None:
+        """Store one attached file in the named session's own `files/` directory.
+
+        Host, 2026-12-16: dropping a file into a remote session saved it on the calling
+        machine under `<cwd>/.emrg/sessions/remote|…/files/…`, so the turn — which the
+        daemon that owns the conversation runs — read a path that does not exist there.
+        The bytes travel here in chunks (every socket between the machines caps one frame
+        at 16 MB), and the path answered is the one the message names.
+
+        Naming matches `attachment-save.js` on the GUI side: `<stem>_<hash8>[.ext]`, so the
+        same file attached twice is one file, and the label keeps the name a person knows.
+        """
+        session_id = msg.get("session_id") or ""
+        upload_id = msg.get("upload_id") or ""
+        if not isinstance(session_id, str) or not session_id:
+            await self._send(ws, {
+                "type": "attachment_saved",
+                "error": "save_attachment requires session_id",
+            })
+            return
+        if not isinstance(upload_id, str) or not upload_id:
+            await self._send(ws, {
+                "type": "attachment_saved",
+                "session_id": session_id,
+                "error": "save_attachment requires upload_id",
+            })
+            return
+        chunk = msg.get("chunk")
+        chunks = self._attachment_uploads.setdefault(upload_id, [])
+        if isinstance(chunk, str) and chunk:
+            chunks.append(chunk)
+        if msg.get("last") is not True:
+            await self._send(ws, {
+                "type": "attachment_saved",
+                "session_id": session_id,
+                "received": len(chunks),
+            })
+            return
+        data_b64 = "".join(self._attachment_uploads.pop(upload_id, []))
+        try:
+            raw = base64.b64decode(data_b64, validate=True)
+        except ValueError:
+            await self._send(ws, {
+                "type": "attachment_saved",
+                "session_id": session_id,
+                "error": "save_attachment: data is not valid base64",
+            })
+            return
+        session = self._session_for_image(session_id, str(msg.get("cwd") or ""))
+        if session is None:
+            await self._send(ws, {
+                "type": "attachment_saved",
+                "session_id": session_id,
+                "error": f"session {session_id} not found",
+            })
+            return
+        name = msg.get("name")
+        path = self._write_attachment(session, raw, name if isinstance(name, str) else "")
+        logger.info("attachment saved for %s: %s (%d bytes)", session_id, path, len(raw))
+        await self._send(ws, {
+            "type": "attachment_saved",
+            "session_id": session_id,
+            "path": path,
+            "bytes": len(raw),
+        })
+
+    @staticmethod
+    def _write_attachment(session: "Session", raw: bytes, name: str) -> str:
+        """Write one attachment into the session's `files/`, deduped by content."""
+        files_dir = session.dir_path / "files"
+        files_dir.mkdir(parents=True, exist_ok=True)
+        clean = "".join(c if (c.isalnum() or c in "._-") else "_" for c in (name or "file"))[:80]
+        clean = clean.rstrip("._") or "file"
+        stem, dot, ext = clean.partition(".")
+        digest = hashlib.blake2b(raw, digest_size=4).hexdigest()
+        suffix = f".{ext}" if dot and ext else ""
+        filename = f"{stem}_{digest}{suffix}"
+        target = files_dir / filename
+        # Ask the kind before writing (the rule the whole daemon follows): `exists()` is
+        # true for a FIFO there too, and a write that fell through to one would block this
+        # event loop until a reader appeared. A regular file with the same bytes is the
+        # dedup answer; anything else at that name sends the write to the next free name.
+        if target.exists() and _non_regular_kind(target) is None:
+            return str(target)
+        if target.exists():
+            counter = 1
+            while True:
+                target = files_dir / f"{stem}_{digest}_{counter}{suffix}"
+                if not target.exists():
+                    break
+                if _non_regular_kind(target) is None:
+                    return str(target)
+                counter += 1
+        target.write_bytes(raw)
+        return str(target)
 
     async def _handle_save_image(self, msg: dict, ws) -> None:
         """Store a pasted image in the named session's own `images/` directory.
