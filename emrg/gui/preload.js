@@ -43,6 +43,8 @@ const api = {
   // Windows 一键升级（宿主 2026-12-15）：下载当前 release 的安装器、校验 SHA-256 后
   // 静默安装；关闭旧版本和打开新版本由安装器完成。
   startWinUpgrade: (payload) => ipcRenderer.invoke("emrg:startWinUpgrade", payload),
+  // 宿主 2026-12-16：设置页「安装」按钮 —— Windows 下载安装器、macOS 装 pkg，都先校验 SHA-256。
+  installUpdate: (payload) => ipcRenderer.invoke("emrg:installUpdate", payload),
   restartDaemon: () => ipcRenderer.invoke("emrg:restartDaemon"),
   // 宿主 2026-12-16：设置 → 机器。列出本账号的全部机器，改名，删除（删除只让对方那台机器
   // 的 token 失效，它重新登录就回来）。

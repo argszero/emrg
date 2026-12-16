@@ -160,6 +160,11 @@ interface EmrgBridge {
    * with `ok: false` and a reason. Only a broken channel throws.
    */
   checkUpdate?(): Promise<UpdateCheckReading | null>;
+  /**
+   * Host, 2026-12-16: install the newer version (Windows silent installer, macOS pkg).
+   * `ok: false` means the install never started, and `error` says why.
+   */
+  installUpdate?(p: { tag: string; version: string }): Promise<{ ok?: boolean; error?: string; already?: boolean; version?: string; installer?: string } | null>;
 }
 
 function bridge(): EmrgBridge | undefined {
@@ -199,10 +204,22 @@ function VersionReading({
   reading,
   checking,
   onCheck,
+  installing = false,
+  installError = null,
+  installedVersion = null,
+  onInstall,
+  onRestart,
+  restarting = false,
 }: {
   reading: UpdateCheckReading | null;
   checking: boolean;
   onCheck: () => void;
+  installing?: boolean;
+  installError?: string | null;
+  installedVersion?: string | null;
+  onInstall?: () => void;
+  onRestart?: () => void;
+  restarting?: boolean;
 }) {
   const { t } = useI18n();
   const state = checking
@@ -239,14 +256,54 @@ function VersionReading({
           })}
         </div>
       ) : null}
-      <button
-        type="button"
-        data-testid="settings-check-update"
-        onClick={onCheck}
-        disabled={checking}
-      >
-        {checking ? t("settings.updateChecking") : t("settings.updateCheckBtn")}
-      </button>
+      {/* Host, 2026-12-16: the button had no `btn` class, so it read as another hint
+          line and the host could not tell it was clickable. Every control here now
+          carries the same class the rest of the settings page uses. */}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+        <button
+          type="button"
+          className="btn"
+          data-testid="settings-check-update"
+          onClick={onCheck}
+          disabled={checking || installing}
+        >
+          {checking ? t("settings.updateChecking") : t("settings.updateCheckBtn")}
+        </button>
+        {state === "newer" && onInstall && !installedVersion ? (
+          <button
+            type="button"
+            className="btn btn-primary"
+            data-testid="settings-install-update"
+            onClick={onInstall}
+            disabled={installing || checking}
+          >
+            {installing
+              ? t("settings.updateInstalling", { version: reading?.version ?? "" })
+              : t("settings.updateInstallBtn", { version: reading?.version ?? "" })}
+          </button>
+        ) : null}
+        {state === "newer" && installedVersion && onRestart ? (
+          <button
+            type="button"
+            className="btn btn-primary"
+            data-testid="settings-restart-after-install"
+            onClick={onRestart}
+            disabled={restarting}
+          >
+            {t("settings.updateRestartBtn")}
+          </button>
+        ) : null}
+      </div>
+      {state === "newer" && installedVersion ? (
+        <div className="hint" data-testid="about-update-installed" style={{ marginTop: 6 }}>
+          {t("settings.updateInstalledRestart", { version: installedVersion })}
+        </div>
+      ) : null}
+      {installError ? (
+        <div className="hint" data-testid="about-update-install-error" style={{ marginTop: 6 }}>
+          {t("settings.updateInstallFailed", { reason: installError })}
+        </div>
+      ) : null}
     </>
   );
 }
@@ -410,6 +467,10 @@ export function SettingsPanel({
   // 刚打开的窗口不必等宿主点一下才知道有没有新版，点过的则以这次按下的答案为准。
   const [pressReading, setPressReading] = useState<UpdateCheckReading | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  // 安装（宿主 2026-12-16）：查到新版本后的「安装」按钮，以及装完后的重启提示。
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [installError, setInstallError] = useState<string | null>(null);
+  const [installedVersion, setInstalledVersion] = useState<string | null>(null);
   // model 行内表单态（vanilla openModelForm/saveModelForm）
   const [formOpen, setFormOpen] = useState(false);
   const [editingName, setEditingName] = useState<string | null>(null);
@@ -911,6 +972,7 @@ export function SettingsPanel({
    *  从来不管宿主能不能知道。失败也是一种答案，所以按数据收下、照常渲染。 */
   async function handleCheckUpdate() {
     const b = bridge();
+    setInstallError(null);
     if (!b?.checkUpdate) {
       setPressReading(failedReading(t("settings.updateFailedNoChannel")));
       return;
@@ -923,6 +985,31 @@ export function SettingsPanel({
       setPressReading(failedReading(e instanceof Error ? e.message : String(e)));
     } finally {
       setCheckingUpdate(false);
+    }
+  }
+
+  /** 装新版本（宿主 2026-12-16）：主进程下载、核对 SHA-256 并安装，装完只差一次重启。 */
+  async function handleInstallUpdate() {
+    const reading = pressReading ?? latestRelease;
+    const b = bridge();
+    setInstallError(null);
+    if (!reading?.tag || !reading?.version) return;
+    if (!b?.installUpdate) {
+      setInstallError(t("settings.updateFailedNoChannel"));
+      return;
+    }
+    setInstallingUpdate(true);
+    try {
+      const res = await b.installUpdate({ tag: reading.tag, version: reading.version });
+      if (!res || res.ok === false) {
+        setInstallError((res && res.error) || "unknown");
+        return;
+      }
+      setInstalledVersion(res.version || reading.version);
+    } catch (e) {
+      setInstallError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setInstallingUpdate(false);
     }
   }
 
@@ -1426,6 +1513,12 @@ export function SettingsPanel({
                 reading={pressReading ?? latestRelease}
                 checking={checkingUpdate}
                 onCheck={() => void handleCheckUpdate()}
+                installing={installingUpdate}
+                installError={installError}
+                installedVersion={installedVersion}
+                onInstall={() => void handleInstallUpdate()}
+                onRestart={() => void handleRestartDaemon()}
+                restarting={restarting}
               />
             </div>
             <div className="settings-group">
@@ -1433,6 +1526,7 @@ export function SettingsPanel({
               <div className="hint">{t("settings.daemonRestartDesc")}</div>
               <button
                 type="button"
+                className="btn"
                 data-testid="settings-restart-daemon"
                 onClick={() => void handleRestartDaemon()}
                 disabled={restarting}

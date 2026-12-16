@@ -17,7 +17,7 @@ const { parse: parseToml } = require("smol-toml");
 const { generateSessionId, isSessionId, pickSessionCwd, installedPython, installedPythonPath } = require("./daemon_client");
 // Windows 一键升级的纯判断（宿主 2026-12-15）：挑哪个资产、校验哪个摘要、给安装器哪些
 // 参数都住在这个模块里（test/win-upgrade.test.js 真执行它）；这里只做下载、校验、启动。
-const { releaseApiUrl, pickInstallerAsset, installerArgs, installerPath, sha256File } = require("./win-upgrade");
+const { releaseApiUrl, pickInstallerAsset, pickMacPkgAsset, installerArgs, installerPath, sha256File } = require("./win-upgrade");
 // 附件落盘的名字与写盘（宿主 2026-12-04T10:05:35）：这个文件不被单测执行，所以判断住在
 // 那个纯模块里，这里只接 IPC。
 const { saveFromPath: saveAttachmentFromPath, saveFromBase64: saveAttachment } = require("./attachment-save");
@@ -227,6 +227,8 @@ function main() {
   // 这台机器上的界面能不能自己把新版本装上（宿主 2026-12-15）：只有 Windows 安装版能。
   // 源码模式没有可覆盖的安装目录，别的平台没有这一个安装器，两者都不该弹点得动的按钮。
   const SELF_UPDATE = process.platform === "win32" && app.isPackaged;
+  // macOS 安装版同样能自己装：release 里有 pkg，装进当前用户 home（宿主 2026-12-16）。
+  const MAC_SELF_INSTALL = process.platform === "darwin" && app.isPackaged;
   const HEARTBEAT_MS = 15_000;
   // P4（rant 15:07:19）：跨项目打开的会话状态——sid → {projectName, projectPath,
   // lastActive}。写盘防抖 1s（打开/关闭/切换时更新，镜像 rant 设计）。
@@ -1213,11 +1215,8 @@ function main() {
     // 版本由安装器的 PrepareToInstall（stop_all.py）关掉，新版本由 [Run] 拉起来。
     // 失败一律作为数据返回：下载不动、摘要不符、release 里没有 Windows 安装器都是
     // 「升级没有开始」，旧版本还在跑，界面据此把原因说给宿主听。
-    ipcMain.handle("emrg:startWinUpgrade", async (_e, payload) => {
-      if (!SELF_UPDATE) return { ok: false, error: "This build cannot install an update by itself." };
+    async function runWinUpgrade(tag, version) {
       if (winUpgradeLaunched) return { ok: false, already: true };
-      const tag = typeof payload?.tag === "string" ? payload.tag.trim() : "";
-      if (!/^v\d+[\w.+-]*$/.test(tag)) return { ok: false, error: "No release tag was given." };
       winUpgradeLaunched = true;
       const dir = path.join(os.tmpdir(), `emrg-upgrade-${tag}`);
       const logPath = path.join(dir, "install.log");
@@ -1225,10 +1224,7 @@ function main() {
         cleanupOldUpgradeDirs();
         fs.mkdirSync(dir, { recursive: true });
         const release = await httpsGetJson(releaseApiUrl(tag));
-        const asset = pickInstallerAsset(
-          release,
-          typeof payload?.version === "string" ? payload.version : "",
-        );
+        const asset = pickInstallerAsset(release, version);
         if (!asset) throw new Error(`Release ${tag} has no Windows installer.`);
         if (!asset.url) throw new Error(`Release ${tag} gives no download link for ${asset.name}.`);
         if (!asset.sha256) {
@@ -1256,6 +1252,71 @@ function main() {
         logger.warn(`[gui] win upgrade failed: ${e.message}`);
         return { ok: false, error: e.message };
       }
+    }
+
+    ipcMain.handle("emrg:startWinUpgrade", async (_e, payload) => {
+      if (!SELF_UPDATE) return { ok: false, error: "This build cannot install an update by itself." };
+      const tag = typeof payload?.tag === "string" ? payload.tag.trim() : "";
+      if (!/^v\d+[\w.+-]*$/.test(tag)) return { ok: false, error: "No release tag was given." };
+      return runWinUpgrade(tag, typeof payload?.version === "string" ? payload.version : "");
+    });
+
+    // 宿主 2026-12-16：设置页的「安装」按钮。macOS 上走的是同一件事最轻的一段 ——
+    // 取 release 的 macos pkg、核对 SHA-256，再用 installer 装进当前用户 home（pkg 本身
+    // 就是 currentUserHome 域：payload 落到 ~/.emrg/global/install，postinstall 把
+    // EMRG.app 放进 ~/Applications）。装完磁盘上的版本已经比正在跑的进程新，收尾是一次
+    // 重启（emrg:restartDaemon 那条链）。
+    async function runMacUpgrade(tag, version) {
+      const dir = path.join(os.tmpdir(), `emrg-upgrade-${tag}`);
+      try {
+        cleanupOldUpgradeDirs();
+        fs.mkdirSync(dir, { recursive: true });
+        const release = await httpsGetJson(releaseApiUrl(tag));
+        const asset = pickMacPkgAsset(release, version);
+        if (!asset) throw new Error(`Release ${tag} has no macOS installer.`);
+        if (!asset.url) throw new Error(`Release ${tag} gives no download link for ${asset.name}.`);
+        if (!asset.sha256) {
+          throw new Error(`Release ${tag} publishes no SHA-256 for ${asset.name}; the download cannot be trusted.`);
+        }
+        const pkg = installerPath(dir, asset.name);
+        await downloadToFile(asset.url, pkg);
+        const got = await sha256File(pkg);
+        if (got !== asset.sha256) {
+          try { fs.rmSync(pkg, { force: true }); } catch { /* ignore */ }
+          throw new Error("The downloaded installer did not match the published SHA-256.");
+        }
+        const out = await new Promise((resolve) => {
+          const child = spawn(
+            "/usr/sbin/installer",
+            ["-pkg", pkg, "-target", "CurrentUserHomeDirectory"],
+            { stdio: ["ignore", "pipe", "pipe"] },
+          );
+          let text = "";
+          child.stdout.on("data", (d) => { text += String(d); });
+          child.stderr.on("data", (d) => { text += String(d); });
+          child.once("error", (e) => resolve({ code: -1, text: e.message }));
+          child.once("close", (code) => resolve({ code, text }));
+        });
+        if (out.code !== 0) {
+          throw new Error(out.text.trim().slice(-400) || `installer exited ${out.code}`);
+        }
+        logger.info(`[gui] mac upgrade installed: ${tag} (${asset.name})`);
+        return { ok: true, version, installer: asset.name };
+      } catch (e) {
+        logger.warn(`[gui] mac upgrade failed: ${e.message}`);
+        return { ok: false, error: e.message };
+      }
+    }
+
+    // 宿主 2026-12-16：一条通道给两个平台 —— Windows 交给下载好的安装器，macOS 用 pkg。
+    // 两者都先核对 GitHub 发布的 SHA-256；返回 ok:false 就是「还没开始」，界面照实说。
+    ipcMain.handle("emrg:installUpdate", async (_e, payload) => {
+      const tag = typeof payload?.tag === "string" ? payload.tag.trim() : "";
+      if (!/^v\d+[\w.+-]*$/.test(tag)) return { ok: false, error: "No release tag was given." };
+      const version = typeof payload?.version === "string" ? payload.version : "";
+      if (SELF_UPDATE) return runWinUpgrade(tag, version);
+      if (MAC_SELF_INSTALL) return runMacUpgrade(tag, version);
+      return { ok: false, error: "This build cannot install an update by itself." };
     });
 
     ipcMain.handle("emrg:listFiles", async (_e, { path: p } = {}) => {

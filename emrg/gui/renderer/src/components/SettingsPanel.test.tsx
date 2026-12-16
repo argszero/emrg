@@ -664,6 +664,58 @@ describe("SettingsPanel — version reading (issue #3212)", () => {
     );
     expect(screen.getByTestId("about-update").textContent).toContain("no such channel");
   });
+  it("offers an install button when a newer version is found, then a restart prompt once installed", async () => {
+    const checkUpdate = vi
+      .fn()
+      .mockResolvedValue(reading({ tag: "v0.3.79", version: "0.3.79", isNewer: true }));
+    const installUpdate = vi.fn().mockResolvedValue({ ok: true, version: "0.3.79" });
+    const restartDaemon = vi.fn().mockResolvedValue({ ok: true });
+    setup({ checkUpdate, installUpdate, restartDaemon }, { version: "0.3.78" });
+    fireEvent.click(screen.getByTestId("settings-tab-about"));
+
+    fireEvent.click(screen.getByTestId("settings-check-update"));
+    await waitFor(() => expect(screen.getByTestId("settings-install-update")).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId("settings-install-update"));
+    await waitFor(() =>
+      expect(installUpdate).toHaveBeenCalledWith({ tag: "v0.3.79", version: "0.3.79" }),
+    );
+    await waitFor(() => expect(screen.getByTestId("about-update-installed")).toBeTruthy());
+    expect(screen.getByTestId("about-update-installed").textContent).toContain("0.3.79");
+    expect(screen.queryByTestId("settings-install-update")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("settings-restart-after-install"));
+    expect(restartDaemon).toHaveBeenCalled();
+  });
+
+  it("says why an install did not start and keeps the install button", async () => {
+    const checkUpdate = vi
+      .fn()
+      .mockResolvedValue(reading({ tag: "v0.3.79", version: "0.3.79", isNewer: true }));
+    const installUpdate = vi.fn().mockResolvedValue({ ok: false, error: "no SHA-256 published" });
+    setup({ checkUpdate, installUpdate }, { version: "0.3.78" });
+    fireEvent.click(screen.getByTestId("settings-tab-about"));
+
+    fireEvent.click(screen.getByTestId("settings-check-update"));
+    await waitFor(() => expect(screen.getByTestId("settings-install-update")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("settings-install-update"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("about-update-install-error").textContent).toContain(
+        "no SHA-256 published",
+      ),
+    );
+    expect(screen.queryByTestId("about-update-installed")).toBeNull();
+    expect(screen.getByTestId("settings-install-update")).toBeTruthy();
+  });
+
+  it("the check and restart controls are buttons with the btn class, not hint text (host, 2026-12-16)", () => {
+    setup({}, { version: "0.3.78" });
+    fireEvent.click(screen.getByTestId("settings-tab-about"));
+    expect(screen.getByTestId("settings-check-update").className).toContain("btn");
+    expect(screen.getByTestId("settings-restart-daemon").className).toContain("btn");
+  });
+
 });
 
 // ── 配置字段的控件（issue #3221）──────────────────────────────────────────────
