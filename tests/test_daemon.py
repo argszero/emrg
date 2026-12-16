@@ -8,6 +8,7 @@ evolution infrastructure stays operational.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -6080,6 +6081,60 @@ def _drive_read_loop(monkeypatch, tmp_path, frames: list[dict]) -> list[dict]:
     return socket.sent
 
 
+class _SlowClosingSocket(_FakeSocket):
+    """A socket whose stream ends a moment after the last frame.
+
+    `_FakeSocket` raises `ConnectionClosed` on the very next `recv`, so a handler the
+    read loop started as a task would be cancelled in the disconnect cleanup before it
+    could answer. A real client stays connected while it waits for its command; this
+    gives the in-flight handler that same moment.
+    """
+
+    async def recv(self) -> str:
+        if self._frames:
+            return self._frames.pop(0)
+        await asyncio.sleep(0.5)
+        from websockets.exceptions import ConnectionClosed
+        raise ConnectionClosed(None, None)
+
+
+def test_a_ping_is_answered_while_a_config_command_waits_on_the_service(
+    tmp_path, monkeypatch
+):
+    """The read loop keeps reading while `login_poll` waits on app.args.fun.
+
+    Measured 2026-12-15 on the host's Mac: the service's GitHub call was failing and
+    `login_poll` retried for the whole 25 s budget while `_handle_client` sat in it,
+    so the GUI's heartbeat `ping` went unanswered past its 3 s pong bound. The GUI
+    dropped the connection every 18 s and the login screen kept saying `unreachable`.
+    """
+    asked: list[str] = []
+
+    def slow_login_poll(device_code):
+        asked.append(device_code)
+        threading.Event().wait(0.3)
+        return {"ok": False, "kind": "upstream"}
+
+    monkeypatch.setattr(daemon_mod.config_service, "command_login_poll", slow_login_poll)
+    server = _make_server()
+    server._auth_token = "test-token"
+    socket = _SlowClosingSocket([
+        {"type": "auth", "token": "test-token"},
+        {"type": "login_poll", "device_code": "dc"},
+        {"type": "ping"},
+    ])
+
+    asyncio.run(server._handle_client(socket))
+
+    types = [frame.get("type") for frame in socket.sent]
+    assert asked == ["dc"], asked
+    assert "pong" in types, types
+    assert "login_poll_result" in types, types
+    assert types.index("pong") < types.index("login_poll_result"), types
+    answer = next(f for f in socket.sent if f.get("type") == "login_poll_result")
+    assert answer["kind"] == "upstream", answer
+
+
 def test_delete_session_refuses_an_id_that_is_not_one_component(tmp_path):
     """A refused delete leaves the agent alone and says so in a frame."""
     agent = _agent_with_a_neighbour(tmp_path)
@@ -6592,3 +6647,193 @@ def test_set_config_dispatch_passes_the_keys_the_client_named(monkeypatch):
     # The keys travel as sent, and no revision rides along: nothing on the service refuses a
     # write for being stale (design §07), so a save carries no version at all.
     assert seen["payload"] == payload
+
+
+# ── session images by command: `save_image` / `read_image` (host report, 2026-12-15) ──
+#
+# The client pastes on its own machine, but the daemon that opens the file for the turn is
+# the one that owns the conversation. A remote session's cwd is the *other* machine's path,
+# so the client's own `mkdir` failed with ENOENT and the picture never landed anywhere (the
+# GUI log read `mkdir 'C:\Users\...\sessions\remote|.../images'`). These two channels are
+# that paste and that display, and their boundary is the session's own `images/` directory:
+# a tunnel that can show a picture must not become a way to read any file.
+
+
+def _image_session(server, tmp_path, session_id="s_261215_0101_add1e5t"):
+    """A session on disk, so an image command has somewhere to land."""
+    return server._get_or_create_session(session_id, tmp_path, register=False)
+
+
+def _save_image(session_id, tmp_path, data: bytes, **extra) -> dict:
+    msg = {
+        "type": "save_image",
+        "session_id": session_id,
+        "cwd": str(tmp_path),
+        "data": base64.b64encode(data).decode("ascii"),
+        "label": "shot",
+        "mime": "image/png",
+    }
+    msg.update(extra)
+    return msg
+
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+
+
+def test_save_image_lands_in_the_sessions_own_images_directory(tmp_path):
+    """The answer names a file on *this* machine, holding the bytes that were sent.
+
+    The client that pastes has no way to build this path: the cwd is this machine's, and
+    the client is on another one. So the daemon builds it, and the path it answers is the
+    one a later message names.
+    """
+    server = _make_server()
+    session = _image_session(server, tmp_path)
+
+    frames = _drive(server, _save_image("s_261215_0101_add1e5t", tmp_path, PNG_BYTES))
+
+    assert len(frames) == 1, frames
+    frame = frames[0]
+    assert frame["type"] == "image_saved"
+    assert "error" not in frame, frame
+    saved = Path(frame["path"])
+    assert saved.parent == session.images_dir
+    assert saved.read_bytes() == PNG_BYTES
+    assert frame["mime"] == "image/png"
+
+    # Same bytes again: one file, the same path — `Session.save_image`'s dedup, unchanged.
+    again = _drive(server, _save_image("s_261215_0101_add1e5t", tmp_path, PNG_BYTES))[0]
+    assert again["path"] == frame["path"]
+    assert len(list(session.images_dir.iterdir())) == 1
+
+
+def test_save_image_refuses_a_session_this_machine_does_not_hold(tmp_path):
+    """No session here means an error, never an empty conversation born from a paste."""
+    server = _make_server()
+
+    frames = _drive(server, _save_image("s_261215_0101_n0such01", tmp_path, PNG_BYTES))
+
+    assert len(frames) == 1, frames
+    assert frames[0]["type"] == "image_saved"
+    assert "error" in frames[0], frames[0]
+    assert "path" not in frames[0]
+    assert not (tmp_path / ".emrg" / "sessions" / "s_261215_0101_n0such01").exists(), (
+        "an image command must not create the session directory it could not find"
+    )
+
+
+def test_save_image_refuses_an_unsupported_type_rather_than_storing_a_liar(tmp_path):
+    """Image type and kind are the same rule for a client and for the daemon (issue #3098)."""
+    server = _make_server()
+    _image_session(server, tmp_path)
+
+    frames = _drive(server, _save_image("s_261215_0101_add1e5t", tmp_path, PNG_BYTES, mime="application/pdf"))
+
+    assert frames[0]["type"] == "image_saved"
+    assert "error" in frames[0], frames[0]
+    assert not (tmp_path / ".emrg" / "sessions" / "s_261215_0101_add1e5t" / "images").exists() or (
+        list((tmp_path / ".emrg" / "sessions" / "s_261215_0101_add1e5t" / "images").iterdir()) == []
+    )
+
+
+def test_read_image_answers_the_bytes_of_the_sessions_own_image(tmp_path):
+    """The display half: a client drawing a message recorded on another machine."""
+    server = _make_server()
+    session = _image_session(server, tmp_path)
+    saved = _drive(server, _save_image("s_261215_0101_add1e5t", tmp_path, PNG_BYTES))[0]["path"]
+
+    frames = _drive(server, {
+        "type": "read_image",
+        "session_id": "s_261215_0101_add1e5t",
+        "cwd": str(tmp_path),
+        "path": saved,
+    })
+
+    assert len(frames) == 1, frames
+    frame = frames[0]
+    assert frame["type"] == "image_content"
+    assert "error" not in frame, frame
+    assert base64.b64decode(frame["data"]) == PNG_BYTES
+    assert frame["mime"] == "image/png"
+    assert frame["path"] == saved
+
+
+def test_read_image_refuses_anything_but_the_sessions_own_images(tmp_path):
+    """The boundary: a tunnel that can show a picture reads no file it was not handed."""
+    server = _make_server()
+    session = _image_session(server, tmp_path)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("not for the far side", encoding="utf-8")
+
+    for target in (secret, session.images_dir.parent / "meta.json", tmp_path / "nope.png"):
+        frames = _drive(server, {
+            "type": "read_image",
+            "session_id": "s_261215_0101_add1e5t",
+            "cwd": str(tmp_path),
+            "path": str(target),
+        })
+        assert len(frames) == 1, frames
+        frame = frames[0]
+        assert frame["type"] == "image_content"
+        assert "error" in frame, (target, frame)
+        assert "data" not in frame, (target, frame)
+
+
+# ── a dropped file in a remote session: `save_attachment` (host, 2026-12-16) ──
+#
+# A file dropped into a remote conversation was stored on the calling machine under
+# `<cwd>/.emrg/sessions/remote|…/files/…`, so the turn — run by the daemon that owns the
+# conversation — read a path that does not exist there. The bytes now travel to that daemon
+# in chunks, and the path it answers is the one the message names.
+
+
+def _save_attachment(
+    session_id, tmp_path, data: bytes, name: str = "thesis.docx", upload_id: str = "u1", last: bool = True,
+) -> dict:
+    return {
+        "type": "save_attachment",
+        "session_id": session_id,
+        "cwd": str(tmp_path),
+        "upload_id": upload_id,
+        "name": name,
+        "chunk": base64.b64encode(data).decode("ascii"),
+        "last": last,
+    }
+
+
+def test_save_attachment_lands_in_the_sessions_own_files_directory(tmp_path):
+    server = _make_server()
+    session = _image_session(server, tmp_path, "s_261216_0930_att0ch01")
+
+    frames = _drive(server, _save_attachment("s_261216_0930_att0ch01", tmp_path, b"hello"))
+
+    assert len(frames) == 1, frames
+    frame = frames[0]
+    assert frame["type"] == "attachment_saved"
+    assert "error" not in frame, frame
+    saved = Path(frame["path"])
+    assert saved.parent == session.dir_path / "files"
+    assert saved.read_bytes() == b"hello"
+    assert saved.name.startswith("thesis_") and saved.name.endswith(".docx")
+    assert frame["bytes"] == 5
+
+
+def test_save_attachment_joins_its_chunks_and_dedupes_the_same_bytes(tmp_path):
+    server = _make_server()
+    sid = "s_261216_0930_att0ch02"
+    _image_session(server, tmp_path, sid)
+
+    first = _drive(server, _save_attachment(sid, tmp_path, b"abc", upload_id="u2", last=False))
+    assert first[0]["type"] == "attachment_saved" and "error" not in first[0], first
+    second = _drive(server, _save_attachment(sid, tmp_path, b"def", upload_id="u2", last=True))
+    saved = Path(second[0]["path"])
+    assert saved.read_bytes() == b"abcdef"
+    again = _drive(server, _save_attachment(sid, tmp_path, b"abcdef", upload_id="u3"))
+    assert again[0]["path"] == second[0]["path"]
+
+
+def test_save_attachment_refuses_a_session_this_machine_does_not_hold(tmp_path):
+    server = _make_server()
+    frames = _drive(server, _save_attachment("s_261216_0930_n0such01", tmp_path, b"x"))
+    assert frames[0]["type"] == "attachment_saved"
+    assert "not found" in frames[0]["error"], frames[0]

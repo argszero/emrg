@@ -17,6 +17,8 @@ const { generateSessionId, isSessionId, pickSessionCwd, installedPython, install
 // 附件落盘的名字与写盘（宿主 2026-12-04T10:05:35）：这个文件不被单测执行，所以判断住在
 // 那个纯模块里，这里只接 IPC。
 const { saveFromPath: saveAttachmentFromPath, saveFromBase64: saveAttachment } = require("./attachment-save");
+// 宿主 2026-12-15：远程会话的图片落在会话所在的那台机器上，本机只留一份用来显示的副本。
+const { createRemoteImages, isRemoteSessionId, saveAttachment: sendRemoteAttachment } = require("./remote-image");
 const settingsStore = require("./settings_store.js");
 const { ConnManager } = require("./conn-manager");
 const {
@@ -70,6 +72,28 @@ if (!app.requestSingleInstanceLock()) {
 
 function main() {
   const logger = createLogger();
+  const remoteImages = createRemoteImages({
+    cacheRoot: path.join(os.homedir(), ".emrg", "global", "remote-images"),
+    logger,
+  });
+  /**
+   * 宿主 2026-12-16：远程会话里拖进来的文件发到拥有该会话的那台机器，记录里写它答回的路径。
+   * 字节走会话自己的连接（隧道），不落本机。
+   */
+  async function forwardAttachmentToRemote(sessionId, buf, name) {
+    let conn = connManager?.get(sessionId);
+    if (!conn || !conn.connected) {
+      conn = await openSession(sessionId, resolveSessionCwd(sessionId) || DEFAULT_CWD, { resume: false });
+    }
+    const saved = await sendRemoteAttachment({
+      sessionId,
+      data: buf,
+      name,
+      sendCommand: (type, body) => conn.sendCommandAndWait(type, body, 60000),
+    });
+    logger.info(`[gui:saveAttachment] sid=${sessionId} remote ${path.basename(saved.path)} (${saved.bytes} bytes)`);
+    return saved;
+  }
   let win = null;
   let connManager = null; // P2（rant 15:07:19）：连接管理器 = daemon 生命周期唯一 owner
   // Rant 2026-08-20T16:03:31：GUI"工作目录"概念已删除——无项目上下文时的兜底 cwd 固定为 home。
@@ -443,6 +467,11 @@ function main() {
       // record of what happened to which session could not be reconstructed from the
       // log at all.
       logger.info(`[gui:send] sid=${sessionId} chars=${text.length} images=${Array.isArray(images) ? images.length : 0}`);
+      // 宿主 2026-12-15：远程会话的图，记录里写的是那台机器上的路径（那条消息就是那边的
+      // daemon 读的）；界面手里是本机副本的路径（`emrg:saveImage` 给它的那条），发出去之前换回去。
+      const recordImages = Array.isArray(images)
+        ? images.map((it) => ({ ...it, path: remoteImages.recordPathFor(it.path) }))
+        : images ?? null;
       markSessionActive(sessionId); // P4：发送 = 会话活动 → lastActive + 持久化
       let rid;
       try {
@@ -450,7 +479,7 @@ function main() {
         // Rant 2026-08-20T18:18：sandbox 档位（read-only / workspace-write / danger-full-access）
         // G65：conn.sendTask 内部标记 ownStream（每连接独立锁）
         // rant 2026-09-02T15:23:53：images 透传（daemon_client.sendTask 早已支持）
-        rid = conn.sendTask({ sessionId, cwd: sessionCwd, prompt: text, requestId, sandbox, images: images ?? null });
+        rid = conn.sendTask({ sessionId, cwd: sessionCwd, prompt: text, requestId, sandbox, images: recordImages });
       } catch (e) {
         conn._releaseOwnStream(); // sendTask 抛异常（ws.send 失败）→ 释放锁，防 G65 锁泄漏
         throw e;
@@ -510,6 +539,27 @@ function main() {
       if (!ext) refuse(`unsupported image type ${mm[1].toLowerCase()}`);
       const buf = Buffer.from(data, "base64");
       if (buf.length === 0) refuse("invalid image data");
+      // 宿主 2026-12-15「打开 remote session 后无法粘贴图片」：远程会话的 cwd 是另一台机器
+      // 的路径，`sessionSubdir` 拼出的目录本机建不出来（日志里就是那条
+      // `mkdir 'C:\Users\...\sessions\remote|.../images'` → ENOENT），而真正读这张图的是
+      // 拥有该会话的 daemon。所以字节交给它落盘，本机只留一份用来显示的副本。
+      if (isRemoteSessionId(sessionId)) {
+        const conn = connManager?.get(sessionId) || activeConn();
+        if (!conn || !conn.connected) refuse("daemon not connected");
+        try {
+          const saved = await remoteImages.save({
+            sessionId,
+            data,
+            label,
+            mime: `image/${mm[1].toLowerCase()}`,
+            sendCommand: (type, body) => conn.sendCommandAndWait(type, body, 20000),
+          });
+          logger.info(`[gui:saveImage] sid=${sessionId} remote, local copy ${path.basename(saved.path)} (${buf.length} bytes)`);
+          return saved;
+        } catch (e) {
+          refuse(e && e.message ? e.message : String(e));
+        }
+      }
       const imagesDir = sessionSubdir(sessionId, "images");
       fs.mkdirSync(imagesDir, { recursive: true });
       // 文件名字面清洗镜像 TUI safe_label（. 保留以便 .png 类后缀友好，去尾部 ._）
@@ -543,6 +593,15 @@ function main() {
       if (typeof data !== "string" || !data) refuse("no file data reached the main process");
       if (typeof name !== "string" || !name || name.length > 200) refuse("invalid file name");
       if (mime !== undefined && (typeof mime !== "string" || mime.length > 200)) refuse("invalid mime");
+      // 宿主 2026-12-16：远程会话的附件存到拥有它的那台机器（见 remote-image.js 的
+      // saveAttachment），本机不写这份字节。
+      if (isRemoteSessionId(sessionId)) {
+        try {
+          return await forwardAttachmentToRemote(sessionId, Buffer.from(data, "base64"), name);
+        } catch (e) {
+          refuse(e && e.message ? e.message : String(e));
+        }
+      }
       let saved;
       try {
         saved = saveAttachment({ data, dir: sessionSubdir(sessionId, "files"), name });
@@ -566,6 +625,24 @@ function main() {
       if (typeof src !== "string" || !src || !path.isAbsolute(src)) refuse("no file path for this attachment");
       if (name !== undefined && (typeof name !== "string" || name.length > 200)) refuse("invalid file name");
       if (mime !== undefined && (typeof mime !== "string" || mime.length > 200)) refuse("invalid mime");
+      // 宿主 2026-12-16：远程会话里拖进来的文件发给那台机器。此前它按本机路径存进
+      // `<cwd>/.emrg/sessions/remote|…/files/`，跑这一轮的 daemon 在另一台机器上，
+      // 读到的是 No such file or directory。
+      if (isRemoteSessionId(sessionId)) {
+        let buf;
+        try {
+          const st = fs.statSync(src);
+          if (!st.isFile()) refuse("not a regular file");
+          buf = fs.readFileSync(src);
+        } catch (e) {
+          refuse(e && e.code === "ENOENT" ? `the file is gone from disk: ${path.basename(src)}` : String(e && e.message ? e.message : e));
+        }
+        try {
+          return await forwardAttachmentToRemote(sessionId, buf, name || path.basename(src));
+        } catch (e) {
+          refuse(e && e.message ? e.message : String(e));
+        }
+      }
       let saved;
       try {
         saved = saveAttachmentFromPath({ src, dir: sessionSubdir(sessionId, "files"), name });
@@ -728,7 +805,14 @@ function main() {
       // 本地索引读不到才轮到它 —— 三者都没有就交 null 给 daemon 回 not_found，
       // 绝不隐式回退 homedir（那正是幽灵会话的来源）。
       const asked = await askSessionCwd(sessionId, projectPath || DEFAULT_CWD);
-      const targetPath = asked || projectPath || resolveSessionCwd(sessionId);
+      // 宿主 2026-12-16：远程会话的目录在另一台机器上，本机查不到是常态 —
+      // `resolve_session_cwd` 超时（3 秒）或本地索引里没有 `remote|…` 这一行时它就是
+      // null，而 `touchOpenSession` 会拿它拼路径（`path.basename(null)` →
+      // `ERR_INVALID_ARG_TYPE`），于是切换整个失败。对端的目录由隧道自己填
+      // （`TunnelSocket._with_cwd`），空串就够；本地会话仍交 null —— 那是让 daemon
+      // 回 not_found 的既有契约，不回退 homedir。
+      const found = asked || projectPath || resolveSessionCwd(sessionId);
+      const targetPath = found || (isRemoteSessionId(sessionId) ? "" : null);
       logger.info(`[gui:switch] openSession start sid=${sessionId} targetPath=${targetPath} asked=${asked}`);
       try {
         await openSession(sessionId, targetPath); // 打开（新）会话连接 + resume_session 自动订阅
@@ -871,7 +955,14 @@ function main() {
       if (includeRecords != null) payload.include_records = includeRecords;
       if (beforeIndex != null) payload.before_index = beforeIndex;
       const frame = await requireConn().sendCommandAndWait("list_history", payload, 5000);
-      return { messages: frame.messages || [], hasMore: !!frame.has_more };
+      // 宿主 2026-12-15：远程会话的历史图片记在那台机器上，本机打不开——取回字节写进缓存，
+      // 每条的 `images[].path` 换成这台机器的副本路径，渲染层照旧画 `file://` 路径。
+      const messages = await remoteImages.localize({
+        sessionId,
+        messages: frame.messages || [],
+        sendCommand: (type, body) => requireConn().sendCommandAndWait(type, body, 20000),
+      });
+      return { messages, hasMore: !!frame.has_more };
     });
 
     ipcMain.handle("emrg:listInputHistory", async (_e, { sessionId } = {}) => {
@@ -1023,6 +1114,11 @@ function main() {
     // 让树去说「路径不存在」而不是由这里假装知道。
     ipcMain.handle("emrg:sessionRoots", async (_e, { sessionId } = {}) => {
       if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      // 宿主 2026-12-16：远程会话的目录在另一台机器上。这里曾经按本机路径去算它的会话目录，
+      // 于是右栏的目录树去 `list_files` 一个不存在的 Linux 路径（或一个 Windows 路径被本地
+      // daemon 判成「不是绝对路径」），屏幕上就是「加载历史失败 / path must be absolute」。
+      // 那两棵树本来也没有本机路径可显示——回答「没有」，不再编一个。
+      if (isRemoteSessionId(sessionId)) return { agentRoot: null, sessionRoot: null };
       let cwd = resolveSessionCwd(sessionId);
       if (!cwd) cwd = await askSessionCwd(sessionId, DEFAULT_CWD);
       if (!cwd) return { agentRoot: null, sessionRoot: null };
@@ -1400,6 +1496,38 @@ function main() {
     // channels read and edit that section and nothing else. `set_mcp` answers with
     // the same `mcp_status` frame it broadcasts, so the renderer redraws from the
     // daemon's answer rather than from its own click.
+    // 宿主 2026-12-16：设置 → 机器。三条命令都走 daemon（配置服务的凭据只在 daemon 手里），
+    // 本层只把帧交回去。
+    ipcMain.handle("emrg:listMachines", async () => {
+      const frame = await requireConn().sendCommandAndWait("list_machines", {}, 12000);
+      return {
+        machines: frame.machines || [],
+        linked: frame.linked !== false,
+        error: frame.error || null,
+      };
+    });
+
+    ipcMain.handle("emrg:renameMachine", async (_e, { machineId, name } = {}) => {
+      if (typeof machineId !== "string" || !machineId) throw new Error("invalid machine_id");
+      if (typeof name !== "string") throw new Error("invalid name");
+      const frame = await requireConn().sendCommandAndWait(
+        "rename_machine",
+        { machine_id: machineId, name: name.trim() },
+        12000,
+      );
+      return { ok: frame.ok === true, error: frame.error || null, kind: frame.kind || null };
+    });
+
+    ipcMain.handle("emrg:deleteMachine", async (_e, { machineId } = {}) => {
+      if (typeof machineId !== "string" || !machineId) throw new Error("invalid machine_id");
+      const frame = await requireConn().sendCommandAndWait(
+        "delete_machine",
+        { machine_id: machineId },
+        12000,
+      );
+      return { ok: frame.ok === true, error: frame.error || null, kind: frame.kind || null };
+    });
+
     ipcMain.handle("emrg:getMcp", async () => {
       const frame = await requireConn().sendCommandAndWait("get_mcp", {}, 5000);
       return { enabled: frame.enabled !== false, servers: frame.servers || [] };
@@ -2001,6 +2129,8 @@ function main() {
     broadcastOpenSessions();
     // 跨项目标题（rant 12:01:44）：异步拉该会话所在项目列表取 title——
     // 找到则 v.title = s.title 并广播（失败/无 title → 保持 undefined → 侧边栏 sid 兜底）
+    // 没有路径就没有可问的目录（远程会话的 cwd 在另一台机器上，见 projectNameOf）。
+    if (!projectPath) return;
     listSessions(projectPath)
       .then((sessions) => {
         const v = openSessions.get(sid);

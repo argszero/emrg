@@ -214,3 +214,30 @@ test("搜索浮层的取数不带 cwd，也不兜 DEFAULT_CWD（issue #2978 的�
   const one = stripComments(handlerRegion(source, "listAgentSessions"));
   assert.match(one, /\bcwd\b/, "对照：单个 agent 的取数确实带 cwd");
 });
+
+// ── host, 2026-12-16: switching to a remote session threw on a missing cwd (issue #3406) ──
+
+test("projectNameOf 对空路径答空名，不把 null 交给 path.basename", () => {
+  // #3399 把 projectNameOf 搬进了 gui-state.js：守卫跟着函数走。
+  const gs = fs.readFileSync(path.join(__dirname, "..", "gui-state.js"), "utf8");
+  const at = gs.indexOf("function projectNameOf(projectPath)");
+  assert.notStrictEqual(at, -1, "gui-state.js must define projectNameOf");
+  const body = gs.slice(at, gs.indexOf("\n}", at) + 2);
+  assert.ok(
+    /String\(projectPath \|\| ""\)/.test(body) || /!projectPath\) return "";/.test(body),
+    `projectNameOf must answer an empty name for a missing path — path.basename(null) throws: ${body}`,
+  );
+  assert.ok(
+    !/path\.basename\(projectPath\)/.test(body),
+    `projectNameOf must not hand a missing path to path.basename: ${body}`,
+  );
+});
+
+test("switchSession 给远程会话一个空目录而不是 null（issue #3406）", () => {
+  const region = handlerRegion(source, "switchSession");
+  assert.ok(
+    region.includes('isRemoteSessionId(sessionId) ? "" : null'),
+    "a remote session's directory is the other machine's: the switch must answer an empty cwd " +
+      "rather than null when nothing local resolves",
+  );
+});

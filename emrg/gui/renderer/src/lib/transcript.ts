@@ -281,8 +281,11 @@ export interface TranscriptStore {
   /**
    * 给 `rid` 那一行用户消息补上 daemon 的时刻。找不到该行（例如别的客户端发的消息）
    * 就什么也不做 —— 绝不退化成「给最后一行盖章」。
+   *
+   * 答出有没有这一行（宿主 2026-12-16）：认领成功是 true，没有那一行是 false —— 调用方
+   * 据此决定要不要把帧里带的正文补成一行（另一台机器上的 GUI 发起的消息，本机没有乐观行）。
    */
-  stampUserMessage(rid: string, timestamp?: string | null, sid?: string | null): void;
+  stampUserMessage(rid: string, timestamp?: string | null, sid?: string | null): boolean;
   /**
    * 把 `rid` 那一行标成「排队中，第 N 位」，或传 `null` 撤销这个标记（issue #3204）。
    * 位置只来自 daemon 的队列帧；找不到该行就什么也不做 —— 与 `stampUserMessage` 同一条
@@ -801,7 +804,7 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
       });
     },
     stampUserMessage: (rid, timestamp, sid) => {
-      if (!rid || !timestamp) return;
+      if (!rid || !timestamp) return false;
       const s = st(sid);
       // 从后往前找：同一个 rid 只可能有一行，但重发过的行可能重复，取最近的那一行。
       for (let i = s.entries.length - 1; i >= 0; i--) {
@@ -811,10 +814,11 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
             e.timestamp = timestamp;
             touchEntry(e);
           });
-          return;
+          return true;
         }
       }
       // 找不到就不动：`st(sid)` 已经在上面建过桶，不该为了补一个时刻而触发一次渲染。
+      return false;
     },
     setQueuedPosition: (rid, position, sid) => {
       if (!rid) return;

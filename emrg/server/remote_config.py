@@ -470,6 +470,7 @@ def _send_login(
     timeout: float,
     json_body: Optional[dict] = None,
     what: str = "",
+    headers: Optional[dict[str, str]] = None,
 ) -> httpx.Response:
     """One login request, obeying the service's own "try again" until the budget is spent.
 
@@ -501,6 +502,7 @@ def _send_login(
                 url,
                 client=client,
                 timeout=min(LOGIN_ATTEMPT_TIMEOUT, max(deadline - time.monotonic(), 1.0)),
+                headers=headers,
                 json_body=json_body,
             )
         except RemoteConfigError as exc:
@@ -833,6 +835,7 @@ def request_device_code(
         timeout=timeout,
         json_body={},
         what="device/code",
+        headers={MACHINE_HEADER: _machine_id_for_login()},
     )
     if response.status_code == 503:
         raise RemoteConfigError("not_enabled", status=503, detail=response.text[:200])
@@ -887,6 +890,7 @@ def poll_device_token(
         timeout=timeout,
         json_body={"device_code": device_code},
         what="device/token",
+        headers={MACHINE_HEADER: _machine_id_for_login()},
     )
     if response.status_code == 200:
         body = _json_object(response, what="POST device/token")
