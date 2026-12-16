@@ -25,9 +25,18 @@ export interface SessionInfo {
   [k: string]: unknown;
 }
 
+/** 远程会话的 id 形状（`emrg/server/relay.py`）：`remote|<machine>|<session>`。 */
+export function shortSessionId(sid: string): string {
+  if (!sid.startsWith("remote|")) return sid;
+  const rest = sid.slice("remote|".length);
+  const bar = rest.indexOf("|");
+  if (bar === -1) return rest;
+  return `${rest.slice(0, bar).slice(0, 8)}/${rest.slice(bar + 1)}`;
+}
+
 /** 会话条目统一格式：有标题显示 agent/title，无标题显示 agent/id（rant 2026-08-20T22:04:57）。 */
 export function sessionLabel(agent: string, title: string, sid: string): string {
-  return title ? `${agent}/${title}` : `${agent}/${sid}`;
+  return title ? `${agent}/${title}` : `${agent}/${shortSessionId(sid)}`;
 }
 
 /**

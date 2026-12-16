@@ -22,6 +22,7 @@ const { createRemoteImages, isRemoteSessionId, saveAttachment: sendRemoteAttachm
 const settingsStore = require("./settings_store.js");
 const { ConnManager } = require("./conn-manager");
 const {
+  projectNameOf,
   guiStatePath,
   sanitizeOpenSessions,
   restorableOpenSessions,
@@ -2087,13 +2088,6 @@ function main() {
   }
 
   // ── P4 openSessions 簿记 + gui_state.json 持久化 ──────────────────
-
-  function projectNameOf(projectPath) {
-    // 没有路径就没有名字：`path.basename(null)` 抛 `ERR_INVALID_ARG_TYPE`，而远程会话
-    // 的 cwd 查不到时 projectPath 就是空（宿主 2026-12-16）。
-    if (typeof projectPath !== "string" || !projectPath) return "";
-    return path.basename(projectPath) || projectPath;
-  }
 
   // 记录/刷新一个打开会话（复用连接、恢复重开、recoverAll 均刷新）
   // issue #3022：数组顺序就是侧边栏顺序，Map 的插入顺序照着它重建。

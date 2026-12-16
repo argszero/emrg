@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const {
+  projectNameOf,
   guiStatePath,
   sanitizeOpenSessions,
   restorableOpenSessions,
@@ -216,6 +217,16 @@ test("gui-state: 拖出来的顺序原样落地，没点名的一律按原相对
     ["a", "c", "b"],
     "an unknown sid is skipped, not left as a hole",
   );
+});
+
+test("gui-state: 项目名取路径最后一段，POSIX 与 Windows 反斜杠路径都切（宿主 2026-12-15T21:03）", () => {
+  assert.strictEqual(projectNameOf("/Users/argszero/.emrg/global/evolution/emrg"), "emrg");
+  assert.strictEqual(
+    projectNameOf("C:\\Users\\Administrator\\.emrg\\global\\evolution\\emrg"),
+    "emrg",
+  );
+  assert.strictEqual(projectNameOf("C:\\"), "C:");
+  assert.strictEqual(projectNameOf(""), "");
 });
 
 test("gui-state: 顺序与打开时刻写盘再读回来一模一样（issue #3022）", () => {
