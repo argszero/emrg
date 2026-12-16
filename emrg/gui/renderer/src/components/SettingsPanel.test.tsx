@@ -887,6 +887,67 @@ describe("SettingsPanel — config fields (issue #3221)", () => {
     expect(screen.queryByTestId("settings-profile-create")).toBeNull();
   });
 
+  it("deletes a non-active configuration after confirm, and never offers it for the active one", async () => {
+    const configState = vi.fn().mockResolvedValue({
+      ok: true,
+      kind: "",
+      loggedIn: true,
+      login: "pm25coder",
+      active: "default",
+      profiles: [
+        { name: "default", rev: 1 },
+        { name: "work", rev: 2 },
+      ],
+      keyConfigured: true,
+    });
+    const configDeleteProfile = vi.fn().mockResolvedValue({ ok: true, deleted: "work" });
+    setup({ configState, configDeleteProfile });
+
+    await waitFor(() => expect(screen.getByTestId("settings-profile-work")).toBeTruthy());
+    // the active one has no delete control: it is the configuration this machine runs on
+    expect(screen.queryByTestId("settings-profile-delete-default")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("settings-profile-delete-work"));
+    await waitFor(() => expect(screen.getByTestId("confirm-ok")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("confirm-ok"));
+
+    await waitFor(() => expect(configDeleteProfile).toHaveBeenCalledTimes(1));
+    expect(configDeleteProfile.mock.calls[0][0]).toEqual({ name: "work" });
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-profile-msg").textContent).toBe(
+        EN_DICT["settings.profileDeleted"].replace("{name}", "work"),
+      ),
+    );
+  });
+
+  it("says why a delete was refused (a machine still uses that profile)", async () => {
+    const configState = vi.fn().mockResolvedValue({
+      ok: true,
+      kind: "",
+      loggedIn: true,
+      login: "pm25coder",
+      active: "default",
+      profiles: [
+        { name: "default", rev: 1 },
+        { name: "work", rev: 2 },
+      ],
+      keyConfigured: true,
+    });
+    const configDeleteProfile = vi.fn().mockResolvedValue({ ok: false, kind: "in_use" });
+    setup({ configState, configDeleteProfile });
+
+    await waitFor(() => expect(screen.getByTestId("settings-profile-delete-work")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("settings-profile-delete-work"));
+    await waitFor(() => expect(screen.getByTestId("confirm-ok")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("confirm-ok"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-profile-msg").textContent).toBe(
+        EN_DICT["settings.profileDeleteFailed"].replace("{kind}", "in_use"),
+      ),
+    );
+  });
+
   it("says this build has no configuration channel, instead of a control that does nothing", async () => {
     setup({ configState: undefined });
     await waitFor(() =>

@@ -2139,6 +2139,17 @@ function main() {
       return { ok: true, active: plan.profile, created: plan.create };
     });
 
+    // Host, 2026-12-16: the settings page creates profiles but could not delete one.
+    // The service refuses the profile a machine is using (409, kind "in_use"), and the
+    // answer is data either way — the page shows the reason.
+    ipcMain.handle("emrg:configDeleteProfile", async (_e, { name } = {}) => {
+      if (typeof name !== "string" || !name.trim()) return { ok: false, kind: "bad_request" };
+      const frame = await configCommand("delete_profile", { name: name.trim() }, 20000);
+      if (!frame || frame.ok === false) return { ok: false, kind: (frame && frame.kind) || "unreachable" };
+      logger.info(`[gui:config] delete name=${name.trim()}`);
+      return { ok: true, deleted: frame.deleted || name.trim() };
+    });
+
     ipcMain.handle("emrg:configSaveKey", async (_e, { apiKey } = {}) => {
       if (typeof apiKey !== "string" || !apiKey.trim()) return { ok: false, kind: "bad_request" };
       const read = await settingsRead();

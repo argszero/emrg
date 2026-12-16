@@ -156,6 +156,8 @@ const api = {
   copyText: (payload) => ipcRenderer.invoke("emrg:copyText", payload),
   configSwitchProfile: (payload) => ipcRenderer.invoke("emrg:configSwitchProfile", payload),
   configCreateProfile: (payload) => ipcRenderer.invoke("emrg:configCreateProfile", payload),
+  // 宿主 2026-12-16：设置页删除一个配置；服务端拒绝「正在被某台机器用着」的那个。
+  configDeleteProfile: (payload) => ipcRenderer.invoke("emrg:configDeleteProfile", payload),
   configSaveKey: (payload) => ipcRenderer.invoke("emrg:configSaveKey", payload),
   configLogout: () => ipcRenderer.invoke("emrg:configLogout"),
   cancel: (sessionId) => ipcRenderer.invoke("emrg:cancel", sessionId),
