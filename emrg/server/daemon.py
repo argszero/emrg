@@ -9590,10 +9590,25 @@ class EmrgServer:
         clean = clean.rstrip("._") or "file"
         stem, dot, ext = clean.partition(".")
         digest = hashlib.blake2b(raw, digest_size=4).hexdigest()
-        filename = f"{stem}_{digest}.{ext}" if dot and ext else f"{clean}_{digest}"
+        suffix = f".{ext}" if dot and ext else ""
+        filename = f"{stem}_{digest}{suffix}"
         target = files_dir / filename
-        if not target.exists():
-            target.write_bytes(raw)
+        # Ask the kind before writing (the rule the whole daemon follows): `exists()` is
+        # true for a FIFO there too, and a write that fell through to one would block this
+        # event loop until a reader appeared. A regular file with the same bytes is the
+        # dedup answer; anything else at that name sends the write to the next free name.
+        if target.exists() and _non_regular_kind(target) is None:
+            return str(target)
+        if target.exists():
+            counter = 1
+            while True:
+                target = files_dir / f"{stem}_{digest}_{counter}{suffix}"
+                if not target.exists():
+                    break
+                if _non_regular_kind(target) is None:
+                    return str(target)
+                counter += 1
+        target.write_bytes(raw)
         return str(target)
 
     async def _handle_save_image(self, msg: dict, ws) -> None:
