@@ -336,7 +336,10 @@ def test_a_frame_incoming_gets_its_session_id_back_and_a_neighbours_frame_is_dro
     tunnel._ws = _Remote()
     _run(tunnel.pump())
 
-    assert len(client.sent) == 1, client.sent
+    # The stream ended, so the client is also told it is over (host, 2026-12-16); the
+    # neighbour frame is still dropped.
+    streamed = [f for f in client.sent if f.get("type") != "disconnected"]
+    assert len(streamed) == 1, client.sent
     assert client.sent[0]["session_id"] == "remote|m-1|s_9", (
         "the client keys its state by the prefixed id, and a bare one would create a second "
         f"entry for one conversation — {client.sent[0]}"
@@ -530,3 +533,56 @@ def test_a_login_while_running_starts_the_relay_link(monkeypatch):
     assert link is not None and len(made) == 1, "one login must bring up exactly one link"
     assert task is not None
     assert link.closed is True
+
+
+# ── 9. a tunnel that ended tells the client, and the next frame dials again ──
+# (host, 2026-12-16: a remote turn finished on its own machine while the local GUI
+# stayed on "running" — the service restarted, the tunnel carrying the stream died, and
+# nothing ever told the client the stream was over)
+
+
+def test_a_tunnel_that_ends_tells_its_client_the_stream_is_over():
+    client = _FakeWS()
+    tunnel = relay_mod.ClientTunnel(machine="m-1", session="s_9", client_ws=client)
+
+    async def _frames():
+        yield json.dumps({"type": "delta", "session_id": "s_9", "content": "hi"})
+        # then the connection goes away — the generator ends, as a closed socket's does
+
+    class _Remote:
+        def __aiter__(self):
+            return _frames()
+
+        async def close(self):
+            return None
+
+    tunnel._ws = _Remote()
+    _run(tunnel.pump())
+
+    kinds = [f.get("type") for f in client.sent]
+    assert kinds == ["delta", "disconnected"], client.sent
+    last = client.sent[-1]
+    assert last["session_id"] == "remote|m-1|s_9", (
+        "a client keys its busy state by the prefixed id; a bare one would clear "
+        f"nothing — {last}"
+    )
+
+
+def test_a_dead_tunnel_is_forgotten_so_the_next_frame_dials_again():
+    tunnels = relay_mod.ClientTunnels()
+    client = _FakeWS()
+    tunnel = relay_mod.ClientTunnel(machine="m-1", session="s_9", client_ws=client)
+    key = relay_mod.remote_session_id("m-1", "s_9")
+    tunnels._by_client[id(client)] = {key: tunnel}
+    assert tunnels.get(client, key) is None, (
+        "a tunnel with no connection left must not be handed back: its forward does "
+        "nothing and its replies never arrive"
+    )
+    assert key not in tunnels._by_client[id(client)]
+
+
+def test_forward_says_when_it_could_not_send():
+    tunnel = relay_mod.ClientTunnel(machine="m-1", session="s_9", client_ws=_FakeWS())
+    assert _run(tunnel.forward({"type": "task", "session_id": "remote|m-1|s_9"})) is False, (
+        "a tunnel with no connection must report the failure, not drop the frame in silence"
+    )
