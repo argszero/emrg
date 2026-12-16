@@ -804,7 +804,14 @@ function main() {
       // 本地索引读不到才轮到它 —— 三者都没有就交 null 给 daemon 回 not_found，
       // 绝不隐式回退 homedir（那正是幽灵会话的来源）。
       const asked = await askSessionCwd(sessionId, projectPath || DEFAULT_CWD);
-      const targetPath = asked || projectPath || resolveSessionCwd(sessionId);
+      // 宿主 2026-12-16：远程会话的目录在另一台机器上，本机查不到是常态 —
+      // `resolve_session_cwd` 超时（3 秒）或本地索引里没有 `remote|…` 这一行时它就是
+      // null，而 `touchOpenSession` 会拿它拼路径（`path.basename(null)` →
+      // `ERR_INVALID_ARG_TYPE`），于是切换整个失败。对端的目录由隧道自己填
+      // （`TunnelSocket._with_cwd`），空串就够；本地会话仍交 null —— 那是让 daemon
+      // 回 not_found 的既有契约，不回退 homedir。
+      const found = asked || projectPath || resolveSessionCwd(sessionId);
+      const targetPath = found || (isRemoteSessionId(sessionId) ? "" : null);
       logger.info(`[gui:switch] openSession start sid=${sessionId} targetPath=${targetPath} asked=${asked}`);
       try {
         await openSession(sessionId, targetPath); // 打开（新）会话连接 + resume_session 自动订阅
@@ -2082,6 +2089,9 @@ function main() {
   // ── P4 openSessions 簿记 + gui_state.json 持久化 ──────────────────
 
   function projectNameOf(projectPath) {
+    // 没有路径就没有名字：`path.basename(null)` 抛 `ERR_INVALID_ARG_TYPE`，而远程会话
+    // 的 cwd 查不到时 projectPath 就是空（宿主 2026-12-16）。
+    if (typeof projectPath !== "string" || !projectPath) return "";
     return path.basename(projectPath) || projectPath;
   }
 
@@ -2125,6 +2135,8 @@ function main() {
     broadcastOpenSessions();
     // 跨项目标题（rant 12:01:44）：异步拉该会话所在项目列表取 title——
     // 找到则 v.title = s.title 并广播（失败/无 title → 保持 undefined → 侧边栏 sid 兜底）
+    // 没有路径就没有可问的目录（远程会话的 cwd 在另一台机器上，见 projectNameOf）。
+    if (!projectPath) return;
     listSessions(projectPath)
       .then((sessions) => {
         const v = openSessions.get(sid);
