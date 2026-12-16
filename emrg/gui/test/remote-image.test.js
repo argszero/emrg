@@ -191,3 +191,35 @@ test("localize：取不回来的那张原样留下，其余历史照常返回", 
   // 失败不留半个缓存文件
   assert.equal(fs.existsSync(cachedPathFor(cacheRoot, REMOTE_PATH)), false);
 });
+
+// ── 5. 拖进远程会话的文件：字节发到拥有它的那台机器（宿主 2026-12-16） ──────────
+
+const { saveAttachment } = require("../remote-image");
+
+test("saveAttachment：一个文件按片发完，答回那台机器上的路径", async () => {
+  const sent = [];
+  const remotePath = "C:\\Users\\Administrator\\.emrg\\sessions\\s_1\\files\\doc_ab12cd34.docx";
+  const sendCommand = async (type, body) => {
+    sent.push({ type, body });
+    return body.last ? { type: "attachment_saved", path: remotePath, bytes: 7 } : { type: "attachment_saved", received: sent.length };
+  };
+  const bytes = Buffer.alloc(10, 1);
+  const saved = await saveAttachment({ sessionId: REMOTE_SID, data: bytes, name: "doc.docx", sendCommand, chunkBytes: 4 });
+  assert.equal(saved.path, remotePath);
+  assert.equal(saved.bytes, 10);
+  assert.deepEqual(sent.map((s) => s.type), ["save_attachment", "save_attachment", "save_attachment"]);
+  // 每次都是同一个 upload_id，只有最后一片 last=true，字节拼回去是原样
+  assert.equal(new Set(sent.map((s) => s.body.upload_id)).size, 1);
+  assert.deepEqual(sent.map((s) => s.body.last), [false, false, true]);
+  assert.deepEqual(Buffer.concat(sent.map((s) => Buffer.from(s.body.chunk, "base64"))), bytes);
+  assert.equal(sent[0].body.name, "doc.docx");
+  assert.equal(sent[0].body.session_id, REMOTE_SID);
+});
+
+test("saveAttachment：那台机器拒绝时抛出它的原因，不返回假路径", async () => {
+  const sendCommand = async () => ({ type: "attachment_saved", error: "session s_1 not found" });
+  await assert.rejects(
+    () => saveAttachment({ sessionId: REMOTE_SID, data: Buffer.from("x"), name: "a.txt", sendCommand }),
+    /session s_1 not found/,
+  );
+});

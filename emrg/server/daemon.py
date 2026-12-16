@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -1365,6 +1366,8 @@ class EmrgServer:
         # from a refusal was to give up on the command).
         self._pending_approvals: dict[str, tuple[asyncio.Future, str]] = {}
         self._session_task_cwds: dict[str, str] = {}     # session_id → 运行中任务的 cwd
+        #: Chunks of an attachment being uploaded by a client (host, 2026-12-16), by the client's upload id.
+        self._attachment_uploads: dict[str, list[str]] = {}
         self._session_busy: dict[str, bool] = {}        # session_id → active task?
         # When the session's current turn actually began (epoch), or absent when
         # none is running. `turn_start` carries this instant, but it is a
@@ -4068,6 +4071,11 @@ class EmrgServer:
             # the client pastes on its own machine, but the daemon that reads the file
             # for the turn is the one that owns the conversation.
             await self._handle_save_image(msg, ws)
+
+        elif msg_type == "save_attachment":
+            # Host, 2026-12-16: a file dropped into a remote session must land on the
+            # machine that owns the conversation — the turn reads the path there.
+            await self._handle_save_attachment(msg, ws)
 
         elif msg_type == "read_image":
             # The bytes of an image the session itself holds, for a client that
@@ -9506,6 +9514,87 @@ class EmrgServer:
             return Session.load(session_id, Path(base))
         except (OSError, ValueError):
             return None
+
+    async def _handle_save_attachment(self, msg: dict, ws) -> None:
+        """Store one attached file in the named session's own `files/` directory.
+
+        Host, 2026-12-16: dropping a file into a remote session saved it on the calling
+        machine under `<cwd>/.emrg/sessions/remote|…/files/…`, so the turn — which the
+        daemon that owns the conversation runs — read a path that does not exist there.
+        The bytes travel here in chunks (every socket between the machines caps one frame
+        at 16 MB), and the path answered is the one the message names.
+
+        Naming matches `attachment-save.js` on the GUI side: `<stem>_<hash8>[.ext]`, so the
+        same file attached twice is one file, and the label keeps the name a person knows.
+        """
+        session_id = msg.get("session_id") or ""
+        upload_id = msg.get("upload_id") or ""
+        if not isinstance(session_id, str) or not session_id:
+            await self._send(ws, {
+                "type": "attachment_saved",
+                "error": "save_attachment requires session_id",
+            })
+            return
+        if not isinstance(upload_id, str) or not upload_id:
+            await self._send(ws, {
+                "type": "attachment_saved",
+                "session_id": session_id,
+                "error": "save_attachment requires upload_id",
+            })
+            return
+        chunk = msg.get("chunk")
+        chunks = self._attachment_uploads.setdefault(upload_id, [])
+        if isinstance(chunk, str) and chunk:
+            chunks.append(chunk)
+        if msg.get("last") is not True:
+            await self._send(ws, {
+                "type": "attachment_saved",
+                "session_id": session_id,
+                "received": len(chunks),
+            })
+            return
+        data_b64 = "".join(self._attachment_uploads.pop(upload_id, []))
+        try:
+            raw = base64.b64decode(data_b64, validate=True)
+        except ValueError:
+            await self._send(ws, {
+                "type": "attachment_saved",
+                "session_id": session_id,
+                "error": "save_attachment: data is not valid base64",
+            })
+            return
+        session = self._session_for_image(session_id, str(msg.get("cwd") or ""))
+        if session is None:
+            await self._send(ws, {
+                "type": "attachment_saved",
+                "session_id": session_id,
+                "error": f"session {session_id} not found",
+            })
+            return
+        name = msg.get("name")
+        path = self._write_attachment(session, raw, name if isinstance(name, str) else "")
+        logger.info("attachment saved for %s: %s (%d bytes)", session_id, path, len(raw))
+        await self._send(ws, {
+            "type": "attachment_saved",
+            "session_id": session_id,
+            "path": path,
+            "bytes": len(raw),
+        })
+
+    @staticmethod
+    def _write_attachment(session: "Session", raw: bytes, name: str) -> str:
+        """Write one attachment into the session's `files/`, deduped by content."""
+        files_dir = session.dir_path / "files"
+        files_dir.mkdir(parents=True, exist_ok=True)
+        clean = "".join(c if (c.isalnum() or c in "._-") else "_" for c in (name or "file"))[:80]
+        clean = clean.rstrip("._") or "file"
+        stem, dot, ext = clean.partition(".")
+        digest = hashlib.blake2b(raw, digest_size=4).hexdigest()
+        filename = f"{stem}_{digest}.{ext}" if dot and ext else f"{clean}_{digest}"
+        target = files_dir / filename
+        if not target.exists():
+            target.write_bytes(raw)
+        return str(target)
 
     async def _handle_save_image(self, msg: dict, ws) -> None:
         """Store a pasted image in the named session's own `images/` directory.

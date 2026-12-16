@@ -252,6 +252,9 @@ const RESPONSE_TYPES = {
   // （daemon.py read_image → image_content）。缺这两行，客户端会按命令名等回包。
   save_image: "image_saved",
   read_image: "image_content",
+  // Host, 2026-12-16: a dropped file in a remote session travels to the daemon that
+  // owns the conversation in chunks (`save_attachment` → `attachment_saved`).
+  save_attachment: "attachment_saved",
   // rant 2026-08-12T18:23:15 P2/P3：任务 + 自定义类型 CRUD（daemon.py task_create 等）
   task_create: "task_result",
   task_update: "task_result",
