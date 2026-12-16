@@ -81,11 +81,34 @@ function sha256File(filePath) {
   });
 }
 
+/**
+ * 某个 release 里的 macOS 安装包，或 null（宿主 2026-12-16）。
+ *
+ * 先找名字与版本都对得上的那一个（`EMRG-<version>-macos-arm64.pkg`），找不到再退到
+ * 同 release 里任意 `*-macos-*.pkg`；Windows 的 exe、zip、别的平台资产一律不看。
+ */
+function pickMacPkgAsset(release, version) {
+  const assets = Array.isArray(release && release.assets) ? release.assets : [];
+  const named = (n) => n && typeof n.name === "string";
+  const want = version ? `EMRG-${version}-macos-arm64.pkg` : "";
+  const hit =
+    (want && assets.find((a) => named(a) && a.name === want)) ||
+    assets.find((a) => named(a) && /-macos-[A-Za-z0-9_]+\.pkg$/i.test(a.name));
+  if (!hit) return null;
+  return {
+    name: hit.name,
+    url: typeof hit.browser_download_url === "string" ? hit.browser_download_url : "",
+    size: Number.isFinite(hit.size) ? hit.size : 0,
+    sha256: parseDigest(hit.digest),
+  };
+}
+
 module.exports = {
   HASH_CHUNK,
   releaseApiUrl,
   parseDigest,
   pickInstallerAsset,
+  pickMacPkgAsset,
   installerArgs,
   installerPath,
   sha256File,

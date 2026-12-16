@@ -18,6 +18,7 @@ const {
   releaseApiUrl,
   parseDigest,
   pickInstallerAsset,
+  pickMacPkgAsset,
   installerArgs,
   installerPath,
   sha256File,
@@ -72,6 +73,24 @@ test("pickInstallerAsset prefers the asset named for the version, else any windo
   assert.strictEqual(undigested.size, 0);
 });
 
+test("pickMacPkgAsset picks the version's macos pkg and refuses another platform's asset", () => {
+  const digest = "sha256:" + "d".repeat(64);
+  const release = {
+    assets: [
+      { name: "EMRG-0.4.0-windows-x64.exe", browser_download_url: "https://x/a.exe", size: 1, digest },
+      { name: "EMRG-0.4.0-macos-arm64.pkg", browser_download_url: "https://x/a.pkg", size: 9, digest },
+    ],
+  };
+  assert.deepStrictEqual(pickMacPkgAsset(release, "0.4.0"), {
+    name: "EMRG-0.4.0-macos-arm64.pkg",
+    url: "https://x/a.pkg",
+    size: 9,
+    sha256: "d".repeat(64),
+  });
+  // No pkg at all: null, not the Windows installer — a mac install must never run an exe.
+  assert.strictEqual(pickMacPkgAsset({ assets: [release.assets[0]] }, "0.4.0"), null);
+});
+
 test("installerArgs is a silent, no-restart install with a log file", () => {
   const args = installerArgs("C:\\Temp\\emrg-upgrade\\install.log");
   assert.ok(args.includes("/VERYSILENT"));
@@ -111,4 +130,8 @@ test("main.js wires the upgrade channel to the pure module and the installer han
   assert.match(main, /sha256File\(/);
   assert.match(main, /installerArgs\(/);
   assert.match(main, /sendToRenderer\("update_available"/);
+  // Host, 2026-12-16: the Settings install button on both platforms.
+  assert.match(main, /ipcMain\.handle\("emrg:installUpdate"/);
+  assert.match(main, /pickMacPkgAsset\(/);
+  assert.match(main, /"\/usr\/sbin\/installer"/);
 });
