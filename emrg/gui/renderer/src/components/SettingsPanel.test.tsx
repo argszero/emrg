@@ -53,6 +53,7 @@ function setup(
     version?: string;
     evolutionCount?: number | null;
     latestRelease?: Record<string, unknown> | null;
+    onOpenSession?: (sid: string) => void;
   } = {},
 ) {
   const { bridge, calls } = mockEmrg(over);
@@ -61,6 +62,7 @@ function setup(
       <SettingsPanel
         version={props.version}
         evolutionCount={props.evolutionCount}
+        onOpenSession={props.onOpenSession}
         latestRelease={
           props.latestRelease
             ? {
@@ -686,6 +688,37 @@ describe("SettingsPanel — version reading (issue #3212)", () => {
 
     fireEvent.click(screen.getByTestId("settings-restart-after-install"));
     expect(restartDaemon).toHaveBeenCalled();
+  });
+
+  it("opens the emrg-upgrade session once the install succeeds (host, 2026-12-16)", async () => {
+    const checkUpdate = vi
+      .fn()
+      .mockResolvedValue(reading({ tag: "v0.4.4", version: "0.4.4", isNewer: true }));
+    const installUpdate = vi.fn().mockResolvedValue({ ok: true, version: "0.4.4" });
+    const onOpenSession = vi.fn();
+    setup({ checkUpdate, installUpdate }, { version: "0.4.2", onOpenSession });
+    fireEvent.click(screen.getByTestId("settings-tab-about"));
+
+    fireEvent.click(screen.getByTestId("settings-check-update"));
+    await waitFor(() => expect(screen.getByTestId("settings-install-update")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("settings-install-update"));
+
+    await waitFor(() => expect(onOpenSession).toHaveBeenCalledWith("emrg-upgrade"));
+  });
+
+  it("does not open a session when the install did not start", async () => {
+    const checkUpdate = vi
+      .fn()
+      .mockResolvedValue(reading({ tag: "v0.4.4", version: "0.4.4", isNewer: true }));
+    const installUpdate = vi.fn().mockResolvedValue({ ok: false, error: "no SHA-256 published" });
+    const onOpenSession = vi.fn();
+    setup({ checkUpdate, installUpdate }, { version: "0.4.2", onOpenSession });
+    fireEvent.click(screen.getByTestId("settings-tab-about"));
+    fireEvent.click(screen.getByTestId("settings-check-update"));
+    await waitFor(() => expect(screen.getByTestId("settings-install-update")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("settings-install-update"));
+    await waitFor(() => expect(screen.getByTestId("about-update-install-error")).toBeTruthy());
+    expect(onOpenSession).not.toHaveBeenCalled();
   });
 
   it("says why an install did not start and keeps the install button", async () => {

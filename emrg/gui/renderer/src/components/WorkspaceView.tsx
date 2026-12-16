@@ -58,6 +58,8 @@ export interface WorkspaceViewProps {
   onSwitch?: (view: WorkspaceViewId) => void;
   /** 设置面板关于 tab 数据（Shell appState 注入，Batch 5 slice 6） */
   version?: string;
+  /** Host, 2026-12-16: open a session by id (Settings → install opens emrg-upgrade). */
+  onOpenSession?: (sid: string) => void;
   /** The daemon's last on-demand release reading (issue #3212); null = not asked. */
   latestRelease?: UpdateCheckReading | null;
   evolutionCount?: number | null;
@@ -99,6 +101,7 @@ export function WorkspaceView({
   version,
   latestRelease = null,
   evolutionCount,
+  onOpenSession,
   onSelectAgentSession,
   onViewAgentSessions,
   onAddAgent,
@@ -365,6 +368,7 @@ export function WorkspaceView({
           version={version}
           latestRelease={latestRelease}
           evolutionCount={evolutionCount}
+          onOpenSession={onOpenSession}
         />
       )}
     </div>
