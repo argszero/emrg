@@ -32,6 +32,18 @@ describe("sessionLabel", () => {
   it("agent 为空时仍输出 /sid 或 /title 分隔（保持与 vanilla 一致）", () => {
     expect(sessionLabel("", "", "s1")).toBe("/s1");
   });
+
+  it("远程会话无标题 → 机器短名 + 会话段，不印整串 remote|machine|sid（宿主 2026-12-15T21:03）", () => {
+    expect(
+      sessionLabel("emrg", "", "remote|bbaf5ee7-d85b-4a34-95e5-011c8876174c|s_261214_0924_a21a1c72"),
+    ).toBe("emrg/bbaf5ee7/s_261214_0924_a21a1c72");
+  });
+
+  it("远程会话有标题 → 仍是 agent/title，机器不进标签", () => {
+    expect(
+      sessionLabel("emrg", "hello", "remote|bbaf5ee7-d85b-4a34-95e5-011c8876174c|s_261214_0924_a21a1c72"),
+    ).toBe("emrg/hello");
+  });
 });
 
 describe("resolveEntryTitle", () => {
