@@ -281,8 +281,11 @@ export interface TranscriptStore {
   /**
    * 给 `rid` 那一行用户消息补上 daemon 的时刻。找不到该行（例如别的客户端发的消息）
    * 就什么也不做 —— 绝不退化成「给最后一行盖章」。
+   *
+   * 答出有没有这一行（宿主 2026-12-16）：认领成功是 true，没有那一行是 false —— 调用方
+   * 据此决定要不要把帧里带的正文补成一行（另一台机器上的 GUI 发起的消息，本机没有乐观行）。
    */
-  stampUserMessage(rid: string, timestamp?: string | null, sid?: string | null): void;
+  stampUserMessage(rid: string, timestamp?: string | null, sid?: string | null): boolean;
   /**
    * 把 `rid` 那一行标成「排队中，第 N 位」，或传 `null` 撤销这个标记（issue #3204）。
    * 位置只来自 daemon 的队列帧；找不到该行就什么也不做 —— 与 `stampUserMessage` 同一条
@@ -654,12 +657,15 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
         fullExpanded: false,
       };
       // rant 21:28:49：连续工具合并 —— 最后条目判定
-      // 1) 前一个工具已完成（.tool-row:not(.running)）→ 新建 .tool-group，把旧行移入 rows，新行也入 rows
+      // 1) 前一个条目是一条工具行（不论它是否还在跑）→ 新建 .tool-group，把旧行移入 rows，新行也入 rows。
+      //    「已完成」这个前提曾经写成 `.tool-row:not(.running)`，串行执行时它等价于「有一条工具行」；
+      //    batch_num 让同批的调用几乎同时开始（多个 tool_start 抢在任何一个 tool_end 之前），
+      //    于是每一行都是 running，组永远建不起来，屏幕变成一长串平铺的行（宿主 2026-12-15）
       // 2) 已是 .tool-group → 新行直接入其 rows（**不**动展开状态：组收起时新工具也留在
       //    收起里；展开只由宿主点 bar 决定，rant 2026-10-17T19:23:08）
       // 3) 其他（文本/用户消息/无条目）→ 独立 .tool-row（文本穿插不合并）
       const last = s.entries[s.entries.length - 1];
-      if (last && last.kind === "tool-row" && last.row.status !== "running") {
+      if (last && last.kind === "tool-row") {
         const group: ToolGroup = {
           rows: [last.row, row],
           // #2980：新组默认**收起**。此前写死 `false`，于是跑过十几个工具的会话就是十几行
@@ -798,7 +804,7 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
       });
     },
     stampUserMessage: (rid, timestamp, sid) => {
-      if (!rid || !timestamp) return;
+      if (!rid || !timestamp) return false;
       const s = st(sid);
       // 从后往前找：同一个 rid 只可能有一行，但重发过的行可能重复，取最近的那一行。
       for (let i = s.entries.length - 1; i >= 0; i--) {
@@ -808,10 +814,11 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
             e.timestamp = timestamp;
             touchEntry(e);
           });
-          return;
+          return true;
         }
       }
       // 找不到就不动：`st(sid)` 已经在上面建过桶，不该为了补一个时刻而触发一次渲染。
+      return false;
     },
     setQueuedPosition: (rid, position, sid) => {
       if (!rid) return;

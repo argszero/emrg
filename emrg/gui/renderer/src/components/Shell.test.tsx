@@ -985,6 +985,24 @@ describe("Shell (Batch 5 slice 3 chat wiring)", () => {
     expect(screen.queryByTestId("composer")).not.toBeInTheDocument();
   });
 
+  it("会话视图里切换被拒：横幅出现在主区，人留在原会话（远程会话点不开的那一半）", async () => {
+    // issue #2637 把横幅搬进了面板分支，可人本来就可能在会话视图里点侧栏 ——
+    // 点一个远程会话失败时横幅根本不渲染，屏幕看起来就是「点了没反应」。
+    const m = mockEmrg();
+    render(wrapper(<Shell />));
+    await waitFor(() => expect(m.onEvent).toHaveBeenCalledTimes(1));
+    m.emit(openSessionsFrame([{ sid: "s1", title: "Alpha" }, { sid: "remote|m1|s2", title: "Remote" }]));
+    await waitFor(() => expect(screen.getAllByTestId("open-session-item")).toHaveLength(2));
+    m.switchSession.mockRejectedValueOnce(new Error("boom-sidebar"));
+    const remote = screen.getAllByTestId("open-session-item").find((el) => el.dataset.sid === "remote|m1|s2");
+    fireEvent.click(remote as HTMLElement);
+    const banner = await screen.findByTestId("switch-error");
+    expect(banner).toHaveTextContent("boom-sidebar");
+    // 人没有被搬走：仍在会话视图，输入框还在
+    expect(screen.getByTestId("composer")).toBeInTheDocument();
+    expect(screen.queryByTestId("panel-tasks")).not.toBeInTheDocument();
+  });
+
   // ── Batch 5 slice 8：任务表单 + Rant 对话框接线 ──
 
   it("任务面板激活时每 5s 轮询 listTasks（vanilla startTaskPoll 语义）", async () => {

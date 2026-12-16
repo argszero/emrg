@@ -96,7 +96,9 @@ class McpManager:
                 rows.append({
                     "name": cfg.name,
                     "transport": cfg.transport,
-                    "state": "not started",
+                    "enabled": bool(cfg.enabled and self.config.enabled),
+                    "state": "disabled" if not (cfg.enabled and self.config.enabled)
+                    else "not started",
                     "error": "",
                     "tools": [],
                 })
@@ -109,6 +111,7 @@ class McpManager:
             rows.append({
                 "name": cfg.name,
                 "transport": cfg.transport,
+                "enabled": bool(cfg.enabled and self.config.enabled),
                 "state": connection.state,
                 "error": connection.last_error or "",
                 "tools": sorted(owned),
@@ -150,18 +153,40 @@ class McpManager:
                 )
                 continue
             seen.add(cfg.name)
-            usable.append(cfg)
+            if cfg.enabled:
+                usable.append(cfg)
         if not usable:
             return []
-        self._connections = {cfg.name: McpConnection(cfg) for cfg in usable}
-        for connection in self._connections.values():
+        fatal = await self._start_many(usable)
+        if fatal:
+            await self.stop()
+            raise RuntimeError("; ".join(fatal))
+        return self._sync_registry()
+
+    def _usable_configured(self) -> dict[str, object]:
+        """Configured, valid, first-name-wins entries."""
+        configured: dict[str, object] = {}
+        for cfg in self.config.servers:
+            if cfg.problem() or cfg.name in configured:
+                continue
+            configured[cfg.name] = cfg
+        return configured
+
+    async def _start_many(self, cfgs: list) -> list[str]:
+        """Open connections for ``cfgs`` and report the fatal ones."""
+        fresh = [cfg for cfg in cfgs if cfg.name not in self._connections]
+        for cfg in fresh:
+            connection = McpConnection(cfg)
             connection.on_tools_changed(self._schedule_refresh)
+            self._connections[cfg.name] = connection
+        if not fresh:
+            return []
         results = await asyncio.gather(
-            *(connection.start() for connection in self._connections.values()),
+            *(self._connections[cfg.name].start() for cfg in fresh),
             return_exceptions=True,
         )
         fatal: list[str] = []
-        for cfg, outcome in zip(usable, results):
+        for cfg, outcome in zip(fresh, results):
             if isinstance(outcome, BaseException):
                 logger.error("mcp %s: start raised: %s", cfg.name, outcome)
                 if cfg.fail_on_startup_error:
@@ -175,10 +200,73 @@ class McpManager:
                 )
                 if cfg.fail_on_startup_error:
                     fatal.append(f"{cfg.name}: {connection.last_error}")
-        if fatal:
-            await self.stop()
-            raise RuntimeError("; ".join(fatal))
+        return fatal
+
+    async def apply_config(self, config: McpConfig) -> list[str]:
+        """Adopt a changed ``[mcp]`` section: connect newly enabled, drop disabled.
+
+        Servers that are still configured and enabled keep their live events;
+        a server turned off is disconnected and its tools leave the registry.
+        """
+        self.config = config
+        configured = self._usable_configured()
+        for name, connection in list(self._connections.items()):
+            cfg = configured.get(name)
+            if cfg is None or not cfg.enabled or not config.enabled:
+                try:
+                    await connection.stop()
+                except Exception:  # noqa: BLE001
+                    logger.warning("mcp %s: stop failed", name, exc_info=True)
+                self._connections.pop(name, None)
+        if config.enabled:
+            to_start = [
+                cfg for name, cfg in configured.items()
+                if cfg.enabled and name not in self._connections
+            ]
+            if to_start:
+                await self._start_many(to_start)
         return self._sync_registry()
+
+    async def ensure(self, names: list[str]) -> list[str]:
+        """Connect any configured server in ``names`` that is not yet connected.
+
+        Used by a session whose override enables a server that is disabled
+        globally: its turn needs the server's tools, and the connection is
+        shared with every other turn that later selects the same name.
+        """
+        if self._registry is None:
+            return []
+        configured = self._usable_configured()
+        to_start = [
+            configured[name] for name in names
+            if name in configured and name not in self._connections
+        ]
+        if not to_start:
+            return self.tool_names()
+        await self._start_many(to_start)
+        return self._sync_registry()
+
+    def tool_names_for(self, servers: list[str] | None) -> list[str]:
+        """The MCP tool names a turn selecting ``servers`` may use.
+
+        ``None`` keeps every currently registered MCP tool (the pre-session
+        behaviour). A list narrows to tools owned by those servers; the listing
+        tools ride along only when one of the selected servers is connected, so
+        an all-off session is offered no MCP surface at all.
+        """
+        if servers is None:
+            return self.tool_names()
+        allowed = set(servers)
+        names = [
+            public for public, exec_ in self._executors.items()
+            if exec_.connection.name in allowed
+        ]
+        if any(
+            connection.name in allowed and connection.connected
+            for connection in self._connections.values()
+        ):
+            names.extend(self._listing_names())
+        return sorted(set(names))
 
     def _sync_registry(self) -> list[str]:
         """Rebuild the registry entries from what the connections now publish.

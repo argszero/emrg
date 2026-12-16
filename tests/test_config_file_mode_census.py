@@ -106,6 +106,9 @@ _EXTRACTORS: dict[str, str | None] = {
     # cannot drift, and a pattern over digits would have nothing to read — an extractor that
     # invented one would be the comparison-with-itself this census exists to avoid.
     "emrg/server/remote_config.py": None,
+    # The `[mcp]` section writer: the file holds the host's api_key in plaintext, so it
+    # writes through the same atomic helper at the same constant.
+    "emrg/mcp/config.py": None,
 }
 
 #: What a by-reference carrier must spell instead of digits. Anchored on the keyword argument

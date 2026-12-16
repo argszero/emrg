@@ -15,6 +15,7 @@ import { SessionColumn } from "./SessionColumn";
 import { IconRail } from "./IconRail";
 import { StatusBand } from "./StatusBand";
 import { ModelChip } from "./ModelChip";
+import { McpChip } from "./McpChip";
 import { UsageRanking } from "./UsageRanking";
 import type { UsageSegment } from "../lib/usageRanking";
 import { SearchOverlay } from "./SearchOverlay";
@@ -1406,13 +1407,15 @@ export function Shell() {
           </>
         ) : null}
         <main className="react-shell-main" data-testid="react-shell-main">
+          {/* 切换被拒时人还停在原视图，而原视图可能是会话视图 —— 横幅属于整个主区，
+              不属于面板分支（issue #2637 只搬进了面板，会话视图里点远程会话失败仍然没反应）。 */}
+          {switchError ? (
+            <div className="switch-banner" role="alert" data-testid="switch-error">
+              {t("app.switchFailed", { msg: switchError })}
+            </div>
+          ) : null}
           {isPanelView ? (
             <>
-              {switchError ? (
-                <div className="switch-banner" role="alert" data-testid="switch-error">
-                  {t("app.switchFailed", { msg: switchError })}
-                </div>
-              ) : null}
               <WorkspaceView
                 activeView={activeView}
                 onSwitch={switchView}
@@ -1512,6 +1515,15 @@ export function Shell() {
                     sid={activeSid}
                     onList={() => bridge.listSessionModels(activeSid)}
                     onChoose={(model) => bridge.setSessionModel(activeSid, model)}
+                  />
+                }
+                mcpChip={
+                  <McpChip
+                    connected={appState.connected}
+                    sid={activeSid}
+                    sessionMcp={activeSid ? appState.mcpBySid[activeSid] : undefined}
+                    onList={() => bridge.getMcp()}
+                    onChoose={(servers) => bridge.setSessionMcp(activeSid, servers)}
                   />
                 }
               />

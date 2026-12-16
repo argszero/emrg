@@ -80,7 +80,10 @@ def test_to_openai_tools():
     assert tools[0]["type"] == "function"
     assert tools[0]["function"]["name"] == "fake"
     assert tools[0]["function"]["description"] == "A fake tool for testing."
-    assert tools[0]["function"]["parameters"] == {"type": "object", "properties": {}}
+    params = tools[0]["function"]["parameters"]
+    assert params["type"] == "object"
+    assert set(params["properties"]) == {"batch_num"}
+    assert params["properties"]["batch_num"]["type"] == "integer"
 
 
 def test_to_openai_tools_multiple():

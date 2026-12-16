@@ -222,6 +222,19 @@ export interface DaemonAppState {
    */
   modelBySid: Record<string, string | null>;
   /**
+   * The MCP servers this conversation enables, as the daemon last reported it
+   * (host request, 2026-12-15).
+   *
+   * Same shape of authority as `modelBySid`: the choice belongs to the session,
+   * the daemon stores it in `meta.json` and is its only writer, so this map is
+   * written from the `session_mcp_set` frame and from
+   * `resume_result.meta.mcp_servers` — never from a click. Three states: an
+   * absent key is "the daemon has not said", `null` is "this conversation
+   * follows the global MCP configuration", and a list is an explicit choice
+   * (possibly empty: no MCP servers in this one).
+   */
+  mcpBySid: Record<string, string[] | null>;
+  /**
    * The session's host-named extra writable roots, as the daemon last reported
    * them (rant 2026-10-09T09:43:39, GUI half).
    *
@@ -441,6 +454,23 @@ export function resumeSessionModel(meta: unknown): string | null | undefined {
 }
 
 /**
+ * The MCP servers a conversation selected, from a `resume_result` snapshot
+ * (host request, 2026-12-15).
+ *
+ * `undefined` means the snapshot did not carry the key at all — a daemon older
+ * than this field — which is not the same as `null`, the daemon saying "this
+ * conversation follows the global MCP configuration".
+ */
+export function resumeSessionMcp(meta: unknown): string[] | null | undefined {
+  const m = meta as { mcp_servers?: unknown } | null | undefined;
+  if (!m || typeof m !== "object" || !("mcp_servers" in m)) return undefined;
+  const v = m.mcp_servers;
+  if (v === null || v === undefined) return null;
+  if (!Array.isArray(v)) return undefined;
+  return v.filter((x): x is string => typeof x === "string");
+}
+
+/**
  * The session's stored extra writable roots from a `resume_result` snapshot, or
  * null when the snapshot did not carry a list (rant 2026-10-09T09:43:39, GUI half).
  *
@@ -522,6 +552,7 @@ export function createDaemonAppStore(): SnapshotStore<DaemonAppState> {
     disconnectedBySid: {},
     sandboxBySid: {},
     modelBySid: {},
+    mcpBySid: {},
     sandboxRootsBySid: {},
     sandboxGrantsBySid: {},
     sandboxRootsNoticeBySid: {},
@@ -529,6 +560,25 @@ export function createDaemonAppStore(): SnapshotStore<DaemonAppState> {
     upgradeBanner: null,
     pendingApproval: null,
   });
+}
+
+/* ── MCP ── */
+
+/** One configured MCP server, as the daemon reports it (`mcp_status` frame). */
+export interface McpServerRow {
+  name: string;
+  transport: string;
+  /** The global default this machine's `config.toml` carries for this server. */
+  enabled: boolean;
+  state: string;
+  error: string;
+  tools: string[];
+}
+
+/** This machine's `[mcp]` configuration and the state of every server. */
+export interface McpStatus {
+  enabled: boolean;
+  servers: McpServerRow[];
 }
 
 /* ── 桥 ── */
@@ -721,6 +771,10 @@ export interface DaemonBridgeDeps {
      * would be right about itself and wrong as soon as main refused.
      */
     reorderOpenSessions?(p: { sids: string[] }): Promise<unknown>;
+    /** Host, 2026-12-16: Settings → Machines (list, rename, delete). */
+    listMachines?(): Promise<unknown>;
+    renameMachine?(p: { machineId: string; name: string }): Promise<unknown>;
+    deleteMachine?(p: { machineId: string }): Promise<unknown>;
     init?(): Promise<InitResult>;
     /**
      * The daemon's rolling 24-hour token window (preload.usageWindow；未接线时为
@@ -762,6 +816,12 @@ export interface DaemonBridgeDeps {
      * stores the choice and broadcasts `session_model_set`.
      */
     setModel?(p: { model: string; sessionId?: string }): Promise<unknown>;
+    /** This machine's MCP configuration and every server's state (preload.getMcp). */
+    getMcp?(): Promise<unknown>;
+    /** Edit the global `[mcp]` default-enabled switches (preload.setMcp). */
+    setMcp?(p: { enabled?: boolean; servers?: Record<string, boolean> }): Promise<unknown>;
+    /** Set one conversation's MCP server selection; `null` = follow global. */
+    setSessionMcp?(p: { sessionId: string; servers: string[] | null }): Promise<unknown>;
     /**
      * The model table plus which one a conversation is on (preload.listModels；
      * 未接线时为 undefined）。
@@ -857,6 +917,10 @@ export interface DaemonBridgeDeps {
 }
 
 export interface DaemonBridge {
+  /** 宿主 2026-12-16：设置 → 机器。 */
+  listMachines?: () => Promise<unknown>;
+  renameMachine?: (p: { machineId: string; name: string }) => Promise<unknown>;
+  deleteMachine?: (p: { machineId: string }) => Promise<unknown>;
   /** App 级状态（sessions/连接/openSessions/每会话锁） */
   store: SnapshotStore<DaemonAppState>;
   /** 取消订阅（组件卸载/断连清理时调用） */
@@ -891,6 +955,16 @@ export interface DaemonBridge {
    * the daemon refused.
    */
   setSessionModel(sid: string | null, model: string): Promise<boolean>;
+  /**
+   * Set this conversation's MCP server selection, or hand it back to the global
+   * configuration with `null` (host request, 2026-12-15). The store is updated by
+   * the `session_mcp_set` frame that comes back, not by this call.
+   */
+  setSessionMcp(sid: string | null, servers: string[] | null): Promise<boolean>;
+  /** This machine's MCP configuration and every server's state; `null` = unreadable. */
+  getMcp(): Promise<McpStatus | null>;
+  /** Edit the default-enabled switches and answer with the daemon's new reading. */
+  setMcp(patch: { enabled?: boolean; servers?: Record<string, boolean> }): Promise<McpStatus | null>;
   /**
    * Ask the daemon which models exist and which one this conversation is on.
    *
@@ -1209,6 +1283,9 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         // another GUI, or by this one before a restart — has no other way to learn
         // it. `undefined` (a daemon older than the field) leaves the store alone.
         const storedModel = resumeSessionModel(resume.meta);
+        // And the MCP server selection (host request, 2026-12-15), for the same
+        // reason: `session_mcp_set` is a broadcast and is never replayed.
+        const storedMcp = resumeSessionMcp(resume.meta);
         // The roots ride the same snapshot and for the same reason (rant
         // 2026-10-09T09:43:39, GUI half): the `sandbox_roots` frame is a broadcast
         // that is never replayed, so a session opened *after* a root was added —
@@ -1229,6 +1306,9 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
           ...(storedModel === undefined
             ? {}
             : { modelBySid: { ...s.modelBySid, [k]: storedModel } }),
+          ...(storedMcp === undefined
+            ? {}
+            : { mcpBySid: { ...s.mcpBySid, [k]: storedMcp } }),
           ...(storedRoots === null
             ? {}
             : { sandboxRootsBySid: { ...s.sandboxRootsBySid, [k]: storedRoots } }),
@@ -1281,6 +1361,23 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
             ...s.modelBySid,
             [k]: inherits ? null : (d.model as string),
           },
+        }));
+        break;
+      }
+      case "session_mcp_set": {
+        // One conversation's MCP server selection (host request, 2026-12-15): this
+        // client's own reply to a switch, or another connection's broadcast of one
+        // made in the TUI or by another window. A refusal is this same type
+        // carrying `error`, so it is not read as a selection.
+        const d = data as { session_id?: string; servers?: unknown; error?: unknown };
+        if (d.error || !("servers" in d)) break;
+        const k = KEY(d.session_id ?? sid);
+        const servers = Array.isArray(d.servers)
+          ? d.servers.filter((x): x is string => typeof x === "string")
+          : null;
+        store.update((s) => ({
+          ...s,
+          mcpBySid: { ...s.mcpBySid, [k]: servers },
         }));
         break;
       }
@@ -1398,9 +1495,22 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         // 新消息落盘的回执：这一行是客户端乐观画出来的，时刻只有 daemon 知道
         // （`daemon.py` 的 `user_message` 帧带 `request_id` + `timestamp`）。
         // 中间层此前把它当无人认领的帧丢掉，于是用户行的时钟永远空着 ——
-        // 现在按帧点名的那一行补上，别的客户端的行认不到就什么也不做。
+        // 现在按帧点名的那一行补上。
+        //
+        // 宿主 2026-12-16：远程会话里从另一个 GUI 发消息，只有发起的那个 GUI 画了用户行，
+        // 这边只看到 assistant 的流 —— 因为这一端没有那一行的乐观副本。daemon 现在把
+        // 正文（`content`，有图时还有 `images`）一起广播，认不到 rid 的行就补成一行。
         const rid = (data as QueuedData).request_id;
-        if (rid) transcript.stampUserMessage(rid, (data as QueuedData).timestamp, sid);
+        const ts = (data as QueuedData).timestamp;
+        const body = data as unknown as { content?: unknown; images?: unknown };
+        const stamped = rid ? transcript.stampUserMessage(rid, ts, sid) : false;
+        if (!stamped && rid && typeof body.content === "string" && body.content !== "") {
+          transcript.addUserMessage(body.content, sid, {
+            requestId: rid,
+            timestamp: typeof ts === "string" ? ts : undefined,
+            images: Array.isArray(body.images) ? (body.images as never) : undefined,
+          });
+        }
         break;
       }
       case "message_delta":
@@ -1831,6 +1941,61 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     return true;
   }
 
+  async function setSessionMcp(sid: string | null, servers: string[] | null): Promise<boolean> {
+    if (!sid) return false;
+    const sender = emrg.setSessionMcp;
+    if (typeof sender !== "function") return false;
+    try {
+      await sender({ sessionId: sid, servers });
+    } catch {
+      return false;
+    }
+    return true;
+  }
+
+  function readMcpStatus(answer: unknown): McpStatus | null {
+    const obj = answer as { enabled?: unknown; servers?: unknown } | null;
+    if (!obj || typeof obj !== "object" || !Array.isArray(obj.servers)) return null;
+    const servers: McpServerRow[] = [];
+    for (const raw of obj.servers) {
+      if (!raw || typeof raw !== "object") continue;
+      const r = raw as Record<string, unknown>;
+      if (typeof r.name !== "string" || !r.name) continue;
+      servers.push({
+        name: r.name,
+        transport: typeof r.transport === "string" ? r.transport : "",
+        enabled: r.enabled !== false,
+        state: typeof r.state === "string" ? r.state : "",
+        error: typeof r.error === "string" ? r.error : "",
+        tools: Array.isArray(r.tools) ? r.tools.filter((x): x is string => typeof x === "string") : [],
+      });
+    }
+    return { enabled: obj.enabled !== false, servers };
+  }
+
+  async function getMcp(): Promise<McpStatus | null> {
+    const sender = emrg.getMcp;
+    if (typeof sender !== "function") return null;
+    try {
+      return readMcpStatus(await sender());
+    } catch {
+      return null;
+    }
+  }
+
+  async function setMcp(patch: {
+    enabled?: boolean;
+    servers?: Record<string, boolean>;
+  }): Promise<McpStatus | null> {
+    const sender = emrg.setMcp;
+    if (typeof sender !== "function") return null;
+    try {
+      return readMcpStatus(await sender(patch));
+    } catch {
+      return null;
+    }
+  }
+
   async function listSessionModels(sid: string | null): Promise<{
     models: { name: string; context_window?: number }[];
     current: string;
@@ -2111,6 +2276,9 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     respondApproval,
     setSandbox,
     setSessionModel,
+    setSessionMcp,
+    getMcp,
+    setMcp,
     listSessionModels,
     setSandboxRoots,
     closeSession,

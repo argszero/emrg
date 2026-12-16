@@ -25,6 +25,9 @@ const PRELOAD = fs.readFileSync(path.join(__dirname, "..", "preload.js"), "utf8"
 
 /** 冻结的期望 API 面：preload.js 暴露的每一个 invoke 方法（按 preload.js 实际顺序）+ onEvent */
 const EXPECTED_INVOKE_METHODS = [
+  "listMachines",
+  "renameMachine",
+  "deleteMachine",
   "init",
   "sendMessage",
   "listSessions",
@@ -40,6 +43,10 @@ const EXPECTED_INVOKE_METHODS = [
   "getOpenSessions",
   "renameSession",
   "setModel",
+  // 本机 MCP 配置（宿主 2026-12-15）：读配置与服务器状态、改默认启用开关、设会话自己的选择。
+  "getMcp",
+  "setMcp",
+  "setSessionMcp",
   "setSandbox",
   "setSandboxRoots",
   "clearSession",
