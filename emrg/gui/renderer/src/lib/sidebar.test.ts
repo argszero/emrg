@@ -33,31 +33,35 @@ describe("sessionLabel", () => {
     expect(sessionLabel("", "", "s1")).toBe("/s1");
   });
 
-  it("远程会话无标题 → 机器短名 + 会话段，不印整串 remote|machine|sid（宿主 2026-12-15T21:03）", () => {
+  it("远程会话无标题 → 机器短名 / agent / 会话 id，不印整串 remote|machine|sid（宿主 2026-12-15T21:03）", () => {
     expect(
       sessionLabel("emrg", "", "remote|bbaf5ee7-d85b-4a34-95e5-011c8876174c|s_261214_0924_a21a1c72"),
-    ).toBe("emrg/bbaf5ee7/s_261214_0924_a21a1c72");
+    ).toBe("bbaf5ee7/emrg/s_261214_0924_a21a1c72");
   });
 
-  it("远程会话的机器有名字 → 标签印名字而不是 id（宿主 2026-12-16）", () => {
+  it("远程会话的机器有名字 → 机器段印名字而不是 id（宿主 2026-12-16）", () => {
     const sid = "remote|80e51d63-4d22-47d8-bcd0-0b5a63b8d4cd|s_260803_0946_bf50";
     expect(sessionLabel("pku-paper-3d", "", sid, { "80e51d63-4d22-47d8-bcd0-0b5a63b8d4cd": "mbp" })).toBe(
-      "pku-paper-3d/mbp/s_260803_0946_bf50",
+      "mbp/pku-paper-3d/s_260803_0946_bf50",
     );
   });
 
   it("机器没有名字（或不在表里）→ 退回机器 id 前 8 位", () => {
     const sid = "remote|80e51d63-4d22-47d8-bcd0-0b5a63b8d4cd|s_260803_0946_bf50";
-    expect(sessionLabel("emrg", "", sid, {})).toBe("emrg/80e51d63/s_260803_0946_bf50");
+    expect(sessionLabel("emrg", "", sid, {})).toBe("80e51d63/emrg/s_260803_0946_bf50");
     expect(sessionLabel("emrg", "", sid, { "80e51d63-4d22-47d8-bcd0-0b5a63b8d4cd": "  " })).toBe(
-      "emrg/80e51d63/s_260803_0946_bf50",
+      "80e51d63/emrg/s_260803_0946_bf50",
     );
   });
 
-  it("远程会话有标题 → 仍是 agent/title，机器不进标签", () => {
+  it("远程会话有标题 → 机器 / agent / 标题，机器段仍留在标签里（宿主 2026-12-17）", () => {
+    const sid = "remote|80e51d63-4d22-47d8-bcd0-0b5a63b8d4cd|s_260803_0946_bf50";
     expect(
-      sessionLabel("emrg", "hello", "remote|bbaf5ee7-d85b-4a34-95e5-011c8876174c|s_261214_0924_a21a1c72"),
-    ).toBe("emrg/hello");
+      sessionLabel("pku-paper-3d", "paper-main", sid, { "80e51d63-4d22-47d8-bcd0-0b5a63b8d4cd": "mbp" }),
+    ).toBe("mbp/pku-paper-3d/paper-main");
+    expect(sessionLabel("pku-paper-3d", "paper-main", sid, {})).toBe(
+      "80e51d63/pku-paper-3d/paper-main",
+    );
   });
 });
 
