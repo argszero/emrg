@@ -35,27 +35,34 @@ export function machineIdOfRemote(sid: string): string {
 
 /**
  * 远程会话的机器那一段：有名字用名字，没有才退回机器 id 的前 8 位（宿主 2026-12-16：
- * 「会话列表里的机器 id，如果这个机器已经有名字了，应该显示名字」）。
+ * 「会话列表里的机器 id，如果这个机器已经有名字了，应该显示名字」）。本地会话返回空串。
  */
-export function shortSessionId(sid: string, machineNames?: Record<string, string>): string {
-  if (!sid.startsWith("remote|")) return sid;
-  const rest = sid.slice("remote|".length);
-  const bar = rest.indexOf("|");
-  if (bar === -1) return rest;
-  const machineId = rest.slice(0, bar);
+export function remoteMachineOf(sid: string, machineNames?: Record<string, string>): string {
+  const machineId = machineIdOfRemote(sid);
+  if (!machineId) return "";
   const named = machineNames && machineNames[machineId];
-  const machine = named && named.trim() ? named.trim() : machineId.slice(0, 8);
-  return `${machine}/${rest.slice(bar + 1)}`;
+  return named && named.trim() ? named.trim() : machineId.slice(0, 8);
 }
 
-/** 会话条目统一格式：有标题显示 agent/title，无标题显示 agent/id（rant 2026-08-20T22:04:57）。 */
+/**
+ * 会话条目统一格式。本地会话是有标题显示 agent/title、无标题显示 agent/id
+ * （rant 2026-08-20T22:04:57）；远程会话前面再加一段机器（宿主 2026-12-17：
+ * 「机器名或机器 id 简写 / agent 名 / 会话名或会话 id」）—— 有标题时那一段也必须在，
+ * 否则两条开着同一个项目的会话分不出在哪台机器上。
+ */
 export function sessionLabel(
   agent: string,
   title: string,
   sid: string,
   machineNames?: Record<string, string>,
 ): string {
-  return title ? `${agent}/${title}` : `${agent}/${shortSessionId(sid, machineNames)}`;
+  const machine = remoteMachineOf(sid, machineNames);
+  if (machine) {
+    const rest = sid.slice("remote|".length);
+    const session = rest.slice(rest.indexOf("|") + 1);
+    return `${machine}/${agent}/${title || session}`;
+  }
+  return title ? `${agent}/${title}` : `${agent}/${sid}`;
 }
 
 /**

@@ -1027,7 +1027,7 @@ describe("Shell (Batch 5 slice 3 chat wiring)", () => {
     await waitFor(() => expect(m.listMachines).toHaveBeenCalled());
     m.emit(openSessionsFrame([{ sid: "remote|m1|s2" }]));
     await waitFor(() => expect(screen.getAllByTestId("open-session-item")).toHaveLength(1));
-    expect(screen.getByTestId("open-session-item").textContent).toContain("/mbp/s2");
+    expect(screen.getByTestId("open-session-item").textContent).toContain("mbp/");
   });
 
   it("侧栏里远程会话有标题时印标题，不是会话 id（宿主 2026-12-17）", async () => {
@@ -1046,7 +1046,7 @@ describe("Shell (Batch 5 slice 3 chat wiring)", () => {
     );
     await waitFor(() => expect(screen.getAllByTestId("open-session-item")).toHaveLength(1));
     const text = screen.getByTestId("open-session-item").textContent;
-    expect(text).toContain("pku-paper-3d/paper-main");
+    expect(text).toContain("mbp/pku-paper-3d/paper-main");
     expect(text).not.toContain("s_260803_0946_bf50");
   });
 
