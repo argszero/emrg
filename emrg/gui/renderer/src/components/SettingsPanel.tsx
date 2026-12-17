@@ -40,6 +40,12 @@ export interface SettingsPanelProps {
    * by the upgrade agent is watched.
    */
   onOpenSession?: (sid: string) => void;
+  /**
+   * Host, 2026-12-17: why the install did not start. The switch above closes the
+   * settings page, so the reason has to travel to the shell's own banner; `null`
+   * means "an install is starting, clear the old banner".
+   */
+  onInstallFailed?: (text: string | null) => void;
 }
 
 interface ModelRec {
@@ -435,6 +441,7 @@ export function SettingsPanel({
   latestRelease = null,
   evolutionCount = null,
   onOpenSession,
+  onInstallFailed,
 }: SettingsPanelProps) {
   const { t } = useI18n();
   const [tab, setTab] = useState<SettingsTab>("model");
@@ -1054,18 +1061,28 @@ export function SettingsPanel({
       return;
     }
     setInstallingUpdate(true);
+    // Host, 2026-12-17: the session opens when the click starts the install, not when
+    // the installer returns. On Windows the download alone runs for minutes and the
+    // app exits right after the installer is spawned, so the awaited call never
+    // resolves in front of the host — 0.4.5 sat on 「正在下载并安装 v0.4.6…」 with no
+    // session opening at all.
+    onOpenSession?.("emrg-upgrade");
+    onInstallFailed?.(null);
     try {
       const res = await b.installUpdate({ tag: reading.tag, version: reading.version });
       if (!res || res.ok === false) {
-        setInstallError((res && res.error) || "unknown");
+        const reason = (res && res.error) || "unknown";
+        setInstallError(reason);
+        // The settings page is unmounted by the switch above, so the reason reaches
+        // the host through the shell's banner rather than this panel's hint.
+        onInstallFailed?.(t("settings.updateInstallFailed", { reason }));
         return;
       }
       setInstalledVersion(res.version || reading.version);
-      // Host, 2026-12-16: an install opens the emrg-upgrade session, so what was
-      // installed (and by which agent, when the upgrade session did it) is on screen.
-      onOpenSession?.("emrg-upgrade");
     } catch (e) {
-      setInstallError(e instanceof Error ? e.message : String(e));
+      const reason = e instanceof Error ? e.message : String(e);
+      setInstallError(reason);
+      onInstallFailed?.(t("settings.updateInstallFailed", { reason }));
     } finally {
       setInstallingUpdate(false);
     }

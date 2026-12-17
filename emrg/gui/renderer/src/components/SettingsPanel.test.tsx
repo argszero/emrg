@@ -54,6 +54,7 @@ function setup(
     evolutionCount?: number | null;
     latestRelease?: Record<string, unknown> | null;
     onOpenSession?: (sid: string) => void;
+    onInstallFailed?: (text: string | null) => void;
   } = {},
 ) {
   const { bridge, calls } = mockEmrg(over);
@@ -63,6 +64,7 @@ function setup(
         version={props.version}
         evolutionCount={props.evolutionCount}
         onOpenSession={props.onOpenSession}
+        onInstallFailed={props.onInstallFailed}
         latestRelease={
           props.latestRelease
             ? {
@@ -690,13 +692,18 @@ describe("SettingsPanel — version reading (issue #3212)", () => {
     expect(restartDaemon).toHaveBeenCalled();
   });
 
-  it("opens the emrg-upgrade session once the install succeeds (host, 2026-12-16)", async () => {
+  it("opens the emrg-upgrade session when the click starts the install (host, 2026-12-17)", async () => {
     const checkUpdate = vi
       .fn()
-      .mockResolvedValue(reading({ tag: "v0.4.4", version: "0.4.4", isNewer: true }));
-    const installUpdate = vi.fn().mockResolvedValue({ ok: true, version: "0.4.4" });
+      .mockResolvedValue(reading({ tag: "v0.4.6", version: "0.4.6", isNewer: true }));
+    // The install does not come back: on Windows the download runs for minutes and the
+    // app exits before this promise resolves, so the switch must not wait for it.
+    let finish: (v: unknown) => void = () => {};
+    const installUpdate = vi.fn().mockImplementation(
+      () => new Promise((resolve) => { finish = resolve; }),
+    );
     const onOpenSession = vi.fn();
-    setup({ checkUpdate, installUpdate }, { version: "0.4.2", onOpenSession });
+    setup({ checkUpdate, installUpdate }, { version: "0.4.5", onOpenSession });
     fireEvent.click(screen.getByTestId("settings-tab-about"));
 
     fireEvent.click(screen.getByTestId("settings-check-update"));
@@ -704,21 +711,28 @@ describe("SettingsPanel — version reading (issue #3212)", () => {
     fireEvent.click(screen.getByTestId("settings-install-update"));
 
     await waitFor(() => expect(onOpenSession).toHaveBeenCalledWith("emrg-upgrade"));
+    expect(screen.getByTestId("settings-install-update").textContent).toContain("0.4.6");
+    finish({ ok: true, version: "0.4.6" });
   });
 
-  it("does not open a session when the install did not start", async () => {
+  it("names the reason through the shell banner when the install did not start (host, 2026-12-17)", async () => {
     const checkUpdate = vi
       .fn()
       .mockResolvedValue(reading({ tag: "v0.4.4", version: "0.4.4", isNewer: true }));
     const installUpdate = vi.fn().mockResolvedValue({ ok: false, error: "no SHA-256 published" });
     const onOpenSession = vi.fn();
-    setup({ checkUpdate, installUpdate }, { version: "0.4.2", onOpenSession });
+    const onInstallFailed = vi.fn();
+    setup({ checkUpdate, installUpdate }, { version: "0.4.2", onOpenSession, onInstallFailed });
     fireEvent.click(screen.getByTestId("settings-tab-about"));
     fireEvent.click(screen.getByTestId("settings-check-update"));
     await waitFor(() => expect(screen.getByTestId("settings-install-update")).toBeTruthy());
     fireEvent.click(screen.getByTestId("settings-install-update"));
     await waitFor(() => expect(screen.getByTestId("about-update-install-error")).toBeTruthy());
-    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(onOpenSession).toHaveBeenCalledWith("emrg-upgrade");
+    expect(onInstallFailed.mock.calls[0]).toEqual([null]);
+    expect(onInstallFailed).toHaveBeenLastCalledWith(
+      expect.stringContaining("no SHA-256 published"),
+    );
   });
 
   it("says why an install did not start and keeps the install button", async () => {
