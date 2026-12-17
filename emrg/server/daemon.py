@@ -65,12 +65,12 @@ from emrg.server.llm import (
     CONTENT_RISK,
     CONTEXT_TOO_LONG,
     EMPTY_ANSWER_ERROR,
-    LENGTH_CONTINUE_NOTE,
     LENGTH_LIMIT_ERROR,
     LlmClient,
     carries_provider_reason,
     classify_llm_error,
     is_overlong_error,
+    length_continue_note,
     with_content_risk_hint,
 )
 from emrg.server.git_utils import (
@@ -1039,6 +1039,23 @@ BATCH_CALL_NUDGE = (
     f'reminder: see "{BATCH_CALL_RULE_TAG}" in the system prompt; '
     "don't mention this reminder."
 )
+
+
+def _widened_output_budget(spent: int, window: int) -> int:
+    """The output budget a continued request asks for (host, 2026-12-17).
+
+    Measured at 0.4.5: the model spent the whole 8,192-token output budget on
+    internal reasoning and came back with `finish_reason=length` and no text, so a
+    continue sent at the same budget repeated that round twice and the turn ended
+    in LENGTH_LIMIT_ERROR. The continue therefore doubles what the cut attempt
+    ran at, capped at the quarter of the window `_max_history_tokens` already
+    reserves for the answer, so the prompt keeps its room.
+    """
+    spent = max(int(spent), 1)
+    widened = spent * 2
+    if window and int(window) > 0:
+        widened = min(widened, max(spent, int(window) // 4))
+    return widened
 
 
 def _with_batch_call_nudge(
@@ -5928,6 +5945,11 @@ class EmrgServer:
         # model was cut off by its output limit (`finish_reason=length`). One
         # budget for the turn, like the overlong retry above.
         length_continues_left = 2
+        # Host, 2026-12-17: the output budget a continued round asks for, 0 while
+        # every round runs at the profile's own `max_tokens`. Raised on each cut by
+        # `_widened_output_budget` — continuing at the budget that was just spent
+        # was measured to repeat the round that failed.
+        length_output_budget = 0
         # Content-risk L2 (rant 2026-09-29T15:55:44.643795+08:00): the L1 ladder
         # inside the LLM client replaces codepoints and spaces the text out — a
         # cure for one *class* of trigger, and the rant that measured it says so
@@ -6107,8 +6129,15 @@ class EmrgServer:
             exchange: dict = {}
 
             try:
+                # Host, 2026-12-17: a continued round must not be the request that
+                # just hit the limit. The raise rides only when there is one, so a
+                # round with no cut sends the profile's own budget unchanged.
+                stream_kwargs: dict = {}
+                if length_output_budget:
+                    stream_kwargs["max_tokens"] = length_output_budget
                 async for delta in self.llm.chat_stream(
-                    request_messages, tools=tools_openai, exchange=exchange
+                    request_messages, tools=tools_openai, exchange=exchange,
+                    **stream_kwargs,
                 ):
                     # Check for cancellation mid-stream (ESC in client)
                     if cancel_event and cancel_event.is_set():
@@ -6390,12 +6419,22 @@ class EmrgServer:
                     if length_continues_left > 0:
                         length_continues_left -= 1
                         partial = full_content or ""
+                        # Host, 2026-12-17: the budget this round ran at, and the one
+                        # the continue asks for — doubled, capped at the quarter of
+                        # the window `_max_history_tokens` already reserves for the
+                        # answer.
+                        spent_budget = int(
+                            length_output_budget or self.llm.config.max_tokens
+                        )
+                        length_output_budget = _widened_output_budget(
+                            spent_budget, self._active_choice().context_window,
+                        )
                         logger.warning(
                             "round %d: the model hit its output limit (finish_reason=length, "
-                            "%d character(s) of text, %d of reasoning) — continuing the turn, "
-                            "%d continue(s) left",
+                            "%d character(s) of text, %d of reasoning, %d output tokens) "
+                            "— continuing the turn at %d output tokens, %d continue(s) left",
                             round_num, len(partial), len(full_reasoning or ""),
-                            length_continues_left,
+                            spent_budget, length_output_budget, length_continues_left,
                         )
                         if partial:
                             partial_stamp = datetime.now().isoformat()
@@ -6406,11 +6445,12 @@ class EmrgServer:
                                 "timestamp": partial_stamp,
                             })
                             messages.append({"role": "assistant", "content": partial})
+                        note = length_continue_note(spent_budget, bool(partial))
                         session.append_message({
                             "type": "context",
-                            "content": LENGTH_CONTINUE_NOTE,
+                            "content": note,
                         })
-                        messages.append({"role": "user", "content": LENGTH_CONTINUE_NOTE})
+                        messages.append({"role": "user", "content": note})
                         round_num += 1
                         continue
                     if not full_content:

@@ -4752,7 +4752,7 @@ def test_an_answer_that_exists_still_stamps_the_completed_round(tmp_path, monkey
 def test_a_reply_cut_by_the_output_limit_continues_and_tells_the_model(tmp_path, monkeypatch):
     rounds: list[list[dict]] = []
 
-    async def stream(messages, tools=None, exchange=None):
+    async def stream(messages, tools=None, exchange=None, max_tokens=None):
         rounds.append([dict(m) for m in messages])
         if len(rounds) == 1:
             yield {"content": None, "tool_calls": None,
@@ -4783,7 +4783,7 @@ def test_a_reply_cut_by_the_output_limit_continues_and_tells_the_model(tmp_path,
 def test_a_model_that_always_hits_the_output_limit_is_reported_not_looped(tmp_path, monkeypatch):
     rounds: list[int] = []
 
-    async def stream(messages, tools=None, exchange=None):
+    async def stream(messages, tools=None, exchange=None, max_tokens=None):
         rounds.append(1)
         yield {"content": None, "tool_calls": None,
                "finish_reason": "length", "usage": None}
@@ -4799,6 +4799,48 @@ def test_a_model_that_always_hits_the_output_limit_is_reported_not_looped(tmp_pa
     assert not (tmp_path / "planted-fire-round-complete").exists(), (
         "a round that produced nothing must not stamp the completed-round marker"
     )
+
+
+def test_the_continued_request_asks_for_more_output_room(tmp_path, monkeypatch):
+    """Host, 2026-12-17: at 0.4.5 the continue was the same request that failed.
+
+    Measured: each attempt spent the whole output budget on reasoning and returned
+    no text (completion_tokens=8192, reasoning_tokens=8192, content_len=0), so a
+    continue sent at the same budget repeated it twice and the turn ended in
+    LENGTH_LIMIT_ERROR. The round after a `length` cut now asks for twice the
+    budget the cut attempt ran at, and the note names the budget that was spent.
+    """
+    spent = int(LlmConfig().max_tokens)
+    rounds: list[list[dict]] = []
+    budgets: list[int | None] = []
+
+    async def stream(messages, tools=None, exchange=None, max_tokens=None):
+        rounds.append([dict(m) for m in messages])
+        budgets.append(max_tokens)
+        if len(rounds) == 1:
+            yield {"content": None, "tool_calls": None,
+                   "finish_reason": "length", "usage": None}
+            return
+        yield {"content": "the answer after continuing", "tool_calls": None,
+               "finish_reason": "stop", "usage": None}
+
+    session, frames = _drive_tool_loop_with_stream(tmp_path, monkeypatch, stream)
+
+    assert budgets[0] is None, (
+        "the first attempt runs at the profile's own budget, not a raised one"
+    )
+    assert budgets[1] == spent * 2, (
+        f"the continued request must ask for more room than the {spent} tokens the "
+        f"cut attempt spent, got {budgets[1]}"
+    )
+    notes = [
+        m for m in rounds[1]
+        if m.get("role") == "user" and "finish_reason=length" in str(m.get("content") or "")
+    ]
+    assert notes, "the model was not told that its previous attempt stopped at the limit"
+    assert f"{spent}-token" in notes[0]["content"], notes[0]["content"]
+    assert "no text" in notes[0]["content"], notes[0]["content"]
+    assert not [f for f in frames if "error" in f], frames
 
 
 # ── the subject has to be a regular file ──────────────────────────

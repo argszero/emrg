@@ -231,6 +231,24 @@ def test_payload_max_tokens_default():
     assert p["max_tokens"] == 8192
 
 
+def test_a_continued_request_can_raise_max_tokens_but_never_lower_it():
+    """Host, 2026-12-17: a round cut by the output limit asks for more room.
+
+    The raise rides the request, not the shared config — one client serves every
+    session — so it is an argument to `_make_payload` and a floor over the
+    profile's own `max_tokens`: a value under it must change nothing.
+    """
+    c = LlmClient(LlmConfig(base_url="https://api.example.com/v1", api_key="sk-test-key",
+                            max_tokens=2048))
+    msgs = [{"role": "user", "content": "x"}]
+
+    assert c._make_payload(msgs, max_tokens=4096)["max_tokens"] == 4096
+    assert c._make_payload(msgs, max_tokens=1024)["max_tokens"] == 2048, (
+        "a raise is a floor over the configured answer size, never a cut"
+    )
+    assert c._make_payload(msgs)["max_tokens"] == 2048
+
+
 def test_payload_temperature_default():
     """Default temperature is 0.7."""
     default_cfg = LlmConfig()

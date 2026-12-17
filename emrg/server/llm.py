@@ -439,12 +439,30 @@ EMPTY_ANSWER_ERROR = (
 #: turn. The turn continues instead, and this is the note that carries the fact
 #: to the model: a `context` record, so it reaches the model as a user message
 #: and reaches no client (`records_to_messages`).
-LENGTH_CONTINUE_NOTE = (
-    "[emrg] Your previous reply was cut off by the output limit "
-    "(finish_reason=length) before it was finished. Continue from exactly where it "
-    "stopped — do not repeat what you already wrote, and keep the remainder short "
-    "(answer directly, or make one tool call)."
-)
+def length_continue_note(budget: int, wrote_text: bool) -> str:
+    """The user message that continues a reply the output limit cut off.
+
+    A note that only said "continue" was measured not to work (host,
+    2026-12-17): at 0.4.5 the retry carried the same output budget, the model
+    spent all of it on internal reasoning again, and three rounds of `length`
+    ended the turn in LENGTH_LIMIT_ERROR. So the note names the budget that was
+    spent, and when no text came back at all it says so — the one fact the model
+    can act on instead of reasoning the same way a fourth time.
+    """
+    if wrote_text:
+        return (
+            "[emrg] Your previous reply was cut off by the output limit "
+            f"(finish_reason=length) at {budget} output tokens. Continue from exactly "
+            "where it stopped — do not repeat what you already wrote, and keep the "
+            "remainder short (answer directly, or make one tool call)."
+        )
+    return (
+        "[emrg] Your previous attempt produced no text: the whole "
+        f"{budget}-token output budget went on internal reasoning and was cut off by "
+        "the output limit (finish_reason=length). Answer now instead of reasoning "
+        "further — do not repeat what you already wrote, and keep the reply short "
+        "(answer directly, or make one tool call)."
+    )
 
 #: The client-facing text when the continue budget is spent and the model still
 #: produced nothing: the host has to know the limit is what stopped it, and what
@@ -570,6 +588,7 @@ class LlmClient:
         messages: list[dict],
         tools: Optional[list[dict]] = None,
         stream: bool = False,
+        max_tokens: Optional[int] = None,
     ) -> dict:
         # A session may name its own model (host request, 2026-12-14). The choice
         # arrives through the context variable its turn set, never through
@@ -577,10 +596,16 @@ class LlmClient:
         # would let two concurrent turns overwrite each other's answer. Absent (a
         # title, a summary, any call outside a turn) means the global model.
         scoped = model_scope.current()
+        # Host, 2026-12-17: one continued request may ask for more room than the
+        # profile's answer size (see `length_continue_note`). A floor, never a
+        # cut — a value under `max_tokens` changes nothing.
+        budget = int(self.config.max_tokens)
+        if max_tokens is not None and int(max_tokens) > budget:
+            budget = int(max_tokens)
         payload: dict = {
             "model": scoped.api_model if scoped is not None else self.config.model,
             "messages": messages,
-            "max_tokens": self.config.max_tokens,
+            "max_tokens": budget,
             "temperature": self.config.temperature,
         }
         if tools:
@@ -847,6 +872,7 @@ class LlmClient:
         messages: list[dict],
         tools: Optional[list[dict]] = None,
         exchange: Optional[dict] = None,
+        max_tokens: Optional[int] = None,
     ) -> AsyncIterator[dict]:
         """Streaming chat with optional tool calling.
 
@@ -867,6 +893,10 @@ class LlmClient:
         The final yield includes usage (prompt_tokens, completion_tokens)
         when the API provides it.
 
+        ``max_tokens`` raises this one request's output budget above
+        `LlmConfig.max_tokens` (a floor — a lower value changes nothing); absent
+        is the profile's own size.
+
         Finish reasons: "stop" (final text), "tool_calls" (model wants tools),
         "length" (max_tokens hit), "content_filter" (blocked).
 
@@ -875,7 +905,7 @@ class LlmClient:
         """
         client = await self._get_client()
         url = f"{self.config.base_url}/chat/completions"
-        payload = self._make_payload(messages, tools, stream=True)
+        payload = self._make_payload(messages, tools, stream=True, max_tokens=max_tokens)
         headers = {**self._headers(), "Accept": "text/event-stream"}
 
         # This call's own record, for llm.jsonl logging (issue #3225): the client
