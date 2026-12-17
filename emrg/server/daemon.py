@@ -1048,7 +1048,7 @@ def _widened_output_budget(spent: int, window: int) -> int:
     internal reasoning and came back with `finish_reason=length` and no text, so a
     continue sent at the same budget repeated that round twice and the turn ended
     in LENGTH_LIMIT_ERROR. The continue therefore doubles what the cut attempt
-    ran at, capped at the quarter of the window `_max_history_tokens` already
+    ran at, capped at the quarter of the window `_compact_input_budget_tokens` already
     reserves for the answer, so the prompt keeps its room.
     """
     spent = max(int(spent), 1)
@@ -6421,7 +6421,7 @@ class EmrgServer:
                         partial = full_content or ""
                         # Host, 2026-12-17: the budget this round ran at, and the one
                         # the continue asks for — doubled, capped at the quarter of
-                        # the window `_max_history_tokens` already reserves for the
+                        # the window `_compact_input_budget_tokens` already reserves for the
                         # answer.
                         spent_budget = int(
                             length_output_budget or self.llm.config.max_tokens
