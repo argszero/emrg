@@ -6880,6 +6880,50 @@ def test_read_image_refuses_anything_but_the_sessions_own_images(tmp_path):
         assert "data" not in frame, (target, frame)
 
 
+def test_read_image_answers_a_picture_the_session_itself_drew(tmp_path):
+    """Host, 2026-12-17: a remote session's answer embeds `![…](<path>)` of a picture it drew.
+
+    The picture lives under the session's own `tmp/`, not in `images/`, and the client showing
+    that answer has no file at that path — so the session's own directory is the boundary, not
+    `images/` alone.
+    """
+    server = _make_server()
+    session = _image_session(server, tmp_path)
+    drawn = session.dir_path / "tmp" / "gexp" / "R3_ideal3d.png"
+    drawn.parent.mkdir(parents=True, exist_ok=True)
+    drawn.write_bytes(PNG_BYTES)
+
+    frame = _drive(server, {
+        "type": "read_image",
+        "session_id": "s_261215_0101_add1e5t",
+        "cwd": str(tmp_path),
+        "path": str(drawn),
+    })[0]
+
+    assert "error" not in frame, frame
+    assert base64.b64decode(frame["data"]) == PNG_BYTES
+    assert frame["mime"] == "image/png"
+
+
+def test_read_image_refuses_a_file_of_the_session_that_is_not_an_image(tmp_path):
+    """Inside the boundary is not enough: the bytes must be an image, not a document."""
+    server = _make_server()
+    session = _image_session(server, tmp_path)
+    note = session.dir_path / "tmp" / "notes.txt"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("not a picture", encoding="utf-8")
+
+    frame = _drive(server, {
+        "type": "read_image",
+        "session_id": "s_261215_0101_add1e5t",
+        "cwd": str(tmp_path),
+        "path": str(note),
+    })[0]
+
+    assert "error" in frame, frame
+    assert "data" not in frame, frame
+
+
 # ── a dropped file in a remote session: `save_attachment` (host, 2026-12-16) ──
 #
 # A file dropped into a remote conversation was stored on the calling machine under

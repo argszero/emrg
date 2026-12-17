@@ -192,6 +192,64 @@ test("localize：取不回来的那张原样留下，其余历史照常返回", 
   assert.equal(fs.existsSync(cachedPathFor(cacheRoot, REMOTE_PATH)), false);
 });
 
+// ── 4b. 正文里嵌的图（宿主 2026-12-17） ───────────────────────────────────────
+//
+// agent 画完一张图会把路径写进答复正文：`![…](/…/sessions/<sid>/tmp/out.png)`。渲染层把
+// 根绝对路径改成 `file:///…` 去加载，而那个文件在那台机器上 —— 屏幕上就是一张带 alt 的破图。
+
+test("localize：正文里 Markdown 写的远程图片换成副本路径", async (t) => {
+  const cacheRoot = tmpRoot(t);
+  const bridge = createRemoteImages({ cacheRoot });
+  const bytes = Buffer.from([5, 6, 7]);
+  const asked = [];
+  const sendCommand = async (type, body) => {
+    asked.push(body.path);
+    return { type: "image_content", path: body.path, mime: "image/png", data: bytes.toString("base64") };
+  };
+  const content = "画好了：\n\n![理想模型](/remote/sessions/s1/tmp/gexp/R3.png)\n\n说明。";
+  const messages = [{ record_index: 0, role: "assistant", content }];
+
+  const out = await bridge.localize({ sessionId: REMOTE_SID, messages, sendCommand });
+
+  const local = cachedPathFor(cacheRoot, "/remote/sessions/s1/tmp/gexp/R3.png");
+  assert.equal(asked.length, 1);
+  assert.equal(out[0].content, `画好了：\n\n![理想模型](${local})\n\n说明。`);
+  assert.deepEqual(fs.readFileSync(local), bytes);
+
+  // 再读一遍：副本已在，一条 read_image 都不发
+  await bridge.localize({ sessionId: REMOTE_SID, messages, sendCommand });
+  assert.equal(asked.length, 1);
+});
+
+test("localize：正文里非绝对路径的图片（http、相对、data:）一个字都不动", async (t) => {
+  const cacheRoot = tmpRoot(t);
+  const bridge = createRemoteImages({ cacheRoot });
+  const sendCommand = async () => {
+    throw new Error("should not be called");
+  };
+  const content = "![a](https://x/y.png) ![b](rel/z.png) ![c](data:image/png;base64,AAA)";
+  const messages = [{ record_index: 0, role: "assistant", content }];
+
+  const out = await bridge.localize({ sessionId: REMOTE_SID, messages, sendCommand });
+
+  assert.equal(out[0].content, content);
+});
+
+test("localize：取不回的正文图片，src 原样留下，正文其余照常", async (t) => {
+  const cacheRoot = tmpRoot(t);
+  const warnings = [];
+  const bridge = createRemoteImages({ cacheRoot, logger: { warn: (line) => warnings.push(line) } });
+  const sendCommand = async () => ({ type: "image_content", error: "no such file" });
+  const content = "![missing](/remote/sessions/s1/tmp/gone.png)";
+  const out = await bridge.localize({
+    sessionId: REMOTE_SID,
+    messages: [{ record_index: 0, role: "assistant", content }],
+    sendCommand,
+  });
+  assert.equal(out[0].content, content);
+  assert.equal(warnings.length, 1);
+});
+
 // ── 5. 拖进远程会话的文件：字节发到拥有它的那台机器（宿主 2026-12-16） ──────────
 
 const { saveAttachment } = require("../remote-image");

@@ -22,6 +22,18 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
+/**
+ * 消息正文里 Markdown 写的图片：`![alt](/abs/path.png)` 或 `![alt](C:\x.png)`。
+ * 宿主 2026-12-17：远程会话的答复里，agent 画的图是用这条语法嵌进正文的；那条路径在
+ * 它自己的机器上，渲染层照 `/abs → file:///abs` 一改就成了一张本机没有的破图。
+ */
+const MD_IMAGE_SRC = /!\[([^\]]*)\]\(\s*([^()\s]+)(\s+"[^"]*")?\s*\)/g;
+
+/** 一条 Markdown 图片 src 是不是那台机器上的绝对路径（根绝对 `/…` 或盘符 `C:\…`）。 */
+function isAbsoluteHostPath(p) {
+  return typeof p === "string" && (p.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(p));
+}
+
 /** 会话 id 带 `remote|<machine>|<session>` 前缀即远程会话（`emrg/server/relay.py` 同一条）。 */
 const REMOTE_PREFIX = "remote|";
 
@@ -159,19 +171,48 @@ function createRemoteImages({ cacheRoot, exists = fs.existsSync, logger = consol
       }
       return attempt;
     };
+    // 正文里嵌的图（宿主 2026-12-17）：agent 画完一张图会用 `![…](/…/tmp/out.png)` 嵌进
+    // 答复，那条路径在那台机器上。取回字节写进本机缓存，src 换成副本路径；取不回的、
+    // 不是绝对路径的（相对、http、data:）原样留下。
+    const localizeContent = async (content) => {
+      if (typeof content !== "string" || !content.includes("![")) return content;
+      const targets = [];
+      for (const m of content.matchAll(MD_IMAGE_SRC)) {
+        if (isAbsoluteHostPath(m[2])) targets.push(m[2]);
+      }
+      if (targets.length === 0) return content;
+      const copied = new Map();
+      await Promise.all(
+        targets.map(async (p) => {
+          if (await ensure(p)) copied.set(p, cachedPathFor(cacheRoot, p));
+        }),
+      );
+      if (copied.size === 0) return content;
+      return content.replace(MD_IMAGE_SRC, (whole, alt, src, title) => {
+        const local = copied.get(src);
+        return local ? `![${alt}](${local}${title || ""})` : whole;
+      });
+    };
+
     return Promise.all(
       messages.map(async (message) => {
-        const images = message && Array.isArray(message.images) ? message.images : null;
-        if (!images || images.length === 0) return message;
-        const copied = await Promise.all(
-          images.map(async (image) => {
-            const remotePath = image && typeof image.path === "string" ? image.path : "";
-            if (!remotePath) return image;
-            if (!(await ensure(remotePath))) return image;
-            return { ...image, path: cachedPathFor(cacheRoot, remotePath) };
-          }),
-        );
-        return { ...message, images: copied };
+        if (!message || typeof message !== "object") return message;
+        const images = Array.isArray(message.images) ? message.images : null;
+        const [copied, content] = await Promise.all([
+          images && images.length > 0
+            ? Promise.all(
+                images.map(async (image) => {
+                  const remotePath = image && typeof image.path === "string" ? image.path : "";
+                  if (!remotePath) return image;
+                  if (!(await ensure(remotePath))) return image;
+                  return { ...image, path: cachedPathFor(cacheRoot, remotePath) };
+                }),
+              )
+            : Promise.resolve(images),
+          localizeContent(message.content),
+        ]);
+        if (content === message.content && copied === images) return message;
+        return { ...message, ...(images ? { images: copied } : {}), content };
       }),
     );
   }
