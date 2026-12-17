@@ -244,6 +244,29 @@ test("issue #2484: emrg:switchSession asks the daemon before it opens a session"
   );
 });
 
+// ── 宿主 2026-12-17：切到远程会话要卡 3 秒 ──
+//
+// 实测 13:54:09.572 REQUEST → 13:54:12.578 openSession start，正好 3.006 秒 = `askSessionCwd`
+// 的 3000ms 超时：那个 `resolve_session_cwd` 带着 `remote|…` 的 session_id，被中继转到另一台
+// 机器上，本机永远等不到答案。远程会话的目录由隧道自己填，这一问对它是纯等待。
+test("宿主 2026-12-17: a remote session's switch does not wait for resolve_session_cwd", () => {
+  const src = read("main.js");
+
+  const region = handlerRegion(src, "emrg:switchSession");
+  assert.match(
+    region,
+    /isRemoteSessionId\(sessionId\)\s*\?\s*null\s*:\s*await askSessionCwd\(/,
+    "远程会话的切换不能等 resolve_session_cwd：一次 3 秒超时，每次切换都付"
+  );
+
+  const send = handlerRegion(src, "emrg:sendMessage");
+  assert.match(
+    send,
+    /isRemoteSessionId\(sessionId\)\s*\?\s*null\s*:\s*await askSessionCwd\(/,
+    "发送路径的预打开对远程会话同样要走空"
+  );
+});
+
 test("issue #2484: the send path's pre-open asks the daemon first, and does so before opening", () => {
   const region = handlerRegion(read("main.js"), "emrg:sendMessage");
   const openAt = region.indexOf("openSession(sessionId, sessionCwd, { resume: false })");
