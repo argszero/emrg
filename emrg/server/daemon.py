@@ -3958,6 +3958,16 @@ class EmrgServer:
                 return
             await self._handle_resolve_session_cwd(session_id, msg.get("cwd", ""), ws)
 
+        elif msg_type == "session_roots":
+            session_id = msg.get("session_id", "")
+            if not session_id:
+                await self._send(ws, {
+                    "type": "session_roots",
+                    "error": "session_roots requires session_id",
+                })
+                return
+            await self._handle_session_roots(session_id, ws)
+
         elif msg_type == "resume_session":
             session_id = msg.get("session_id", "")
             cwd = msg.get("cwd", "")
@@ -9574,6 +9584,44 @@ class EmrgServer:
             "type": "session_cwd_result",
             "session_id": session_id,
             "cwd": canonical,
+            "source": "index",
+        })
+
+    async def _handle_session_roots(self, session_id: str, ws) -> None:
+        """Where this machine roots a session's two trees (the file browser's groups).
+
+        Host, 2026-12-17: a conversation opened from another machine showed three empty
+        groups — the client answered "no roots" for a `remote|…` id, because the
+        directories live on the machine that owns the conversation and it could not name
+        them. So the machine that owns the session names them, out of the same index entry
+        `_canonical_session_cwd` reads for a resume: the agent's directory, and the
+        session's own `<cwd>/.emrg/sessions/<id>` — or the home-level one when that is the
+        directory that exists (the rule the client applies to a local session).
+
+        Both `null` means the index does not know this session: the caller draws "not
+        measured" rather than rooting a tree at a path nobody vouched for.
+        """
+        canonical = self._canonical_session_cwd(session_id)
+        if canonical is None:
+            await self._send(ws, {
+                "type": "session_roots",
+                "session_id": session_id,
+                "agentRoot": None,
+                "sessionRoot": None,
+                "source": "unknown",
+            })
+            return
+        cwd = Path(canonical)
+        in_project = session_dir(cwd, session_id)
+        in_home = session_dir(Path.home(), session_id)
+        session_root = in_project
+        if not in_project.exists() and in_home.exists():
+            session_root = in_home
+        await self._send(ws, {
+            "type": "session_roots",
+            "session_id": session_id,
+            "agentRoot": str(cwd),
+            "sessionRoot": str(session_root),
             "source": "index",
         })
 

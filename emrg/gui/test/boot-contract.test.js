@@ -520,6 +520,33 @@ test("issue #3350: restore asks the agent register, and a failed read deletes no
   assert.doesNotMatch(ksBody, /DEFAULT_CWD|os\.homedir\(\)/, "在这条路径上写死任何目录都会复活缺陷");
 });
 
+// ── 宿主 2026-12-17：远程会话的右栏三个目录组是空的 ──
+//
+// `emrg:sessionRoots` 对 `remote|…` 直接回答「没有根」，树就画成「先选一个会话」。根目录在
+// 那台机器上，只能由它回答（`session_roots`）；而文件命令不带上 `session_id` 就过不了隧道，
+// 本机 daemon 会拿另一台机器的路径问自己。
+test("宿主 2026-12-17: a remote session's roots and file commands are answered by its own machine", () => {
+  const src = read("main.js");
+
+  const roots = handlerArrow(src, "emrg:sessionRoots");
+  assert.ok(roots, "emrg:sessionRoots 必须存在");
+  assert.doesNotMatch(
+    roots,
+    /isRemoteSessionId\(sessionId\)\)\s*return\s*\{\s*agentRoot:\s*null/,
+    "远程会话不能再直接回答「没有根」"
+  );
+  assert.match(roots, /sendCommandAndWait\(\s*"session_roots"/, "根目录要问拥有该会话的那台机器");
+  assert.match(roots, /remoteRoots\.set\(/, "答案要记下来，文件命令据此认出是哪台机器");
+
+  for (const channel of ["emrg:listFiles", "emrg:readFile", "emrg:statFile"]) {
+    const body = handlerArrow(src, channel);
+    assert.ok(body, `${channel} 必须存在`);
+    assert.match(body, /fileConnFor\(/, `${channel} 要走 fileConnFor 选连接`);
+  }
+  const list = handlerArrow(src, "emrg:listFiles");
+  assert.match(list, /session_id:\s*sid/, "远程路径的 list_files 要带 session_id 才过得了隧道");
+});
+
 // ── 宿主 2026-12-17：侧栏里远端会话印的是 id，不是标题 ──
 //
 // `touchOpenSession` 给打开条目补标题时问的是 `listSessions(projectPath)` —— 那是**本机**这个
