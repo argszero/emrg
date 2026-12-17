@@ -109,6 +109,16 @@ class SubagentTool(ToolExecutor):
                             "it should reach; it is logged with the call."
                         ),
                     },
+                    "model": {
+                        "type": "string",
+                        "description": (
+                            "The model the child runs on. Omit it and the child "
+                            "runs on this conversation's model; name one and the "
+                            "child runs on that — the names are the ones `/model` "
+                            "lists (the profile's default model or an entry from "
+                            "`[[llm.models]]`)."
+                        ),
+                    },
                 },
                 "required": ["prompt"],
             },
@@ -185,6 +195,22 @@ class SubagentTool(ToolExecutor):
             if isinstance(raw_parent_tools, list) else None
         )
 
+        # Host, 2026-12-17: a delegation may name the model its child runs on.
+        # Omitted (or empty) means "this conversation's model", which the daemon
+        # reads off the parent session — never a value this tool invents.
+        raw_model = arguments.get("model")
+        if raw_model is not None and not isinstance(raw_model, str):
+            return ToolResult(
+                name="subagent",
+                content=(
+                    "subagent: `model`, when given, must be a string naming a model "
+                    f"the profile lists, so got {raw_model!r}. Omit it to run the "
+                    "child on this conversation's model."
+                ),
+                error=True,
+            )
+        model = (raw_model or "").strip() or None
+
         outcome = await self._runner(
             parent_session_id=str(parent_session_id),
             parent_cwd=str(parent_cwd),
@@ -193,6 +219,7 @@ class SubagentTool(ToolExecutor):
             intent=str(arguments.get("intent") or ""),
             parent_tools=parent_tools,
             parent_sandbox=parent_sandbox,
+            model=model,
         )
         if outcome.get("error"):
             return ToolResult(name="subagent", content=outcome["error"], error=True)
