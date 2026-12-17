@@ -520,6 +520,34 @@ test("issue #3350: restore asks the agent register, and a failed read deletes no
   assert.doesNotMatch(ksBody, /DEFAULT_CWD|os\.homedir\(\)/, "在这条路径上写死任何目录都会复活缺陷");
 });
 
+// ── 宿主 2026-12-17：侧栏里远端会话印的是 id，不是标题 ──
+//
+// `touchOpenSession` 给打开条目补标题时问的是 `listSessions(projectPath)` —— 那是**本机**这个
+// agent 目录的清单，永远不含 `remote|…` 这一行，于是远端条目的 title 一直是空的，侧栏退回 id。
+// 名册的 listing 本来就带 title，`list_all_sessions` 是唯一把它交回来的答案（issue #2978）。
+test("宿主 2026-12-17: a remote session's title is read from list_all_sessions, not the local cwd", () => {
+  const src = read("main.js");
+
+  const start = src.indexOf("function touchOpenSession(");
+  assert.ok(start > 0, "touchOpenSession 必须存在");
+  const body = src.slice(start, src.indexOf("\n  }\n", start) + 4);
+  assert.match(
+    body,
+    /isRemoteSessionId\(sid\)[\s\S]*?listAllSessions\(/,
+    "远端条目的标题只能从 list_all_sessions 里那一行读回来"
+  );
+  const remoteBranch = body.slice(body.indexOf("isRemoteSessionId(sid)"));
+  assert.ok(
+    remoteBranch.indexOf("listAllSessions()") < remoteBranch.indexOf("listSessions("),
+    "远端分支必须先走 list_all_sessions：本机 cwd 的清单里没有这一行"
+  );
+
+  const la = src.indexOf("async function listAllSessions(");
+  assert.ok(la > 0, "listAllSessions 必须存在");
+  const laBody = src.slice(la, src.indexOf("\n  }\n", la) + 4);
+  assert.match(laBody, /sendCommandAndWait\(\s*"list_all_sessions"/, "主语是整份注册表，不是某个目录");
+});
+
 /**
  * 「新建配置」这一步的接线（measured 2026-12-14 on an installed 0.3.108）。
  *

@@ -2359,6 +2359,25 @@ function main() {
       applyOpenOrder(entries);
     }
     broadcastOpenSessions();
+    // Host, 2026-12-17: a remote conversation's title lives on the machine that owns it.
+    // `listSessions(projectPath)` lists this machine's own agent directory and never holds
+    // a `remote|…` row, so the entry's title stayed empty and the sidebar fell back to the
+    // id — even though the roster's listing carries the title. `list_all_sessions` is the
+    // one answer that includes the remote rows (issue #2978).
+    if (isRemoteSessionId(sid)) {
+      listAllSessions()
+        .then((sessions) => {
+          const v = openSessions.get(sid);
+          if (!v) return;
+          const s = sessions.find((x) => x && x.session_id === sid);
+          if (s && s.title) {
+            v.title = s.title;
+            broadcastOpenSessions();
+          }
+        })
+        .catch(() => { /* 拉取失败保持 undefined → 侧边栏 sid 兜底 */ });
+      return;
+    }
     // 跨项目标题（rant 12:01:44）：异步拉该会话所在项目列表取 title——
     // 找到则 v.title = s.title 并广播（失败/无 title → 保持 undefined → 侧边栏 sid 兜底）
     // 没有路径就没有可问的目录（远程会话的 cwd 在另一台机器上，见 projectNameOf）。
@@ -2667,6 +2686,18 @@ function main() {
       return frame.sessions || [];
     } catch (e) {
       logger.warn(`[gui] list_sessions failed: ${e.message}`);
+      return [];
+    }
+  }
+
+  // The whole register's sessions, this machine's and the other machines' (issue #2978).
+  // The remote rows are the only place a `remote|…` id's title can be read from.
+  async function listAllSessions() {
+    try {
+      const frame = await requireConn().sendCommandAndWait("list_all_sessions", {}, 5000);
+      return frame.sessions || [];
+    } catch (e) {
+      logger.warn(`[gui] list_all_sessions failed: ${e.message}`);
       return [];
     }
   }

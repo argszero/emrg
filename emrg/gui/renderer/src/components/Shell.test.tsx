@@ -175,7 +175,7 @@ function wrapper(children: ReactNode) {
  * predate this field keep measuring what they measured.
  */
 function openSessionsFrame(
-  entries: { sid: string; title?: string }[],
+  entries: { sid: string; title?: string; projectName?: string }[],
   activeSid?: string | null,
 ): DaemonEventFrame {
   return {
@@ -1028,6 +1028,26 @@ describe("Shell (Batch 5 slice 3 chat wiring)", () => {
     m.emit(openSessionsFrame([{ sid: "remote|m1|s2" }]));
     await waitFor(() => expect(screen.getAllByTestId("open-session-item")).toHaveLength(1));
     expect(screen.getByTestId("open-session-item").textContent).toContain("/mbp/s2");
+  });
+
+  it("侧栏里远程会话有标题时印标题，不是会话 id（宿主 2026-12-17）", async () => {
+    const m = mockEmrg();
+    m.listMachines.mockResolvedValue({
+      machines: [{ machine_id: "m1", name: "mbp", online: true }],
+      linked: true,
+      error: null,
+    });
+    render(wrapper(<Shell />));
+    await waitFor(() => expect(m.onEvent).toHaveBeenCalledTimes(1));
+    m.emit(
+      openSessionsFrame([
+        { sid: "remote|m1|s_260803_0946_bf50", projectName: "pku-paper-3d", title: "paper-main" },
+      ]),
+    );
+    await waitFor(() => expect(screen.getAllByTestId("open-session-item")).toHaveLength(1));
+    const text = screen.getByTestId("open-session-item").textContent;
+    expect(text).toContain("pku-paper-3d/paper-main");
+    expect(text).not.toContain("s_260803_0946_bf50");
   });
 
   // ── Batch 5 slice 8：任务表单 + Rant 对话框接线 ──
