@@ -1030,6 +1030,29 @@ describe("Shell (Batch 5 slice 3 chat wiring)", () => {
     expect(screen.getByTestId("open-session-item").textContent).toContain("mbp/");
   });
 
+  it("机器名在 daemon 连上之后再取一次（宿主 2026-12-17）", async () => {
+    // The first fetch runs at mount, before the daemon connection is up: the answer is an
+    // empty map, so the sidebar falls back to the id's first 8 characters. Nothing asked
+    // again until the connection came up — the missing dependency this test pins.
+    const m = mockEmrg();
+    m.listMachines.mockResolvedValueOnce({ machines: [], linked: true, error: null });
+    render(wrapper(<Shell />));
+    await waitFor(() => expect(m.onEvent).toHaveBeenCalledTimes(1));
+    m.emit(openSessionsFrame([{ sid: "remote|m1|s2", title: "Alpha" }]));
+    await waitFor(() => expect(screen.getAllByTestId("open-session-item")).toHaveLength(1));
+    expect(screen.getByTestId("open-session-item").textContent).toContain("m1/");
+
+    m.listMachines.mockResolvedValue({
+      machines: [{ machine_id: "m1", name: "mbp", online: true }],
+      linked: true,
+      error: null,
+    });
+    m.emit({ type: "status", data: { connected: true, model: "x" } });
+    await waitFor(() =>
+      expect(screen.getByTestId("open-session-item").textContent).toContain("mbp/"),
+    );
+  });
+
   it("侧栏里远程会话有标题时印标题，不是会话 id（宿主 2026-12-17）", async () => {
     const m = mockEmrg();
     m.listMachines.mockResolvedValue({

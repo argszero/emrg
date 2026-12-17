@@ -242,7 +242,12 @@ export function Shell() {
     return () => {
       live = false;
     };
-  }, [bridge, remoteMachineKey, activeView]);
+    // `connected` is the dependency that was missing (host, 2026-12-17): the first fetch
+    // ran at mount, before the daemon connection was up, so `emrg:listMachines` threw
+    // and `machineNames` returned {} — and nothing asked again until the window changed
+    // view or a new machine appeared, so the sidebar kept printing the id's first 8
+    // characters for a machine the account has named.
+  }, [bridge, remoteMachineKey, activeView, appState.connected]);
   // The window width is read once and then tracked: the left column's ceiling is what
   // the window leaves the body, so it has to be a live number, not a constant.
   const [windowWidth, setWindowWidth] = useState(() =>

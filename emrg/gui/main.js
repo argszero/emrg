@@ -577,7 +577,9 @@ function main() {
         // issue #2484：这次打开带 resume:false，daemon 的幽灵会话校验
         // （_handle_resume_session：meta 缺失/0 消息时按全局索引核对 cwd）没有机会跑，
         // 随后的 sendTask 就把这里的 cwd 交给了 daemon 的取/建路径。所以打开前先问准。
-        const asked = await askSessionCwd(sessionId, DEFAULT_CWD);
+        const asked = isRemoteSessionId(sessionId)
+          ? null
+          : await askSessionCwd(sessionId, DEFAULT_CWD);
         if (asked) sessionCwd = asked;
         conn = await openSession(sessionId, sessionCwd, { resume: false });
       }
@@ -923,7 +925,15 @@ function main() {
       // 顺序即优先级：daemon 的 index 答案是事实，projectPath 是调用方的候选，
       // 本地索引读不到才轮到它 —— 三者都没有就交 null 给 daemon 回 not_found，
       // 绝不隐式回退 homedir（那正是幽灵会话的来源）。
-      const asked = await askSessionCwd(sessionId, projectPath || DEFAULT_CWD);
+      // Host, 2026-12-17: a remote conversation's directory is on the machine that owns
+      // it, and asking this daemon costs the full 3-second timeout every time (measured
+      // 13:54:09.572 → 13:54:12.578, exactly 3.006 s, on every remote switch — the frame
+      // is carried to the other machine and never answered here). The tunnel fills the
+      // cwd it needs, so the ask is skipped for a remote id and the switch is as instant
+      // as a local one.
+      const asked = isRemoteSessionId(sessionId)
+        ? null
+        : await askSessionCwd(sessionId, projectPath || DEFAULT_CWD);
       // 宿主 2026-12-16：远程会话的目录在另一台机器上，本机查不到是常态 —
       // `resolve_session_cwd` 超时（3 秒）或本地索引里没有 `remote|…` 这一行时它就是
       // null，而 `touchOpenSession` 会拿它拼路径（`path.basename(null)` →
