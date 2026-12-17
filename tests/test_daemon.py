@@ -33,7 +33,7 @@ from emrg.server.scheduler import TaskHandler, TaskScheduler
 from emrg.tools import base as base_mod
 from tests.task_handler_factory import make_handler
 from tests.bounded_read import DEADLINE_SECONDS, within
-from emrg.session import Session, _validate_tool_messages
+from emrg.session import Session, _validate_tool_messages, session_dir
 
 
 # ── TaskHandler._build_evolution_prompt ─────────────────────
@@ -6938,3 +6938,41 @@ def test_save_attachment_refuses_a_session_this_machine_does_not_hold(tmp_path):
     frames = _drive(server, _save_attachment("s_261216_0930_n0such01", tmp_path, b"x"))
     assert frames[0]["type"] == "attachment_saved"
     assert "not found" in frames[0]["error"], frames[0]
+
+
+# Host, 2026-12-17: a remote conversation's three file groups were empty — the client
+# answered "no roots" for a `remote|…` id, because the directories live on the machine
+# that owns the conversation. That machine names them now (`session_roots`), from the
+# same index entry a resume is validated against.
+def test_session_roots_answers_the_two_roots_of_a_known_session(tmp_path, monkeypatch):
+    server = _make_server()
+    cwd = tmp_path / "project"
+    session_path = session_dir(cwd, "s_roots")
+    session_path.mkdir(parents=True)
+    monkeypatch.setattr(server, "_canonical_session_cwd", lambda sid: str(cwd))
+
+    frames = _drive(server, {"type": "session_roots", "session_id": "s_roots"})
+
+    assert len(frames) == 1, frames
+    frame = frames[0]
+    assert frame["type"] == "session_roots"
+    assert frame["agentRoot"] == str(cwd)
+    assert frame["sessionRoot"] == str(session_path)
+    assert frame["source"] == "index"
+
+
+def test_session_roots_answers_nothing_for_a_session_the_index_does_not_know(monkeypatch):
+    server = _make_server()
+    monkeypatch.setattr(server, "_canonical_session_cwd", lambda sid: None)
+
+    frame = _drive(server, {"type": "session_roots", "session_id": "s_nowhere"})[0]
+
+    assert frame["agentRoot"] is None, "an unknown session must not be rooted at a guess"
+    assert frame["sessionRoot"] is None
+    assert frame["source"] == "unknown"
+
+
+def test_session_roots_without_a_session_answers_an_error():
+    server = _make_server()
+    frame = _drive(server, {"type": "session_roots"})[0]
+    assert "error" in frame, frame

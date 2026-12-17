@@ -200,6 +200,10 @@ function main() {
   const DEFAULT_CWD = os.homedir();
   let configExists = false;
   let currentSessionId = null;
+  // 远程会话的两个根目录（sid → {agentRoot, sessionRoot}），由拥有该会话的那台机器回答
+  // （`session_roots`）。文件命令用它们判断一个路径属于哪台机器：不在这些根下面的路径仍是
+  // 本机的，照旧本地回答（宿主 2026-12-17）。
+  const remoteRoots = new Map();
   let reconnectTimer = null;
   // Rant 2026-08-09T13:16:36 ③/⑤：重连指数退避（1s→2s→4s→…封顶 60s）。
   // 之前固定 1s——daemon 缺失时每 5s 一轮 spawn，弹窗/日志风暴。成功连接后复位。
@@ -1319,9 +1323,38 @@ function main() {
       return { ok: false, error: "This build cannot install an update by itself." };
     });
 
+    /**
+     * 这个路径属于哪个远程会话，本机路径回答 null。
+     *
+     * 只有落在某台机器答回的根目录下面的路径才是那边的：其余路径仍是本机的，照旧本地回答。
+     * 「当前会话是远程的」不等于它所有命令都要过隧道 —— 编辑器还开着别的本机文件的标签页，
+     * 按前者一刀切会让那些读取落到另一台机器上。
+     */
+    function remoteSessionOfPath(p) {
+      const target = String(p || "");
+      if (!target) return null;
+      for (const [sid, roots] of remoteRoots) {
+        for (const root of [roots.agentRoot, roots.sessionRoot]) {
+          if (typeof root !== "string" || !root) continue;
+          const sep = root.includes("\\") && !root.includes("/") ? "\\" : "/";
+          if (target === root || target.startsWith(root.endsWith(sep) ? root : root + sep)) return sid;
+        }
+      }
+      return null;
+    }
+
+    /** 一条文件命令走哪条连接：远程根下的路径走那个会话的连接，其余走当前连接。 */
+    function fileConnFor(p) {
+      const sid = remoteSessionOfPath(p);
+      const own = sid ? connManager?.get(sid) : null;
+      return { sid, conn: own && own.connected ? own : requireConn() };
+    }
+
     ipcMain.handle("emrg:listFiles", async (_e, { path: p } = {}) => {
       if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
-      const frame = await requireConn().sendCommandAndWait("list_files", { path: p.trim() }, 10000);
+      const { sid, conn } = fileConnFor(p);
+      const payload = { path: p.trim(), ...(sid ? { session_id: sid } : {}) };
+      const frame = await conn.sendCommandAndWait("list_files", payload, 10000);
       if (frame.error) throw new Error(frame.error);
       return { entries: frame.entries || [], truncated: !!frame.truncated };
     });
@@ -1335,11 +1368,34 @@ function main() {
     // 让树去说「路径不存在」而不是由这里假装知道。
     ipcMain.handle("emrg:sessionRoots", async (_e, { sessionId } = {}) => {
       if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
-      // 宿主 2026-12-16：远程会话的目录在另一台机器上。这里曾经按本机路径去算它的会话目录，
-      // 于是右栏的目录树去 `list_files` 一个不存在的 Linux 路径（或一个 Windows 路径被本地
-      // daemon 判成「不是绝对路径」），屏幕上就是「加载历史失败 / path must be absolute」。
-      // 那两棵树本来也没有本机路径可显示——回答「没有」，不再编一个。
-      if (isRemoteSessionId(sessionId)) return { agentRoot: null, sessionRoot: null };
+      // 宿主 2026-12-17：右栏三个目录组在远程会话下全是空的 —— 这里曾经对 `remote|…` 直接
+      // 回答「没有根」，因为目录在另一台机器上、本机编不出路径（宿主 2026-12-16 那次修掉了
+      // 「path must be absolute」）。根目录由拥有该会话的那台机器回答（`session_roots`，经
+      // 会话自己的隧道过去），本机只照抄；答案记进 `remoteRoots`，下面那些文件命令据此判断
+      // 一个路径属于哪台机器。
+      if (isRemoteSessionId(sessionId)) {
+        const conn = connManager?.get(sessionId) || connManager?.daemonConn();
+        if (!conn || !conn.connected) return { agentRoot: null, sessionRoot: null };
+        try {
+          const frame = await conn.sendCommandAndWait(
+            "session_roots",
+            { session_id: sessionId },
+            10000,
+          );
+          const roots = {
+            agentRoot:
+              typeof frame?.agentRoot === "string" && frame.agentRoot ? frame.agentRoot : null,
+            sessionRoot:
+              typeof frame?.sessionRoot === "string" && frame.sessionRoot ? frame.sessionRoot : null,
+          };
+          if (roots.agentRoot || roots.sessionRoot) remoteRoots.set(sessionId, roots);
+          else remoteRoots.delete(sessionId);
+          return roots;
+        } catch (e) {
+          logger.warn(`[gui] session_roots failed sid=${sessionId}: ${e.message}`);
+          return { agentRoot: null, sessionRoot: null };
+        }
+      }
       let cwd = resolveSessionCwd(sessionId);
       if (!cwd) cwd = await askSessionCwd(sessionId, DEFAULT_CWD);
       if (!cwd) return { agentRoot: null, sessionRoot: null };
@@ -1355,7 +1411,9 @@ function main() {
       const params = { path: p.trim() };
       if (startLine !== undefined) params.start_line = startLine;
       if (lineLimit !== undefined) params.line_limit = lineLimit;
-      const frame = await requireConn().sendCommandAndWait("read_file", params, 10000);
+      const { sid, conn } = fileConnFor(p);
+      if (sid) params.session_id = sid;
+      const frame = await conn.sendCommandAndWait("read_file", params, 10000);
       // A failed read is **data here, not a throw**. `ipcRenderer.invoke` rebuilds an
       // Error from its message alone, so a `error_code` attached to one would not survive
       // the boundary — and that code is what lets the panel say *which* failure this is
@@ -1378,7 +1436,9 @@ function main() {
     // content, which is what lets the probe run on every focus.
     ipcMain.handle("emrg:statFile", async (_e, { path: p } = {}) => {
       if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
-      const frame = await requireConn().sendCommandAndWait("stat_file", { path: p.trim() }, 10000);
+      const { sid, conn } = fileConnFor(p);
+      const statPayload = { path: p.trim(), ...(sid ? { session_id: sid } : {}) };
+      const frame = await conn.sendCommandAndWait("stat_file", statPayload, 10000);
       if (frame.error) throw new Error(frame.error);
       return {
         exists: frame.exists !== false,
@@ -1394,11 +1454,18 @@ function main() {
       if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
       if (typeof content !== "string") throw new Error("content must be a string");
       if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      // 远程会话的 cwd 在另一台机器上：本机索引里没有它，问了也是 null，所以用那台机器答回的
+      // agent 根（`session_roots`）；都没问到时才落到 DEFAULT_CWD。
+      const remoteRoot = isRemoteSessionId(sessionId) ? remoteRoots.get(sessionId) : null;
       const frame = await requireConn().sendCommandAndWait("write_file", {
         path: p.trim(),
         content,
         session_id: sessionId,
-        cwd: cwd || resolveSessionCwd(sessionId) || DEFAULT_CWD,
+        cwd:
+          cwd ||
+          resolveSessionCwd(sessionId) ||
+          (remoteRoot && remoteRoot.agentRoot) ||
+          DEFAULT_CWD,
       }, 30000);
       if (frame.error) throw new Error(frame.error);
       return {
