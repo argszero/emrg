@@ -265,6 +265,10 @@ export function Shell() {
   // 切会话被拒时的可见提示（issue #2637）：拒绝必须落在人操作的那个面板上，
   // 而不是一个不在屏幕上的转录或一个未处理的 Promise。
   const [switchError, setSwitchError] = useState<string | null>(null);
+  // Host, 2026-12-17: why an update install did not start. The settings page closes
+  // as soon as the switch opens emrg-upgrade, so this banner in the main area is
+  // where the host reads the reason instead of a hint on a page that is gone.
+  const [installNotice, setInstallNotice] = useState<string | null>(null);
   const [dialogState, dispatch] = useReducer(dialogReducer, initialDialogState);
   // Batch 5 slice 8：任务表单 + Rant 对话框（vanilla openTaskForm/openRantForm 语义）
   const [taskForm, setTaskForm] = useState<{ task: TaskRec | null } | null>(null);
@@ -1511,6 +1515,11 @@ export function Shell() {
               {t("app.switchFailed", { msg: switchError })}
             </div>
           ) : null}
+          {installNotice ? (
+            <div className="switch-banner" role="alert" data-testid="install-error-banner">
+              {installNotice}
+            </div>
+          ) : null}
           {isPanelView ? (
             <>
               <WorkspaceView
@@ -1528,6 +1537,7 @@ export function Shell() {
                 onViewAgentSessions={(p) => void loadProjectSessions(p)}
                 onSelectAgentSession={(p, sid) => void selectProjectSession(p, sid)}
                 onOpenSession={(sid) => void selectSession(sid)}
+                onInstallFailed={setInstallNotice}
                 onAddAgent={() => void addProject()}
                 onDeleteAgent={(p) => void deleteAgent(p)}
                 onTriggerTask={(task) => void triggerTask(task)}
