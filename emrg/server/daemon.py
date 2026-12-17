@@ -10545,7 +10545,7 @@ class EmrgServer:
     async def _run_subagent_tool(
         self, *, parent_session_id: str, parent_cwd: str, prompt: str,
         timeout_s: int, intent: str = "", parent_tools: list[str] | None = None,
-        parent_sandbox: str | None = None,
+        parent_sandbox: str | None = None, model: str | None = None,
     ) -> dict:
         """Run one child session for one `subagent` call. Answers text or an error.
 
@@ -10571,6 +10571,7 @@ class EmrgServer:
             state=state,
             parent_tools=parent_tools,
             parent_sandbox=parent_sandbox,
+            model=model,
         ))
         try:
             done, _ = await asyncio.wait({child_task}, timeout=timeout_s)
@@ -10602,7 +10603,7 @@ class EmrgServer:
     async def _run_subagent_child(
         self, *, parent_session_id: str, parent_cwd: str, prompt: str,
         intent: str, state: dict, parent_tools: list[str] | None = None,
-        parent_sandbox: str | None = None,
+        parent_sandbox: str | None = None, model: str | None = None,
     ) -> dict:
         """The body of one delegation: pick a slot, run the child, report its answer."""
         started = time.monotonic()
@@ -10654,6 +10655,15 @@ class EmrgServer:
             Session.delete(child_id, slot_cwd)
             child = Session.create_with_id(child_id, slot_cwd)
             child.set_depth(depth + 1)
+            # Host, 2026-12-17: the child runs on the model this conversation uses, or
+            # on the one the call named. Before this the child was a brand-new session
+            # with no model of its own, so every delegation silently fell back to the
+            # global model — a conversation switched to another model delegated to the
+            # one it was not using. The choice is written onto the child session, which
+            # is what `_run_tool_loop_locked` reads to enter this turn's model scope.
+            chosen_model = (model or "").strip() or parent.model
+            if chosen_model:
+                child.set_model(chosen_model)
             # The child's tier is the parent's, never the child's own: authorization
             # a caller can choose for the thing it is authorizing is not a boundary.
             # The session's own tier first — the source of truth for a client's
@@ -10693,8 +10703,9 @@ class EmrgServer:
                 1 for r in child._read_history() if r.get("role") == "assistant"
             )
             logger.info(
-                "[sub-%d] delegate start: parent=%s child=%s depth=%d intent=%s",
+                "[sub-%d] delegate start: parent=%s child=%s depth=%d model=%s intent=%s",
                 slot, parent_session_id, child_id, depth + 1,
+                chosen_model or "global",
                 redact_string(intent) if intent else "-",
             )
 

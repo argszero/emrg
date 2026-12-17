@@ -567,3 +567,98 @@ def test_a_task_delegation_inherits_the_turns_tier(tmp_path, monkeypatch):
         "a child of a confined task ran at a wider tier; a delegation is the same "
         "authorisation one level down, never a way around it"
     )
+
+
+# ── the child's model (host, 2026-12-17) ──────────────────────────────────────
+#
+# The child was a brand-new session with no model of its own, so the model scope
+# its turn entered resolved to the global model — a conversation switched to
+# another model delegated to the one it was not using.
+
+
+def _delegate_through_the_tool(server, parent_id: str, parent_cwd: Path, **extra):
+    args = {
+        "prompt": "do the job",
+        "timeout_s": 10,
+        "_parent_session_id": parent_id,
+        "_parent_cwd": str(parent_cwd),
+        "intent": "a test delegation",
+    }
+    args.update(extra)
+    return _run(SubagentTool(server._run_subagent_tool).execute(args))
+
+
+def test_a_child_runs_on_the_model_its_parent_conversation_uses(tmp_path, monkeypatch):
+    server = _server(tmp_path, monkeypatch)
+    _stub_reply(server, "child answer")
+    parent = Session.create_with_id("parent-with-model", tmp_path)
+    parent.set_model("model-conversation-uses")
+
+    result = _delegate_through_the_tool(server, parent.session_id, tmp_path)
+
+    assert not result.error, result.content
+    child = Session.load(
+        _report_field(result.content, "session"),
+        Path(_report_field(result.content, "cwd")),
+    )
+    assert child.model == "model-conversation-uses", (
+        "the child fell back to the global model instead of the model its parent "
+        "conversation was switched to"
+    )
+
+
+def test_a_delegation_may_name_the_model_its_child_runs_on(tmp_path, monkeypatch):
+    server = _server(tmp_path, monkeypatch)
+    _stub_reply(server, "child answer")
+    parent = Session.create_with_id("parent-with-model-2", tmp_path)
+    parent.set_model("model-conversation-uses")
+
+    result = _delegate_through_the_tool(
+        server, parent.session_id, tmp_path, model="model-the-call-named",
+    )
+
+    assert not result.error, result.content
+    child = Session.load(
+        _report_field(result.content, "session"),
+        Path(_report_field(result.content, "cwd")),
+    )
+    assert child.model == "model-the-call-named", (
+        "the named model must win over the conversation's own"
+    )
+
+
+def test_the_tool_passes_a_named_model_through_and_refuses_a_non_string():
+    seen = {}
+
+    async def runner(**kwargs):
+        seen.update(kwargs)
+        return {"text": "ok"}
+
+    tool = SubagentTool(runner)
+    ok = _run(tool.execute({
+        "prompt": "do it",
+        "_parent_session_id": "p",
+        "_parent_cwd": "/tmp",
+        "model": "model-x",
+    }))
+    assert not ok.error, ok.content
+    assert seen["model"] == "model-x"
+
+    omitted = _run(tool.execute({
+        "prompt": "do it",
+        "_parent_session_id": "p",
+        "_parent_cwd": "/tmp",
+    }))
+    assert not omitted.error, omitted.content
+    assert seen["model"] is None, (
+        "an omitted model is silence, which the daemon reads off the parent session"
+    )
+
+    bad = _run(tool.execute({
+        "prompt": "do it",
+        "_parent_session_id": "p",
+        "_parent_cwd": "/tmp",
+        "model": 3,
+    }))
+    assert bad.error, "a non-string model must be refused"
+    assert "model" in bad.content
