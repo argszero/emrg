@@ -45,6 +45,13 @@ const api = {
   startWinUpgrade: (payload) => ipcRenderer.invoke("emrg:startWinUpgrade", payload),
   // 宿主 2026-12-16：设置页「安装」按钮 —— Windows 下载安装器、macOS 装 pkg，都先校验 SHA-256。
   installUpdate: (payload) => ipcRenderer.invoke("emrg:installUpdate", payload),
+  // Host, 2026-12-17: the download/install progress the main process holds, and its push.
+  updateInstallState: () => ipcRenderer.invoke("emrg:updateInstallState"),
+  onUpdateInstall: (listener) => {
+    const wrapped = (_event, state) => listener(state);
+    ipcRenderer.on("emrg:updateInstall", wrapped);
+    return () => ipcRenderer.removeListener("emrg:updateInstall", wrapped);
+  },
   restartDaemon: () => ipcRenderer.invoke("emrg:restartDaemon"),
   // 宿主 2026-12-16：设置 → 机器。列出本账号的全部机器，改名，删除（删除只让对方那台机器
   // 的 token 失效，它重新登录就回来）。

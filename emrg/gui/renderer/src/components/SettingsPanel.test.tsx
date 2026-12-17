@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { SettingsPanel } from "./SettingsPanel";
 import { I18nProvider } from "../lib/i18n";
 import { EN_DICT } from "../lib/i18n-dicts";
@@ -55,6 +55,7 @@ function setup(
     latestRelease?: Record<string, unknown> | null;
     onOpenSession?: (sid: string) => void;
     onInstallFailed?: (text: string | null) => void;
+    onUpgradeInSession?: (version: string) => void;
   } = {},
 ) {
   const { bridge, calls } = mockEmrg(over);
@@ -65,6 +66,7 @@ function setup(
         evolutionCount={props.evolutionCount}
         onOpenSession={props.onOpenSession}
         onInstallFailed={props.onInstallFailed}
+        onUpgradeInSession={props.onUpgradeInSession}
         latestRelease={
           props.latestRelease
             ? {
@@ -692,27 +694,89 @@ describe("SettingsPanel — version reading (issue #3212)", () => {
     expect(restartDaemon).toHaveBeenCalled();
   });
 
-  it("opens the emrg-upgrade session when the click starts the install (host, 2026-12-17)", async () => {
+  it("offers two buttons: one upgrades in the emrg-upgrade session, one downloads (host, 2026-12-17)", async () => {
     const checkUpdate = vi
       .fn()
       .mockResolvedValue(reading({ tag: "v0.4.6", version: "0.4.6", isNewer: true }));
-    // The install does not come back: on Windows the download runs for minutes and the
-    // app exits before this promise resolves, so the switch must not wait for it.
-    let finish: (v: unknown) => void = () => {};
-    const installUpdate = vi.fn().mockImplementation(
-      () => new Promise((resolve) => { finish = resolve; }),
-    );
-    const onOpenSession = vi.fn();
-    setup({ checkUpdate, installUpdate }, { version: "0.4.5", onOpenSession });
+    const installUpdate = vi.fn().mockResolvedValue({ ok: true, version: "0.4.6" });
+    const onUpgradeInSession = vi.fn();
+    setup({ checkUpdate, installUpdate }, { version: "0.4.5", onUpgradeInSession });
     fireEvent.click(screen.getByTestId("settings-tab-about"));
 
     fireEvent.click(screen.getByTestId("settings-check-update"));
     await waitFor(() => expect(screen.getByTestId("settings-install-update")).toBeTruthy());
+
+    // The session button names the version and does not download anything itself.
+    fireEvent.click(screen.getByTestId("settings-upgrade-in-session"));
+    expect(onUpgradeInSession).toHaveBeenCalledWith("0.4.6");
+    expect(installUpdate).not.toHaveBeenCalled();
+
+    // The download button downloads and stays on this page.
+    fireEvent.click(screen.getByTestId("settings-install-update"));
+    await waitFor(() =>
+      expect(installUpdate).toHaveBeenCalledWith({ tag: "v0.4.6", version: "0.4.6" }),
+    );
+  });
+
+  it("shows the download's progress bar and log as the main process reports them (host, 2026-12-17)", async () => {
+    const checkUpdate = vi
+      .fn()
+      .mockResolvedValue(reading({ tag: "v0.4.6", version: "0.4.6", isNewer: true }));
+    // The install never resolves in this test: the page must render the progress it is pushed.
+    const installUpdate = vi.fn().mockImplementation(() => new Promise(() => {}));
+    let push: (st: unknown) => void = () => {};
+    const onUpdateInstall = vi.fn((cb: (st: unknown) => void) => {
+      push = cb;
+      return () => {};
+    });
+    const updateInstallState = vi.fn().mockResolvedValue(null);
+    setup(
+      { checkUpdate, installUpdate, onUpdateInstall, updateInstallState },
+      { version: "0.4.5" },
+    );
+    fireEvent.click(screen.getByTestId("settings-tab-about"));
+    fireEvent.click(screen.getByTestId("settings-check-update"));
+    await waitFor(() => expect(screen.getByTestId("settings-install-update")).toBeTruthy());
     fireEvent.click(screen.getByTestId("settings-install-update"));
 
-    await waitFor(() => expect(onOpenSession).toHaveBeenCalledWith("emrg-upgrade"));
-    expect(screen.getByTestId("settings-install-update").textContent).toContain("0.4.6");
-    finish({ ok: true, version: "0.4.6" });
+    act(() => {
+      push({
+        tag: "v0.4.6",
+        version: "0.4.6",
+        percent: 42,
+        log: ["fetching the release of v0.4.6", "downloading EMRG-0.4.6-macos-arm64.pkg"],
+        done: false,
+      });
+    });
+
+    expect(screen.getByTestId("about-update-progress").getAttribute("value")).toBe("42");
+    expect(screen.getByTestId("about-update-percent").textContent).toContain("42");
+    const lines = screen.getAllByTestId("about-update-log-line").map((el) => el.textContent);
+    expect(lines.join(" | ")).toContain("downloading EMRG-0.4.6-macos-arm64.pkg");
+  });
+
+  it("restores the download's progress after the page is left and reopened (host, 2026-12-17)", async () => {
+    const checkUpdate = vi
+      .fn()
+      .mockResolvedValue(reading({ tag: "v0.4.6", version: "0.4.6", isNewer: true }));
+    const updateInstallState = vi.fn().mockResolvedValue({
+      tag: "v0.4.6",
+      version: "0.4.6",
+      percent: 80,
+      log: ["downloading EMRG-0.4.6-macos-arm64.pkg"],
+      done: false,
+    });
+    setup({ checkUpdate, updateInstallState }, { version: "0.4.5" });
+    fireEvent.click(screen.getByTestId("settings-tab-about"));
+
+    fireEvent.click(screen.getByTestId("settings-check-update"));
+    await waitFor(() => expect(screen.getByTestId("settings-install-update")).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByTestId("about-update-progress").getAttribute("value")).toBe("80"),
+    );
+    expect(screen.getAllByTestId("about-update-log-line").map((el) => el.textContent).join(" ")).toContain(
+      "downloading",
+    );
   });
 
   it("names the reason through the shell banner when the install did not start (host, 2026-12-17)", async () => {
@@ -728,7 +792,7 @@ describe("SettingsPanel — version reading (issue #3212)", () => {
     await waitFor(() => expect(screen.getByTestId("settings-install-update")).toBeTruthy());
     fireEvent.click(screen.getByTestId("settings-install-update"));
     await waitFor(() => expect(screen.getByTestId("about-update-install-error")).toBeTruthy());
-    expect(onOpenSession).toHaveBeenCalledWith("emrg-upgrade");
+    expect(onOpenSession).not.toHaveBeenCalled();
     expect(onInstallFailed.mock.calls[0]).toEqual([null]);
     expect(onInstallFailed).toHaveBeenLastCalledWith(
       expect.stringContaining("no SHA-256 published"),

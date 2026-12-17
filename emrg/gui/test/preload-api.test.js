@@ -37,6 +37,8 @@ const EXPECTED_INVOKE_METHODS = [
   "startWinUpgrade",
   // 宿主 2026-12-16：设置页的「安装」按钮（Windows 安装器 / macOS pkg）。
   "installUpdate",
+  // 宿主 2026-12-17：下载安装的进度由主进程持有——界面切走再回来问一次就复原。
+  "updateInstallState",
   "restartDaemon",
   "relaunchGui",
   "switchSession",
@@ -147,6 +149,8 @@ const EXPECTED_EVENT_SUBSCRIPTIONS = {
   // 宿主 2026-12-12T14:30：视图每次导航后把「现在在哪、能不能退/进」推上来，两个按钮据此
   // 或亮或灰。页面自己的链接也会触发它，这也是地址栏跟着走的原因。
   onBrowserNav: "emrg:browserNav",
+  // 宿主 2026-12-17：下载/安装进度推进时主进程推一条过来（进度条与日志）。
+  onUpdateInstall: "emrg:updateInstall",
 };
 
 /**

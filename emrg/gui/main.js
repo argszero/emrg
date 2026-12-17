@@ -106,14 +106,14 @@ function httpsGetJson(url, timeoutMs = 20000, redirects = 0) {
   });
 }
 
-function downloadToFile(url, dest, timeoutMs = 300000, redirects = 0) {
+function downloadToFile(url, dest, timeoutMs = 300000, redirects = 0, onProgress = null) {
   return new Promise((resolve, reject) => {
     const req = https.get(url, { headers: { "User-Agent": "emrg-gui" }, timeout: timeoutMs }, (res) => {
       const code = res.statusCode || 0;
       if (code >= 300 && code < 400 && res.headers.location && redirects < 5) {
         res.resume();
         resolve(
-          downloadToFile(new URL(res.headers.location, url).toString(), dest, timeoutMs, redirects + 1),
+          downloadToFile(new URL(res.headers.location, url).toString(), dest, timeoutMs, redirects + 1, onProgress),
         );
         return;
       }
@@ -124,6 +124,9 @@ function downloadToFile(url, dest, timeoutMs = 300000, redirects = 0) {
       }
       const out = fs.createWriteStream(dest);
       let done = false;
+      const total = Number(res.headers["content-length"] || 0) || 0;
+      let got = 0;
+      if (onProgress) res.on("data", (chunk) => { got += chunk.length; onProgress(got, total); });
       const fail = (err) => {
         if (done) return;
         done = true;
@@ -1214,6 +1217,38 @@ function main() {
       };
     });
 
+    // 宿主 2026-12-17：下载安装的进度。主进程留着这一份，界面切走再回来问一次就复原；
+    // 每次推进同时推一条 `update_install` 给渲染层。
+    let installProgress = null;
+    function reportInstall(patch) {
+      installProgress = { ...(installProgress || {}), ...patch, at: Date.now() };
+      if (Array.isArray(installProgress.log) && installProgress.log.length > 200) {
+        installProgress = { ...installProgress, log: installProgress.log.slice(-200) };
+      }
+      pushInstallProgress();
+      return installProgress;
+    }
+    function pushInstallProgress() {
+      // Its own channel, never `emrg:event`: that one is the daemon's frame stream, and a
+      // second speaker on it reads as an unknown frame type to whoever is listening.
+      if (win && !win.isDestroyed()) win.webContents.send("emrg:updateInstall", installProgress);
+    }
+    function startInstallProgress(tag, version) {
+      installProgress = {
+        tag, version, phase: "starting", percent: null, log: [],
+        done: false, ok: null, error: null, at: Date.now(),
+      };
+      pushInstallProgress();
+      return installProgress;
+    }
+    function installLog(line) {
+      return reportInstall({ log: (installProgress?.log || []).concat([String(line)]) });
+    }
+    function installProgressPercent(got, total) {
+      if (!total) return reportInstall({ percent: null });
+      return reportInstall({ percent: Math.max(0, Math.min(100, Math.round((got / total) * 100))) });
+    }
+
     // Windows 一键升级（宿主 2026-12-15）：界面把「要装哪个 tag」交给这里，剩下的全在
     // 主进程——取 release、挑安装器、下载、核对 SHA-256、静默启动，然后自己退出。旧
     // 版本由安装器的 PrepareToInstall（stop_all.py）关掉，新版本由 [Run] 拉起来。
@@ -1224,9 +1259,11 @@ function main() {
       winUpgradeLaunched = true;
       const dir = path.join(os.tmpdir(), `emrg-upgrade-${tag}`);
       const logPath = path.join(dir, "install.log");
+      startInstallProgress(tag, version);
       try {
         cleanupOldUpgradeDirs();
         fs.mkdirSync(dir, { recursive: true });
+        installLog(`fetching the release of ${tag}`);
         const release = await httpsGetJson(releaseApiUrl(tag));
         const asset = pickInstallerAsset(release, version);
         if (!asset) throw new Error(`Release ${tag} has no Windows installer.`);
@@ -1235,7 +1272,9 @@ function main() {
           throw new Error(`Release ${tag} publishes no SHA-256 for ${asset.name}; the download cannot be trusted.`);
         }
         const installer = installerPath(dir, asset.name);
-        await downloadToFile(asset.url, installer);
+        installLog(`downloading ${asset.name}`);
+        await downloadToFile(asset.url, installer, 300000, 0, installProgressPercent);
+        installLog("checking the SHA-256 of the download");
         const got = await sha256File(installer);
         if (got !== asset.sha256) {
           try { fs.rmSync(installer, { force: true }); } catch { /* ignore */ }
@@ -1247,6 +1286,8 @@ function main() {
           child.once("spawn", () => { child.unref(); resolve(); });
         });
         logger.info(`[gui] win upgrade started: ${tag}, installer log ${logPath}`);
+        installLog(`installer started, log at ${logPath}`);
+        reportInstall({ phase: "done", done: true, ok: true, percent: 100 });
         // 安装器第一步就是 stop_all.py 关掉 GUI。本进程自己先退出，让文件锁松开，
         // 也让宿主看到的是一次干净的关闭而不是被杀。
         setTimeout(() => { app.exit(0); }, 500);
@@ -1254,6 +1295,8 @@ function main() {
       } catch (e) {
         winUpgradeLaunched = false;
         logger.warn(`[gui] win upgrade failed: ${e.message}`);
+        installLog(`failed: ${e.message}`);
+        reportInstall({ phase: "failed", done: true, ok: false, error: e.message });
         return { ok: false, error: e.message };
       }
     }
@@ -1272,9 +1315,11 @@ function main() {
     // 重启（emrg:restartDaemon 那条链）。
     async function runMacUpgrade(tag, version) {
       const dir = path.join(os.tmpdir(), `emrg-upgrade-${tag}`);
+      startInstallProgress(tag, version);
       try {
         cleanupOldUpgradeDirs();
         fs.mkdirSync(dir, { recursive: true });
+        installLog(`fetching the release of ${tag}`);
         const release = await httpsGetJson(releaseApiUrl(tag));
         const asset = pickMacPkgAsset(release, version);
         if (!asset) throw new Error(`Release ${tag} has no macOS installer.`);
@@ -1283,7 +1328,9 @@ function main() {
           throw new Error(`Release ${tag} publishes no SHA-256 for ${asset.name}; the download cannot be trusted.`);
         }
         const pkg = installerPath(dir, asset.name);
-        await downloadToFile(asset.url, pkg);
+        installLog(`downloading ${asset.name}`);
+        await downloadToFile(asset.url, pkg, 300000, 0, installProgressPercent);
+        installLog("checking the SHA-256 of the download");
         const got = await sha256File(pkg);
         if (got !== asset.sha256) {
           try { fs.rmSync(pkg, { force: true }); } catch { /* ignore */ }
@@ -1305,9 +1352,13 @@ function main() {
           throw new Error(out.text.trim().slice(-400) || `installer exited ${out.code}`);
         }
         logger.info(`[gui] mac upgrade installed: ${tag} (${asset.name})`);
+        installLog("installed — restart EMRG to run the new version");
+        reportInstall({ phase: "done", done: true, ok: true, percent: 100 });
         return { ok: true, version, installer: asset.name };
       } catch (e) {
         logger.warn(`[gui] mac upgrade failed: ${e.message}`);
+        installLog(`failed: ${e.message}`);
+        reportInstall({ phase: "failed", done: true, ok: false, error: e.message });
         return { ok: false, error: e.message };
       }
     }
@@ -1322,6 +1373,9 @@ function main() {
       if (MAC_SELF_INSTALL) return runMacUpgrade(tag, version);
       return { ok: false, error: "This build cannot install an update by itself." };
     });
+
+    // 宿主 2026-12-17：界面切走再回来时，安装进度（进度条 + 日志）从主进程这一份复原。
+    ipcMain.handle("emrg:updateInstallState", async () => installProgress);
 
     /**
      * 这个路径属于哪个远程会话，本机路径回答 null。

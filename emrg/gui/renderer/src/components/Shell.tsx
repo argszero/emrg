@@ -161,6 +161,8 @@ interface WorkspaceBridge {
    * （daemon 内存 _run_version 不更新 → 心跳持续报版本差 → 横幅永不消失）。
    */
   restartDaemon?(): Promise<unknown>;
+  /** Host, 2026-12-17: 「会话升级」 — say which version the emrg-upgrade session must install. */
+  sendMessage?(p: { sessionId: string | null; text: string; requestId?: string }): Promise<unknown>;
   /**
    * Windows 一键升级（宿主 2026-12-15）：下载当前 release 的安装器、校验 SHA-256、
    * 静默启动。返回 `ok:false` 时旧版本还在运行，界面可以显示原因。
@@ -1537,6 +1539,23 @@ export function Shell() {
                 onViewAgentSessions={(p) => void loadProjectSessions(p)}
                 onSelectAgentSession={(p, sid) => void selectProjectSession(p, sid)}
                 onOpenSession={(sid) => void selectSession(sid)}
+                onUpgradeInSession={(version) => {
+                  // Host, 2026-12-17: 「会话升级到 vX」 is two acts in one order — open the
+                  // emrg-upgrade session where the install is watched, then tell its agent
+                  // which version to install. The switch comes first: a message sent before
+                  // the session is open would land in whatever was on screen.
+                  void (async () => {
+                    await selectSession("emrg-upgrade");
+                    try {
+                      await wsBridge()?.sendMessage?.({
+                        sessionId: "emrg-upgrade",
+                        text: `升级到 v${version}`,
+                      });
+                    } catch (e) {
+                      setInstallNotice(String((e as Error)?.message ?? e));
+                    }
+                  })();
+                }}
                 onInstallFailed={setInstallNotice}
                 onAddAgent={() => void addProject()}
                 onDeleteAgent={(p) => void deleteAgent(p)}
