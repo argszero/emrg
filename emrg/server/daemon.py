@@ -9835,9 +9835,9 @@ class EmrgServer:
 
         A remote conversation's message names a path on the machine that owns it, and
         the client displaying that message has no such file. This answers those bytes
-        and nothing else: the subject must be a regular file **directly inside the
-        session's own `images/` directory**, so a tunnel that can display a picture
-        cannot be turned into a way to read arbitrary files.
+        and nothing else: the subject must be an image file **inside the session's own
+        directory**, so a tunnel that can display a picture cannot be turned into a way to
+        read arbitrary files.
         """
         session_id = msg.get("session_id") or ""
         path_str = msg.get("path") or ""
@@ -9854,7 +9854,7 @@ class EmrgServer:
             return
         try:
             target = Path(path_str).resolve()
-            images_dir = session.images_dir.resolve()
+            session_root = session.dir_path.resolve()
         except (OSError, ValueError):
             await self._send(ws, {
                 "type": "image_content",
@@ -9862,13 +9862,18 @@ class EmrgServer:
                 "error": "read_image: unreadable image path",
             })
             return
-        # `normcase` is identity on POSIX and folds on Windows, where the two spellings
-        # of one directory can differ only by case without naming two directories.
-        if os.path.normcase(str(target.parent)) != os.path.normcase(str(images_dir)):
+        # Host, 2026-12-17: an answer a remote conversation wrote can embed a picture the
+        # session itself drew — `![…](/…/sessions/<sid>/tmp/gexp/out.png)` — and the client
+        # showing that answer has no file at that path on its own machine. So the subject
+        # is any image under the session's own directory, not only `images/`: `tmp/` is
+        # where a tool writes what it was asked to draw. Everything outside stays refused,
+        # and so does a file whose bytes are not an image — a tunnel that can show a
+        # picture reads no document.
+        if not target.is_relative_to(session_root):
             await self._send(ws, {
                 "type": "image_content",
                 "session_id": session_id,
-                "error": "read_image: only the session's own images can be read",
+                "error": "read_image: only files inside the session's own directory can be read",
             })
             return
         kind = _non_regular_kind(target)
@@ -9888,11 +9893,19 @@ class EmrgServer:
                 "error": f"read_image: {exc}",
             })
             return
+        mime = _image_mime_of(raw)
+        if mime == "application/octet-stream":
+            await self._send(ws, {
+                "type": "image_content",
+                "session_id": session_id,
+                "error": f"read_image: {path_str} is not an image",
+            })
+            return
         await self._send(ws, {
             "type": "image_content",
             "session_id": session_id,
             "path": str(target),
-            "mime": _image_mime_of(raw),
+            "mime": mime,
             "data": base64.b64encode(raw).decode("ascii"),
         })
 
