@@ -46,6 +46,23 @@ export interface SettingsPanelProps {
    * means "an install is starting, clear the old banner".
    */
   onInstallFailed?: (text: string | null) => void;
+  /**
+   * Host, 2026-12-17: 「会话升级到 vX」 — the shell switches to the emrg-upgrade session and
+   * sends it the version to install. This panel only says which version was asked for.
+   */
+  onUpgradeInSession?: (version: string) => void;
+}
+
+/** What the main process reports about a running download/install (进度条 + 日志). */
+export interface InstallProgress {
+  tag?: string;
+  version?: string;
+  phase?: string;
+  percent?: number | null;
+  log?: string[];
+  done?: boolean;
+  ok?: boolean | null;
+  error?: string | null;
 }
 
 interface ModelRec {
@@ -179,6 +196,9 @@ interface EmrgBridge {
    * `ok: false` means the install never started, and `error` says why.
    */
   installUpdate?(p: { tag: string; version: string }): Promise<{ ok?: boolean; error?: string; already?: boolean; version?: string; installer?: string } | null>;
+  /** Host, 2026-12-17: the download's progress as the main process holds it (restores on return). */
+  updateInstallState?(): Promise<InstallProgress | null>;
+  onUpdateInstall?(cb: (state: InstallProgress) => void): (() => void) | void;
 }
 
 function bridge(): EmrgBridge | undefined {
@@ -224,6 +244,8 @@ function VersionReading({
   onInstall,
   onRestart,
   restarting = false,
+  onSessionUpgrade,
+  progress = null,
 }: {
   reading: UpdateCheckReading | null;
   checking: boolean;
@@ -234,6 +256,8 @@ function VersionReading({
   onInstall?: () => void;
   onRestart?: () => void;
   restarting?: boolean;
+  onSessionUpgrade?: () => void;
+  progress?: InstallProgress | null;
 }) {
   const { t } = useI18n();
   const state = checking
@@ -283,6 +307,17 @@ function VersionReading({
         >
           {checking ? t("settings.updateChecking") : t("settings.updateCheckBtn")}
         </button>
+        {state === "newer" && onSessionUpgrade && !installedVersion ? (
+          <button
+            type="button"
+            className="btn"
+            data-testid="settings-upgrade-in-session"
+            onClick={onSessionUpgrade}
+            disabled={installing || checking}
+          >
+            {t("settings.updateSessionBtn", { version: reading?.version ?? "" })}
+          </button>
+        ) : null}
         {state === "newer" && onInstall && !installedVersion ? (
           <button
             type="button"
@@ -291,9 +326,7 @@ function VersionReading({
             onClick={onInstall}
             disabled={installing || checking}
           >
-            {installing
-              ? t("settings.updateInstalling", { version: reading?.version ?? "" })
-              : t("settings.updateInstallBtn", { version: reading?.version ?? "" })}
+            {t("settings.updateInstallBtn", { version: reading?.version ?? "" })}
           </button>
         ) : null}
         {state === "newer" && installedVersion && onRestart ? (
@@ -308,6 +341,23 @@ function VersionReading({
           </button>
         ) : null}
       </div>
+      {progress && (progress.log?.length ?? 0) > 0 ? (
+        <div className="hint" style={{ marginTop: 6 }}>
+          <progress
+            data-testid="about-update-progress"
+            max={100}
+            value={typeof progress.percent === "number" ? progress.percent : 0}
+          />
+          {typeof progress.percent === "number" ? (
+            <span data-testid="about-update-percent"> {progress.percent}%</span>
+          ) : null}
+          {(progress.log || []).map((line, i) => (
+            <div key={i} data-testid="about-update-log-line">
+              {line}
+            </div>
+          ))}
+        </div>
+      ) : null}
       {state === "newer" && installedVersion ? (
         <div className="hint" data-testid="about-update-installed" style={{ marginTop: 6 }}>
           {t("settings.updateInstalledRestart", { version: installedVersion })}
@@ -442,6 +492,7 @@ export function SettingsPanel({
   evolutionCount = null,
   onOpenSession,
   onInstallFailed,
+  onUpgradeInSession,
 }: SettingsPanelProps) {
   const { t } = useI18n();
   const [tab, setTab] = useState<SettingsTab>("model");
@@ -487,6 +538,23 @@ export function SettingsPanel({
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
   const [installedVersion, setInstalledVersion] = useState<string | null>(null);
+  // Host, 2026-12-17: the download's progress, held by the main process — so switching
+  // away from this page and coming back still shows the bar and the log it left behind.
+  const [installProgress, setInstallProgress] = useState<InstallProgress | null>(null);
+  useEffect(() => {
+    const b = bridge();
+    let live = true;
+    void Promise.resolve(b?.updateInstallState?.())
+      .then((st) => {
+        if (live && st) setInstallProgress(st as InstallProgress);
+      })
+      .catch(() => {});
+    const off = b?.onUpdateInstall?.((st) => setInstallProgress(st as InstallProgress));
+    return () => {
+      live = false;
+      if (typeof off === "function") off();
+    };
+  }, []);
   // model 行内表单态（vanilla openModelForm/saveModelForm）
   const [formOpen, setFormOpen] = useState(false);
   const [editingName, setEditingName] = useState<string | null>(null);
@@ -1061,12 +1129,10 @@ export function SettingsPanel({
       return;
     }
     setInstallingUpdate(true);
-    // Host, 2026-12-17: the session opens when the click starts the install, not when
-    // the installer returns. On Windows the download alone runs for minutes and the
-    // app exits right after the installer is spawned, so the awaited call never
-    // resolves in front of the host — 0.4.5 sat on 「正在下载并安装 v0.4.6…」 with no
-    // session opening at all.
-    onOpenSession?.("emrg-upgrade");
+    // Host, 2026-12-17: this button is the download path — the session button beside it is
+    // the one that opens emrg-upgrade. A download that stayed on this page shows its own
+    // progress (main remembers it, so leaving and coming back still finds it).
+    setInstallProgress(null);
     onInstallFailed?.(null);
     try {
       const res = await b.installUpdate({ tag: reading.tag, version: reading.version });
@@ -1607,6 +1673,12 @@ export function SettingsPanel({
                 onInstall={() => void handleInstallUpdate()}
                 onRestart={() => void handleRestartDaemon()}
                 restarting={restarting}
+                progress={installProgress ?? (installingUpdate ? { log: [t("settings.updateInstalling", { version: (pressReading ?? latestRelease)?.version ?? "" })] } : null)}
+                onSessionUpgrade={
+                  onUpgradeInSession
+                    ? () => onUpgradeInSession((pressReading ?? latestRelease)?.version ?? "")
+                    : undefined
+                }
               />
             </div>
             <div className="settings-group">
