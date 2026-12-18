@@ -11,6 +11,13 @@ vi.mock("./PdfBody", () => ({
   ),
 }));
 
+/** docx-preview needs a real layout engine; the dispatcher only has to hand the bytes over. */
+vi.mock("./DocxBody", () => ({
+  DocxBody: ({ bytes }: { bytes: Uint8Array }) => (
+    <div data-testid="doc-docx" data-size={bytes.length} />
+  ),
+}));
+
 function wrap(node: ReactNode) {
   return <I18nProvider lang="en">{node}</I18nProvider>;
 }
@@ -25,22 +32,35 @@ describe("DocumentPreview", () => {
     expect(screen.getByTestId("doc-preview-unavailable")).toBeTruthy();
   });
 
-  it("Word and PowerPoint state the missing conversion rather than pretending to open", () => {
+  it("PowerPoint without a converter states the missing conversion rather than pretending to open", () => {
     const loadBytes = vi.fn();
-    render(wrap(<DocumentPreview path="/docs/spec.docx" loadBytes={loadBytes} />));
+    render(wrap(<DocumentPreview path="/docs/slides.pptx" loadBytes={loadBytes} />));
     expect(screen.getByTestId("doc-preview-office")).toBeTruthy();
     expect(loadBytes).not.toHaveBeenCalled();
   });
 
-  it("Word / PowerPoint are converted to PDF on the owning machine and shown by the PDF body", async () => {
+  it("a .docx is laid out in the browser, without asking for a LibreOffice conversion", async () => {
+    const docx = bytes("PK fake docx");
+    const loadBytes = vi.fn().mockResolvedValue({ bytes: docx, size: docx.length });
+    const loadPdf = vi.fn();
+    render(
+      wrap(<DocumentPreview path="/docs/spec.docx" loadBytes={loadBytes} loadPdf={loadPdf} />),
+    );
+    await waitFor(() => expect(screen.getByTestId("doc-docx")).toBeTruthy());
+    expect(screen.getByTestId("doc-docx").getAttribute("data-size")).toBe(String(docx.length));
+    expect(loadBytes).toHaveBeenCalledWith("/docs/spec.docx");
+    expect(loadPdf).not.toHaveBeenCalled();
+  });
+
+  it("PowerPoint is converted to PDF on the owning machine and shown by the PDF body", async () => {
     const pdf = bytes("%PDF-1.4 converted");
     const loadPdf = vi.fn().mockResolvedValue({ bytes: pdf, size: pdf.length });
     const loadBytes = vi.fn();
     render(
-      wrap(<DocumentPreview path="/docs/spec.docx" loadBytes={loadBytes} loadPdf={loadPdf} />),
+      wrap(<DocumentPreview path="/docs/slides.pptx" loadBytes={loadBytes} loadPdf={loadPdf} />),
     );
     await waitFor(() => expect(screen.getByTestId("doc-pdf")).toBeTruthy());
-    expect(loadPdf).toHaveBeenCalledWith("/docs/spec.docx");
+    expect(loadPdf).toHaveBeenCalledWith("/docs/slides.pptx");
     expect(loadBytes).not.toHaveBeenCalled();
   });
 

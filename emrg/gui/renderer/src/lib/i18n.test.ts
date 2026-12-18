@@ -240,11 +240,13 @@ describe("词典完整性守卫（防漂移）", () => {
   // 2026-12-18：GUI 接上压缩结果（`compact_result` 广播）。成功的仍是 `app.compacted`
   // （与回放同一个键，#2351），另加两条：没有可压缩的消息、压缩失败 —— 中英各加两条
   // → 704 + 2 = 706。
-  it("zh/en 各 706 个 key 且完全对齐", () => {
+  // 2026-12-18：Word 文档预览改用 docx-preview 渲染，失败文案 `editor.previewDocxFailed`
+  // —— 中英各加一条 → 706 + 1 = 707。
+  it("zh/en 各 707 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(706);
-    expect(enKeys.length).toBe(706);
+    expect(zhKeys.length).toBe(707);
+    expect(enKeys.length).toBe(707);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);

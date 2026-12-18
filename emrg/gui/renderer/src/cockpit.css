@@ -2019,6 +2019,111 @@ button.conn-chip.model-chip.own {
   color: var(--danger, #c0392b);
 }
 
+/* ── Document previews (host 2026-12-18) ─────────────────────────────────────
+   A pdf, a spreadsheet and a Word document all open into the same scrolling
+   panel, so moving from one file to the next does not move where the scrollbar
+   means. The bodies were styled nowhere before: a sheet of borders and a stack
+   of white pages had no surface of their own to sit on. */
+
+.doc-preview {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  padding: 12px;
+  gap: 8px;
+  background: var(--bg-soft);
+}
+
+/* PDF: each page is a sheet of paper on the panel, scaled down to the column. */
+.doc-pdf-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.doc-pdf-page {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  background: #fff;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+}
+
+/* Word: docx-preview ships its own stylesheet for the pages, including a gray
+   backdrop and centred pages; the pages keep their natural width and the panel
+   scrolls sideways, because shrinking a page clips the text inside it. */
+.doc-docx-pages {
+  min-width: 0;
+}
+
+.doc-docx-pages .doc-docx-page-wrapper {
+  background: transparent;
+  padding: 0;
+  align-items: flex-start;
+}
+
+.doc-docx-pages section.doc-docx-page {
+  margin-bottom: 12px;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+}
+
+/* Spreadsheet: tabs on top, the grid in a box of its own that scrolls both ways. */
+.doc-sheet-tabs {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.doc-sheet-tab {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.doc-sheet-tab:hover {
+  background: var(--bg-hover);
+}
+
+.doc-sheet-tab.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.doc-sheet-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+}
+
+.doc-sheet-table {
+  border-collapse: collapse;
+  font-size: var(--fs-small);
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.doc-sheet-table td {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  vertical-align: top;
+}
+
 /* ── The band's three readings and the ranking they open ─────────────────────
    Rant 2026-11-20T17:30:50. Three readings answer three questions and one table can be
    sorted by one scale, so each reading is a control and each opens its own ranking. */

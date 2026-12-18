@@ -55,6 +55,7 @@ import { ContextMenu } from "./ContextMenu";
 import { DocumentPreview, type LoadBytes } from "./DocumentPreview";
 import { overlayCount, subscribeOverlays } from "../lib/overlay";
 import { previewKindOf } from "../lib/previewKind";
+import type { SheetCellPick } from "./SheetBody";
 import type { EditorState as CodeMirrorState } from "@codemirror/state";
 
 /**
@@ -175,7 +176,8 @@ interface Snapshot {
 }
 
 /** The lines a spot covers, in the spelling the message carries: `L12`, or `L12-L40`. */
-function linesLabel(spot: { lineFrom: number; lineTo: number }): string {
+function linesLabel(spot: { lineFrom: number; lineTo: number; cell?: { sheet: string; ref: string } }): string {
+  if (spot.cell) return `${spot.cell.sheet}!${spot.cell.ref}`;
   return spot.lineFrom === spot.lineTo
     ? `L${spot.lineFrom}`
     : `L${spot.lineFrom}-L${spot.lineTo}`;
@@ -263,6 +265,8 @@ interface BrowserNavState {
 /** One stretch of the open file, in that file's own offsets and lines. */
 interface EditorAnnoSpot {
   path: string;
+  /** A spreadsheet note points at a cell; a text note leaves this out. */
+  cell?: { sheet: string; ref: string };
   /** Offsets in the page the editor holds, which is what a mark is painted at. */
   from: number;
   to: number;
@@ -438,6 +442,20 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     };
   };
 
+  /** A cell clicked in the spreadsheet, in the same shape a text selection takes. */
+  const spotOfCell = (pick: SheetCellPick): EditorAnnoSpot | null => {
+    if (!activeFile) return null;
+    return {
+      path: activeFile.path,
+      cell: { sheet: pick.sheet, ref: pick.ref },
+      from: 0,
+      to: 0,
+      text: pick.text,
+      lineFrom: 0,
+      lineTo: 0,
+    };
+  };
+
   /**
    * What the editor reports as selected.
    *
@@ -484,6 +502,18 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     setAnnoDraft(null);
     setAnnoBody("");
   };
+
+  const sheetMarks = useMemo(
+    () =>
+      annoItems
+        .filter((item) => item.path === activeFile?.path && item.cell)
+        .map((item) => ({
+          sheet: item.cell!.sheet,
+          ref: item.cell!.ref,
+          text: item.text,
+        })),
+    [annoItems, activeFile?.path],
+  );
 
   const annoMarks = useMemo(
     () =>
@@ -1020,6 +1050,100 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     return null;
   })();
 
+  const annoDock = annoOn && !browserOn && (annoDraft || annoItems.length > 0) ? (
+    <div className="editor-anno-dock" data-testid="editor-anno-dock">
+      {annoDraft ? (
+        <div className="editor-anno-card" data-testid="editor-anno-card">
+          <div className="editor-anno-quote">
+            <span className="editor-anno-lines" data-testid="editor-anno-lines">
+              {linesLabel(annoDraft)}
+            </span>
+            <q>{clipText(annoDraft.text)}</q>
+          </div>
+          <textarea
+            className="editor-anno-body"
+            data-testid="editor-anno-body"
+            value={annoBody}
+            placeholder={t("editor.annoPlaceholder")}
+            aria-label={t("editor.annoPlaceholder")}
+            onChange={(e) => setAnnoBody(e.target.value)}
+            onKeyDown={(e) => {
+              // Enter writes a line; the batch's key is the platform's submit chord, so a
+              // note can be more than one line without leaving the card.
+              if (e.key !== "Enter" || (!e.metaKey && !e.ctrlKey)) return;
+              e.preventDefault();
+              addAnno();
+            }}
+          />
+          <div className="editor-anno-actions">
+            <button
+              type="button"
+              className="editor-ask-btn"
+              data-testid="editor-anno-cancel"
+              onClick={() => {
+                setAnnoDraft(null);
+                setAnnoBody("");
+              }}
+            >
+              {t("editor.cancel")}
+            </button>
+            <button
+              type="button"
+              className="editor-ask-btn primary"
+              data-testid="editor-anno-add"
+              disabled={annoBody.trim().length === 0}
+              onClick={addAnno}
+            >
+              {t("editor.annoAdd")}
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {annoItems.length > 0 ? (
+        <div className="editor-anno-strip" data-testid="editor-anno-strip">
+          <ul className="editor-anno-list">
+            {annoItems.map((item) => (
+              <li className="editor-anno-row" data-testid="editor-anno-row" key={item.id}>
+                <span className="editor-anno-lines">{linesLabel(item)}</span>
+                <span className="editor-anno-row-body">{clipText(item.body)}</span>
+                <button
+                  type="button"
+                  className="editor-anno-remove"
+                  data-testid="editor-anno-remove"
+                  aria-label={t("editor.annoRemove")}
+                  title={t("editor.annoRemove")}
+                  onClick={() =>
+                    setAnnoItems((prev) => prev.filter((row) => row.id !== item.id))
+                  }
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="editor-anno-actions">
+            <button
+              type="button"
+              className="editor-ask-btn"
+              data-testid="editor-anno-clear"
+              onClick={() => setAnnoItems([])}
+            >
+              {t("editor.annoClear")}
+            </button>
+            <button
+              type="button"
+              className="editor-ask-btn primary"
+              data-testid="editor-anno-send"
+              onClick={sendAnnos}
+            >
+              {t("editor.annoSend")}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  ) : null;
+
   return (
     <section className="editor" data-testid="editor-panel" data-sid={sid ?? ""}>
       <div
@@ -1466,7 +1590,14 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
             kind={previewKind}
             loadBytes={loadBytes}
             loadPdf={loadOfficePdf}
+            annoOn={previewKind === "sheet" && annoOn}
+            onPickAnno={(pick) => {
+              const spot = spotOfCell(pick);
+              if (spot) setAnnoDraft(spot);
+            }}
+            annoMarks={sheetMarks}
           />
+          {previewKind === "sheet" ? annoDock : null}
         </div>
       ) : null}
       {activeFile && previewKind === "text" && (browserOn || activeContent) ? (
@@ -1482,99 +1613,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
               placed at a screen coordinate would have to be clamped back into view on every
               scroll and every resize, and the line range and quote it carries already say which
               words it is about. */}
-          {annoOn && !browserOn && (annoDraft || annoItems.length > 0) ? (
-            <div className="editor-anno-dock" data-testid="editor-anno-dock">
-              {annoDraft ? (
-                <div className="editor-anno-card" data-testid="editor-anno-card">
-                  <div className="editor-anno-quote">
-                    <span className="editor-anno-lines" data-testid="editor-anno-lines">
-                      {linesLabel(annoDraft)}
-                    </span>
-                    <q>{clipText(annoDraft.text)}</q>
-                  </div>
-                  <textarea
-                    className="editor-anno-body"
-                    data-testid="editor-anno-body"
-                    value={annoBody}
-                    placeholder={t("editor.annoPlaceholder")}
-                    aria-label={t("editor.annoPlaceholder")}
-                    onChange={(e) => setAnnoBody(e.target.value)}
-                    onKeyDown={(e) => {
-                      // Enter writes a line; the batch's key is the platform's submit chord, so a
-                      // note can be more than one line without leaving the card.
-                      if (e.key !== "Enter" || (!e.metaKey && !e.ctrlKey)) return;
-                      e.preventDefault();
-                      addAnno();
-                    }}
-                  />
-                  <div className="editor-anno-actions">
-                    <button
-                      type="button"
-                      className="editor-ask-btn"
-                      data-testid="editor-anno-cancel"
-                      onClick={() => {
-                        setAnnoDraft(null);
-                        setAnnoBody("");
-                      }}
-                    >
-                      {t("editor.cancel")}
-                    </button>
-                    <button
-                      type="button"
-                      className="editor-ask-btn primary"
-                      data-testid="editor-anno-add"
-                      disabled={annoBody.trim().length === 0}
-                      onClick={addAnno}
-                    >
-                      {t("editor.annoAdd")}
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-              {annoItems.length > 0 ? (
-                <div className="editor-anno-strip" data-testid="editor-anno-strip">
-                  <ul className="editor-anno-list">
-                    {annoItems.map((item) => (
-                      <li className="editor-anno-row" data-testid="editor-anno-row" key={item.id}>
-                        <span className="editor-anno-lines">{linesLabel(item)}</span>
-                        <span className="editor-anno-row-body">{clipText(item.body)}</span>
-                        <button
-                          type="button"
-                          className="editor-anno-remove"
-                          data-testid="editor-anno-remove"
-                          aria-label={t("editor.annoRemove")}
-                          title={t("editor.annoRemove")}
-                          onClick={() =>
-                            setAnnoItems((prev) => prev.filter((row) => row.id !== item.id))
-                          }
-                        >
-                          ×
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                  <div className="editor-anno-actions">
-                    <button
-                      type="button"
-                      className="editor-ask-btn"
-                      data-testid="editor-anno-clear"
-                      onClick={() => setAnnoItems([])}
-                    >
-                      {t("editor.annoClear")}
-                    </button>
-                    <button
-                      type="button"
-                      className="editor-ask-btn primary"
-                      data-testid="editor-anno-send"
-                      onClick={sendAnnos}
-                    >
-                      {t("editor.annoSend")}
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+          {annoDock}
           <CodeEditor
             ref={editorApi}
             // One key per path. A tab switch therefore remounts the editor, and the mount

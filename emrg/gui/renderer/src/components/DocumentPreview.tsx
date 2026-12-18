@@ -2,9 +2,9 @@
  * DocumentPreview — 右栏编辑器里的文档预览（宿主 2026-12-18）。
  *
  * 按扩展名挑预览器（`previewKindOf`，deepseek-harness documentpreview 的注册表思路）：
- * pdf 走 pdfjs、表格走 SheetJS，Word / PowerPoint 由拥有这份文件的那台机器用 LibreOffice
- * 转成 PDF（`loadPdf`），再交给同一个 PDF 预览 —— 没有转换服务、或那台机器没装 LibreOffice 时
- * 把这句话说出来，不假装能打开。
+ * pdf 走 pdfjs、表格走 SheetJS、.docx 在浏览器里用 docx-preview 排版；其余 Word / PowerPoint
+ * （doc / pptx / ppt）由拥有这份文件的那台机器用 LibreOffice 转成 PDF（`loadPdf`），再交给
+ * 同一个 PDF 预览 —— 没有转换服务、或那台机器没装 LibreOffice 时把这句话说出来，不假装能打开。
  *
  * 字节由 `loadBytes` 取（daemon 的 `read_file_bytes`，整份文件一帧），不是文本编辑器那种分页读。
  */
@@ -12,7 +12,8 @@ import { useEffect, useState } from "react";
 import { useI18n } from "../lib/i18n";
 import { previewKindOf, type PreviewKind } from "../lib/previewKind";
 import { PdfBody } from "./PdfBody";
-import { SheetBody } from "./SheetBody";
+import { DocxBody } from "./DocxBody";
+import { SheetBody, type SheetCellPick } from "./SheetBody";
 
 export interface DocumentBytes {
   bytes: Uint8Array;
@@ -33,12 +34,19 @@ export function DocumentPreview({
   kind: givenKind,
   loadBytes,
   loadPdf,
+  annoOn,
+  onPickAnno,
+  annoMarks,
 }: {
   path: string;
   kind?: PreviewKind;
   loadBytes?: LoadBytes;
   /** Converts a Word / PowerPoint file to PDF on the machine that owns it (host, 2026-12-18). */
   loadPdf?: LoadBytes;
+  /** Annotation mode for a spreadsheet: a click on a cell quotes that cell. */
+  annoOn?: boolean;
+  onPickAnno?: (pick: SheetCellPick) => void;
+  annoMarks?: SheetCellPick[];
 }) {
   const { t } = useI18n();
   const kind = givenKind ?? previewKindOf(path);
@@ -134,5 +142,16 @@ export function DocumentPreview({
   if (kind === "pdf" || kind === "office") {
     return <PdfBody bytes={state.bytes} />;
   }
-  return <SheetBody bytes={state.bytes} name={path} />;
+  if (kind === "word") {
+    return <DocxBody bytes={state.bytes} />;
+  }
+  return (
+    <SheetBody
+      bytes={state.bytes}
+      name={path}
+      annoOn={annoOn}
+      onPickAnno={onPickAnno}
+      annoMarks={annoMarks}
+    />
+  );
 }

@@ -5,13 +5,15 @@
  * 路子：每个预览器声明自己认得哪些后缀，注册表按扩展名挑一个，文件的内容由那个预览器自己去读）。
  * 判不出来就是文本——现有编辑器管它。
  *
- * 四类：
+ * 五类：
  * - `pdf`    — 浏览器里用 PDF 渲染器显示；
  * - `sheet`  — 表格（xlsx / xls / csv / tsv），浏览器里解析成只读表格；
- * - `office` — Word / PowerPoint：要用拥有它的那台机器上的 LibreOffice 转成 PDF 才看得了；
+ * - `word`   — .docx，浏览器里用 docx-preview 排版成 HTML，不需要转换服务；
+ * - `office` — 其余 Word / PowerPoint（doc / pptx / ppt），要用拥有它的那台机器上的
+ *              LibreOffice 转成 PDF 才看得了；
  * - `text`   — 其余一切，走现有的文本编辑器。
  */
-export type PreviewKind = "pdf" | "sheet" | "office" | "text";
+export type PreviewKind = "pdf" | "sheet" | "word" | "office" | "text";
 
 /** 扩展名（小写、不带点），没有扩展名回答空串。 */
 export function extensionOf(path: string): string {
@@ -28,7 +30,7 @@ const BY_EXTENSION: Readonly<Record<string, Exclude<PreviewKind, "text">>> = {
   xls: "sheet",
   csv: "sheet",
   tsv: "sheet",
-  docx: "office",
+  docx: "word",
   doc: "office",
   pptx: "office",
   ppt: "office",

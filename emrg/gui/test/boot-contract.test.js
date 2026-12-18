@@ -586,7 +586,9 @@ test("宿主 2026-12-17: a remote session's title is read from list_all_sessions
     /isRemoteSessionId\(sid\)[\s\S]*?listAllSessions\(/,
     "远端条目的标题只能从 list_all_sessions 里那一行读回来"
   );
-  const remoteBranch = body.slice(body.indexOf("isRemoteSessionId(sid)"));
+  // 锚到那条 if 本身：`isRemoteSessionId(sid)` 现在也出现在上面「空路径不覆盖 projectName」
+  // 的守卫里，按裸串找会把注释里的 `listSessions(projectPath)` 一起圈进来。
+  const remoteBranch = body.slice(body.indexOf("if (isRemoteSessionId(sid)) {"));
   assert.ok(
     remoteBranch.indexOf("listAllSessions()") < remoteBranch.indexOf("listSessions("),
     "远端分支必须先走 list_all_sessions：本机 cwd 的清单里没有这一行"
@@ -596,6 +598,36 @@ test("宿主 2026-12-17: a remote session's title is read from list_all_sessions
   assert.ok(la > 0, "listAllSessions 必须存在");
   const laBody = src.slice(la, src.indexOf("\n  }\n", la) + 4);
   assert.match(laBody, /sendCommandAndWait\(\s*"list_all_sessions"/, "主语是整份注册表，不是某个目录");
+});
+
+/**
+ * 宿主 2026-12-18：侧栏远程会话一行是 `机器//标题` —— 中段的 agent 名是空的。
+ * 条目上的 `projectName` 是侧栏标签的 agent 段，远程条目的目录在另一台机器上，
+ * `projectPath` 为空 ⇒ `projectNameOf("")` 得空串；它的真值在 `list_all_sessions`
+ * 远程行的 `agent` 上。两处都要钉住：远程分支把 agent 写进 `projectName`，且每次
+ * touch 的空路径不得把它抹回空串（每条消息都会 touch 一次）。
+ */
+test("宿主 2026-12-18: a remote entry's agent comes from list_all_sessions, and an empty path never clears it", () => {
+  const src = read("main.js");
+
+  const start = src.indexOf("function touchOpenSession(");
+  assert.ok(start > 0, "touchOpenSession 必须存在");
+  const body = src.slice(start, src.indexOf("\n  }\n", start) + 4);
+  // 锚到那条 if 本身：`isRemoteSessionId(sid)` 现在也出现在上面「空路径不覆盖 projectName」
+  // 的守卫里，按裸串找会把注释里的 `listSessions(projectPath)` 一起圈进来。
+  const remoteBranch = body.slice(body.indexOf("if (isRemoteSessionId(sid)) {"));
+  assert.match(
+    remoteBranch,
+    /s\.agent[\s\S]*?v\.projectName\s*=\s*agent/,
+    "远程条目的 agent 名要从 list_all_sessions 那一行的 agent 字段写进 projectName",
+  );
+
+  const prevBranch = body.slice(body.indexOf("if (prev) {"), body.indexOf("} else {"));
+  assert.match(
+    prevBranch,
+    /if \(projectPath \|\| !isRemoteSessionId\(sid\)\)\s*\{\s*prev\.projectName\s*=/,
+    "空 projectPath 的远程条目不得被 projectNameOf(\"\") 抹掉 agent 名",
+  );
 });
 
 /**

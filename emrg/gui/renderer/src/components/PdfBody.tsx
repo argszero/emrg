@@ -26,8 +26,12 @@ export function PdfBody({ bytes }: { bytes: Uint8Array }) {
     setPages(0);
     void (async () => {
       try {
-        const pdfjs = await import("pdfjs-dist");
-        const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
+        // The legacy build, not the default one: pdfjs v6 calls `Promise.try`, which arrived in
+        // Chromium 128 and this app's Electron 31 runs Chromium 126. Both the legacy main module
+        // and the legacy worker bundle the core-js polyfill for it (grep `target: 'Promise'`);
+        // the default build has none, which is why a PDF preview died before drawing anything.
+        const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+        const worker = await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url");
         pdfjs.GlobalWorkerOptions.workerSrc = (worker as { default: string }).default;
         const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
         if (cancelled) return;

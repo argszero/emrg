@@ -31,7 +31,7 @@ describe("previewKindOf", () => {
   });
 
   it("Word and PowerPoint are the office kind (converted on the owning machine)", () => {
-    for (const name of ["a.docx", "a.doc", "a.pptx", "a.ppt"]) {
+    for (const name of ["a.doc", "a.pptx", "a.ppt"]) {
       expect(previewKindOf(`/docs/${name}`)).toBe("office");
     }
   });

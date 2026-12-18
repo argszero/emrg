@@ -2556,7 +2556,12 @@ function main() {
     const now = new Date().toISOString();
     const prev = openSessions.get(sid);
     if (prev) {
-      prev.projectName = projectNameOf(projectPath);
+      // 宿主 2026-12-18：远程会话的目录在另一台机器上，projectPath 是空串，而条目的
+      // projectName 装的是那台机器上会话所属的 agent 名（见下面远程分支）。空路径不覆盖它，
+      // 否则每来一条消息，侧栏那一行就从 `机器/agent/标题` 退回 `机器//标题`。
+      if (projectPath || !isRemoteSessionId(sid)) {
+        prev.projectName = projectNameOf(projectPath);
+      }
       prev.projectPath = projectPath;
       prev.lastActive = now;
     } else {
@@ -2587,10 +2592,20 @@ function main() {
           const v = openSessions.get(sid);
           if (!v) return;
           const s = sessions.find((x) => x && x.session_id === sid);
-          if (s && s.title) {
+          if (!s) return;
+          // 宿主 2026-12-18：`list_all_sessions` 的远程行带 `agent` —— 那台机器上这一会话
+          // 所属的项目名。侧栏标签是 `机器/agent/会话名`，缺了它中段是空的。
+          const agent = typeof s.agent === "string" ? s.agent : "";
+          let changed = false;
+          if (s.title) {
             v.title = s.title;
-            broadcastOpenSessions();
+            changed = true;
           }
+          if (agent && v.projectName !== agent) {
+            v.projectName = agent;
+            changed = true;
+          }
+          if (changed) broadcastOpenSessions();
         })
         .catch(() => { /* 拉取失败保持 undefined → 侧边栏 sid 兜底 */ });
       return;
