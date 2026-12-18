@@ -4064,6 +4064,19 @@ class EmrgServer:
                 ws,
             )
 
+        elif msg_type == "read_file_bytes":
+            # Host, 2026-12-18: the complete bytes of one file for the document preview
+            # (PDF, workbook, Word/PowerPoint). `read_file` pages text; a document's own
+            # parser needs the whole file, so this is the byte reader beside it.
+            path_str = msg.get("path", "")
+            if not path_str:
+                await self._send(ws, {
+                    "type": "file_bytes",
+                    "error": "read_file_bytes requires path",
+                })
+                return
+            await self._handle_read_file_bytes(path_str, ws)
+
         elif msg_type == "stat_file":
             # The editor's external-change probe (rant 2026-11-20T18:01:52): mtime and
             # size, never the content — a probe runs on focus and on tab activation, and
@@ -10019,6 +10032,92 @@ class EmrgServer:
                 "type": "files_list",
                 "error": f"cannot list directory: {exc}",
             })
+
+    # 一整份文件的字节（PDF / xlsx / docx 预览用，宿主 2026-12-18）：base64 一帧回去。
+    # 上限按「一帧走得动」定（daemon 的 ws 帧上限 16 MiB，base64 膨胀 4/3），超过就拒绝
+    # 而不是截断 —— 截断的字节不是一份文件。
+    _MAX_BYTES_READ = 8 * 1024 * 1024
+
+    async def _handle_read_file_bytes(self, path_str: str, ws) -> None:
+        """The complete bytes of one file, base64 in one frame.
+
+        The text reader (`read_file`) pages a file; a PDF, a workbook or a Word document is
+        not readable that way — the preview hands the whole file to the format's own parser.
+        The only judgment here is the size cap, and a file past it is refused with the limit
+        named, never truncated: a truncated PDF is not a PDF.
+        """
+        raw = Path(path_str).expanduser()
+        if not raw.is_absolute():
+            await self._send(ws, {
+                "type": "file_bytes",
+                "error": "path must be absolute",
+                "error_code": "path_not_absolute",
+            })
+            return
+        path = raw.resolve()
+        try:
+            if not path.exists():
+                await self._send(ws, {
+                    "type": "file_bytes",
+                    "error": f"file not found: {path}",
+                    "error_code": "not_found",
+                })
+                return
+            if path.is_dir():
+                await self._send(ws, {
+                    "type": "file_bytes",
+                    "error": f"is a directory: {path}",
+                    "error_code": "is_directory",
+                })
+                return
+            file_size = path.stat().st_size
+        except OSError as exc:
+            await self._send(ws, {
+                "type": "file_bytes",
+                "path": str(path),
+                "error": f"unreadable: {exc}",
+                "error_code": "unreadable",
+            })
+            return
+        kind = _non_regular_kind(path)
+        if kind is not None:
+            # Same refusal the `read` tool gives the same subject: opening a named pipe here
+            # would never return, and this read would hold every client's turn.
+            await self._send(ws, {
+                "type": "file_bytes",
+                "path": str(path),
+                "error": special_file_refusal(path, kind),
+                "error_code": "not_regular",
+            })
+            return
+        if file_size > self._MAX_BYTES_READ:
+            await self._send(ws, {
+                "type": "file_bytes",
+                "path": str(path),
+                "error": (
+                    f"{path} is {file_size} bytes, over the {self._MAX_BYTES_READ}-byte "
+                    "limit of the document preview"
+                ),
+                "error_code": "too_large",
+                "size": file_size,
+            })
+            return
+        try:
+            data = await asyncio.to_thread(path.read_bytes)
+        except OSError as exc:
+            await self._send(ws, {
+                "type": "file_bytes",
+                "path": str(path),
+                "error": f"unreadable: {exc}",
+                "error_code": "unreadable",
+            })
+            return
+        await self._send(ws, {
+            "type": "file_bytes",
+            "path": str(path),
+            "size": len(data),
+            "data": base64.b64encode(data).decode("ascii"),
+        })
 
     async def _handle_read_file(
         self, path_str: str, start_line, line_limit, ws

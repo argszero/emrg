@@ -1,0 +1,60 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { I18nProvider } from "../lib/i18n";
+import { DocumentPreview } from "./DocumentPreview";
+
+/** The pdf body is replaced: jsdom has no canvas, and this file is about the dispatcher. */
+vi.mock("./PdfBody", () => ({
+  PdfBody: ({ bytes }: { bytes: Uint8Array }) => (
+    <div data-testid="doc-pdf" data-size={bytes.length} />
+  ),
+}));
+
+function wrap(node: ReactNode) {
+  return <I18nProvider lang="en">{node}</I18nProvider>;
+}
+
+const bytes = (text: string) => new TextEncoder().encode(text);
+
+afterEach(() => cleanup());
+
+describe("DocumentPreview", () => {
+  it("a build with no byte channel says so instead of hanging on a spinner", () => {
+    render(wrap(<DocumentPreview path="/docs/paper.pdf" loadBytes={undefined} />));
+    expect(screen.getByTestId("doc-preview-unavailable")).toBeTruthy();
+  });
+
+  it("Word and PowerPoint state the missing conversion rather than pretending to open", () => {
+    const loadBytes = vi.fn();
+    render(wrap(<DocumentPreview path="/docs/spec.docx" loadBytes={loadBytes} />));
+    expect(screen.getByTestId("doc-preview-office")).toBeTruthy();
+    expect(loadBytes).not.toHaveBeenCalled();
+  });
+
+  it("reports why a document could not be read", async () => {
+    const loadBytes = vi.fn().mockRejectedValue(new Error("too large: 9 MiB"));
+    render(wrap(<DocumentPreview path="/docs/paper.pdf" loadBytes={loadBytes} />));
+    await waitFor(() => expect(screen.getByTestId("doc-preview-failed")).toBeTruthy());
+    expect(screen.getByTestId("doc-preview-failed").textContent).toContain("too large");
+  });
+
+  it("hands a pdf's whole bytes to the pdf body", async () => {
+    const pdf = bytes("%PDF-1.4 fake");
+    const loadBytes = vi.fn().mockResolvedValue({ bytes: pdf, size: pdf.length });
+    render(wrap(<DocumentPreview path="/docs/paper.pdf" loadBytes={loadBytes} />));
+    await waitFor(() => expect(screen.getByTestId("doc-pdf")).toBeTruthy());
+    expect(screen.getByTestId("doc-pdf").getAttribute("data-size")).toBe(String(pdf.length));
+    expect(loadBytes).toHaveBeenCalledWith("/docs/paper.pdf");
+  });
+
+  it("parses a spreadsheet's bytes into a table", async () => {
+    const csv = bytes("name,qty\nalpha,2\nbeta,3\n");
+    const loadBytes = vi.fn().mockResolvedValue({ bytes: csv, size: csv.length });
+    render(wrap(<DocumentPreview path="/data/orders.csv" loadBytes={loadBytes} />));
+    await waitFor(() => expect(screen.getByTestId("doc-sheet-table")).toBeTruthy());
+    const text = screen.getByTestId("doc-sheet-table").textContent;
+    expect(text).toContain("alpha");
+    expect(text).toContain("beta");
+  });
+});

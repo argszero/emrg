@@ -97,6 +97,8 @@ const api = {
   // issue #3026：右栏两个文件树的两个根（agent 工作目录 / 该会话的会话目录）
   sessionRoots: (payload) => ipcRenderer.invoke("emrg:sessionRoots", payload),
   readFile: (payload) => ipcRenderer.invoke("emrg:readFile", payload), // 右栏工作区 P1：文件查看器
+  // 宿主 2026-12-18：文档预览（PDF / xlsx / docx）要整份字节，文本读取那一条给不了。
+  readFileBytes: (payload) => ipcRenderer.invoke("emrg:readFileBytes", payload),
   // rant 2026-11-20T18:01:52：右栏编辑器的两条文件通道——探测磁盘有没有变、把改动写回
   statFile: (payload) => ipcRenderer.invoke("emrg:statFile", payload),
   writeFile: (payload) => ipcRenderer.invoke("emrg:writeFile", payload),
