@@ -15,6 +15,7 @@ function setup() {
     if (key === "app.queuedCancelled") return "cancelled";
     if (key === "app.queuedDropped") return `dropped:${params?.n}`;
     if (key === "app.error") return `err:${params?.msg}`;
+    if (key === "app.compactFailed") return `compactFailed:${params?.msg}`;
     return key;
   });
   const transcript = createTranscriptStore({ t });
@@ -273,6 +274,58 @@ describe("createDaemonBridge", () => {
     emit({ type: "queued_cancelled", data: { count: 2 }, sid: "s2" });
     expect(rowOf(transcript, "s2", "r1")?.queuedPosition).toBeUndefined();
     expect(entriesText(transcript, "s2")).toContain("s:dropped:2");
+  });
+
+  it("compact_result：自动压缩的进度通知不显示，完成那一帧落一行系统提示", () => {
+    const { emit, transcript } = setup();
+    // `auto` 且一条也没压：daemon 的「正在自动压缩…」进度帧，TUI 同样跳过
+    // （`emrg/client/app.py:2075`）。写了这一行，屏幕每次自动压缩都多一句空话。
+    emit({
+      type: "compact_result",
+      data: { session_id: "s1", messages_compacted: 0, summary: "Auto-compacting...", auto: true },
+      sid: "s1",
+    });
+    expect(entriesText(transcript, "s1")).toEqual([]);
+    // 压了 22 条：与回放同一个键（#2351）
+    emit({
+      type: "compact_result",
+      data: { session_id: "s1", messages_compacted: 22, summary: "…", auto: true },
+      sid: "s1",
+    });
+    expect(entriesText(transcript, "s1")).toEqual(["s:app.compacted"]);
+  });
+
+  it("compact_result：没得压与失败各说各的，并按帧里的 session_id 落行", () => {
+    const { emit, transcript } = setup();
+    // 显式 `/compact` 撞上空历史（daemon 回 messages_compacted: 0，无 error）
+    emit({
+      type: "compact_result",
+      data: { session_id: "s1", messages_compacted: 0, summary: "Not enough messages to compact." },
+      sid: "s1",
+    });
+    expect(entriesText(transcript, "s1")).toEqual(["s:app.nothingToCompact"]);
+    // 失败帧带 `error`，中间层按原名转来；`Compact failed:` 前缀是 daemon 的，
+    // 由本地文案给出，不重复一遍。
+    emit({
+      type: "compact_result",
+      data: { session_id: "s2", messages_compacted: 0, error: "Compact failed: boom" },
+      sid: "s1",
+    });
+    expect(entriesText(transcript, "s2")).toEqual(["s:compactFailed:boom"]);
+    expect(entriesText(transcript, "s1")).toEqual(["s:app.nothingToCompact"]);
+  });
+
+  it("compact_result 失败不冒充一轮结束：自有流锁留在原处", () => {
+    const { emit, bridge, transcript } = setup();
+    emit({ type: "turn_start", data: { started_at: 1756785600.5 }, sid: "s1" });
+    emit({
+      type: "compact_result",
+      data: { session_id: "s1", messages_compacted: 0, error: "Compact failed: boom", auto: false },
+      sid: "s1",
+    });
+    // 渲染层 `case "error"` 才是释放流锁的那一支；压缩失败走的不是它
+    expect(bridge.store.get().busyBySid["s1"]).toBe(true);
+    expect(entriesText(transcript, "s1")).toEqual(["s:compactFailed:boom"]);
   });
 
   it("turn_start → busy + turnStartBySid（epoch ms 换算，含后台/其他客户端 turn）", () => {

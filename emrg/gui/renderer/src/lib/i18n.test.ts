@@ -237,11 +237,14 @@ describe("词典完整性守卫（防漂移）", () => {
   // 提示、「跟随全局」一行与它的提示、读不到清单时那句话、上下文窗口短标签，中英
   // 各加七条 → 637 + 7 = 644。（同一天早先加的两条 modelLoading/switchModel 当时
   // 没有组件渲染，是这次接线才用上的。）
-  it("zh/en 各 704 个 key 且完全对齐", () => {
+  // 2026-12-18：GUI 接上压缩结果（`compact_result` 广播）。成功的仍是 `app.compacted`
+  // （与回放同一个键，#2351），另加两条：没有可压缩的消息、压缩失败 —— 中英各加两条
+  // → 704 + 2 = 706。
+  it("zh/en 各 706 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(704);
-    expect(enKeys.length).toBe(704);
+    expect(zhKeys.length).toBe(706);
+    expect(enKeys.length).toBe(706);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);

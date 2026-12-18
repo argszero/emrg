@@ -441,11 +441,38 @@ export const DialogHost = forwardRef<DialogHostHandle, DialogHostProps>(function
         transcript.clear(sid);
         transcript.addSystemMessage(t("app.cleared"), sid);
         break;
-      case "/compact":
+      case "/compact": {
         if (!needSession()) return;
-        if (b) await b.compactSession({ sessionId: sid as string });
-        transcript.addSystemMessage(t("app.compacted"), sid);
+        // 回执由 daemon 的 `compact_result` 说三件事（TUI 同一分支，`app.py:2075`）：
+        // 失败、没有可压缩的消息、真压了。此前这里不看回执，一律写「已压缩」——
+        // 空会话上跑 `/compact` 也报压过。
+        try {
+          const res = (b
+            ? await b.compactSession({ sessionId: sid as string })
+            : null) as { messages_compacted?: number | null; error?: string } | null;
+          if (res?.error) {
+            transcript.addSystemMessage(
+              t("app.compactFailed", {
+                msg: String(res.error).replace(/^Compact failed:\s*/i, ""),
+              }),
+              sid,
+            );
+          } else if (res && res.messages_compacted === 0) {
+            transcript.addSystemMessage(t("app.nothingToCompact"), sid);
+          } else {
+            transcript.addSystemMessage(t("app.compacted"), sid);
+          }
+        } catch (e) {
+          // daemon 压缩失败时那一帧带 `error`，中间层按 G103 让等待者被拒绝。
+          transcript.addSystemMessage(
+            t("app.compactFailed", {
+              msg: ((e as Error)?.message ?? String(e)).replace(/^Compact failed:\s*/i, ""),
+            }),
+            sid,
+          );
+        }
         break;
+      }
       case "/version": {
         // 版本号与进化次数都来自 daemon 的 pong；登录闸门放行前、或断线时它们不存在。
         // 不存在就说「未知」，不拿 "0.2.8" 和 0 冒充一次真实的读数。

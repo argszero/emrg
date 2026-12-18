@@ -1636,6 +1636,34 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         }
         break;
       }
+      case "compact_result": {
+        // 压缩的结果（宿主 2026-12-18，GUI half）。daemon 在自动压缩与显式 `/compact`
+        // 之后都广播这一帧，TUI 的同一分支在 `emrg/client/app.py:2075`：自动压缩的
+        // 进度通知（`auto` 且一条也没压）不显示，其余落一行系统提示。成功那句与回放
+        // 共用 `app.compacted`（#2351）；失败和「没有可压缩的消息」各用自己的键，
+        // 不把没压过的说成压过。失败帧由中间层按原名转来（不是通用 error 事件），
+        // 所以这里也接 `error`。
+        const cd = data as {
+          session_id?: string;
+          messages_compacted?: number;
+          error?: string;
+          auto?: boolean;
+        };
+        const compacted = cd.messages_compacted ?? 1;
+        if (cd.auto && compacted === 0) break;
+        const target = cd.session_id ?? sid ?? null;
+        if (cd.error) {
+          transcript.addSystemMessage(
+            tt("app.compactFailed", { msg: String(cd.error).replace(/^Compact failed:\s*/i, "") }),
+            target,
+          );
+        } else if (compacted === 0) {
+          transcript.addSystemMessage(tt("app.nothingToCompact"), target);
+        } else {
+          transcript.addSystemMessage(tt("app.compacted"), target);
+        }
+        break;
+      }
       case "error": {
         // A failed turn is announced as a bare `{error}` frame (`daemon.py`), which is
         // the same shape every command refusal uses — the sentence rides `error`, not
