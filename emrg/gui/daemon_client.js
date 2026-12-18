@@ -1341,6 +1341,24 @@ class DaemonClient {
       this._emit("message_delta", frame);
       return;
     }
+    if (frame.type === "compact_result") {
+      // 压缩的结果（宿主 2026-12-18，GUI half）。daemon 在自动压缩（进度通知、完成、
+      // 内容过滤与超长重试的裁剪）和显式 `/compact` 之后都 `_broadcast` 这一帧；显式
+      // 那条由发起方先在 `_resolvePending` 认领（`RESPONSE_TYPES.compact` = 这个名字），
+      // 所以走到这里的都是另一个客户端动手的那一次，或自动压缩。渲染层的
+      // `case "compact_result"` 按 TUI 的语义落一行系统提示，按 `session_id` 分桶。
+      //
+      // 转发放在 `frame.error` 兜底**之前**（同 `session_mcp_set`）：压缩失败也是这
+      // 同一个 type 带 `error`，落进通用 error 事件后渲染层会当作一轮结束——它在
+      // `case "error"` 里释放自有流锁，而自动压缩发生在工具轮次之间，那一轮还在跑
+      // （TUI 的 compact_result 分支有同一条警告，`emrg/client/app.py:2075`）。
+      //
+      // 此前本层没有分支：实测（`~/.emrg/emrg-gui.log`，2026-12-18）
+      // `unknown frame type=compact_result` 8543 行，而兜底那一行打印整帧 ——
+      // `summary` 是压缩摘要全文，GUI 日志被这一个类型撑大。
+      this._emit(frame.type, frame);
+      return;
+    }
     if (frame.error) {
       this._flushDeltaBuf(); // 终态前冲刷（rant 14:11 同源）
       // session busy 是即发错误（daemon 返回后无 done 跟随）——释放自有流锁，防 G65 锁泄漏
@@ -1440,9 +1458,10 @@ class DaemonClient {
     // 「什么都没发生」——rant 2026-09-30 这次的 turn 帧就是这么藏了一个月的。所以
     // 日志以 `type=` 开头，下一次可以 `grep 'unknown frame type=' | sort | uniq -c`
     // 直接数，而不必从截断的 JSON 里抠类型。
-    // 注意：本支对某些帧是**预期**的——daemon 会把 `templates_list` / `compact_result`
-    // / `agents_list` 广播给全部订阅者（`daemon.py:1518`），而这是别的会话发出的
-    // 命令的回执，本连接既不认领也不该转发。
+    // 注意：本支对某些帧是**预期**的——daemon 会把 `templates_list` / `agents_list`
+    // 广播给全部订阅者（`daemon.py:1518`），而这是别的会话发出的命令的回执，本连接
+    // 既不认领也不该转发。（`compact_result` 曾在这个名单里，现在它由上面的分支按
+    // 原名转发。）
     const unknownType = frame.type === undefined ? "<no-type>" : String(frame.type);
     this.logger.warn(`[gui] unknown frame type=${unknownType}: ${JSON.stringify(frame).slice(0, 200)}`);
   }

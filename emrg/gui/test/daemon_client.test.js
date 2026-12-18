@@ -1002,6 +1002,34 @@ test("issue #2959：turn_progress 帧转发（状态带的轮次与 token 读数
   assert.deepStrictEqual(warned.filter((m) => m.includes("unknown frame")), []);
 });
 
+test("compact_result 广播转发（宿主 2026-12-18）：按原名发事件，不再落未知帧兜底", async () => {
+  // 同一条缝上的又一个成员：daemon 把压缩结果 `_broadcast` 给订阅该会话的每个连接
+  // （`_handle_compact`、自动压缩的进度通知与完成）。渲染层按 TUI 的语义给它落一行
+  // 系统提示。中间层此前没有分支：实测（`~/.emrg/emrg-gui.log`，2026-12-18）
+  // `unknown frame type=compact_result` 8543 行，而兜底那一行打印整帧 —— `summary`
+  // 是压缩摘要全文，GUI 日志被这一个类型撑大。
+  const warned = [];
+  const client = new DaemonClient({ logger: { info: () => {}, warn: (m) => warned.push(m) } });
+  await connectClient(client);
+  const seen = [];
+  client.onEvent((type, data) => seen.push([type, data]));
+
+  const send = (obj) => currentMockWs.emit("message", Buffer.from(JSON.stringify(obj)));
+  send({
+    type: "compact_result", session_id: "s1", messages_compacted: 12,
+    summary: "the earlier turns, summarised", auto: true,
+  });
+
+  // ① 按原名转发 —— 渲染层 switch 的就是这个名字
+  assert.deepStrictEqual(seen.map(([t]) => t), ["compact_result"]);
+  // ② 负载原样带过去：跳过进度通知的判据（`auto` + `messages_compacted`）在渲染层
+  assert.strictEqual(seen[0][1].messages_compacted, 12);
+  assert.strictEqual(seen[0][1].auto, true);
+  assert.strictEqual(seen[0][1].session_id, "s1");
+  // ③ 不再落入兜底（那一行会把整帧写进日志）
+  assert.deepStrictEqual(warned.filter((m) => m.includes("unknown frame")), []);
+});
+
 test("rant 2026-10-09T09:43:39：sandbox_roots 帧转发（GUI 的额外可写根，含拒绝帧）", async () => {
   // 与 turn_start 同一个形状的缝：daemon 广播、渲染层有 case、中间层把它丢进兜底。
   // 这里多一层理由：拒绝也是这**同一个** type（daemon 对三种 op、两条路径都回
@@ -1147,10 +1175,11 @@ test("守卫：daemon `_broadcast` 的每一种帧类型，中间层要么转发
   // ② 中间层**故意**不转发给渲染层的类型。每条都要写清理由：渲染层没有 case 的
   //    （TUI 独有）、或本就是别的会话命令的回执。写进这里＝承认它会被兜底记一行。
   const NOT_FORWARDED = {
-    compact_result: "别的会话 /compact 的回执，渲染层无 case（daemon 广播给全部订阅者）",
-    // `user_message` 曾在此处（「TUI 独有」）——rant 2026-10-17T10:03:08 之后它是渲染层
-    // 给用户行补时刻的唯一来源（`daemonBridge.ts` 的 `case "user_message"`），本层必须
-    // 转发；豁免留着就是名单说谎，④ 会当场变红。
+    // 曾在此处、现在都已按原名转发的两条：
+    //   - `compact_result`：渲染层新增 `case "compact_result"`（宿主 2026-12-18），
+    //     原来「渲染层无 case」的理由不再成立 —— 豁免留着就是名单说谎，④ 会当场变红。
+    //   - `user_message`：「TUI 独有」—— rant 2026-10-17T10:03:08 之后它是渲染层给
+    //     用户行补时刻的唯一来源（`daemonBridge.ts` 的 `case "user_message"`）。
   };
 
   const warned = [];

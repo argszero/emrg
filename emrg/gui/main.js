@@ -1058,8 +1058,14 @@ function main() {
     ipcMain.handle("emrg:compactSession", async (_e, { sessionId }) => {
       // GUI / 指令 P1：/compact — 压缩当前会话历史（daemon 协议 compact 已存在）
       if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
-      await requireConn().sendCommandAndWait("compact", { session_id: sessionId, cwd: resolveSessionCwd(sessionId) || DEFAULT_CWD }, 5000);
-      return { ok: true };
+      const frame = await requireConn().sendCommandAndWait("compact", { session_id: sessionId, cwd: resolveSessionCwd(sessionId) || DEFAULT_CWD }, 5000);
+      // 回执里的 `messages_compacted` 决定渲染层说什么（`DialogHost` 的 `/compact`）：
+      // 真压了，还是没有可压缩的消息 —— 只回 `{ok:true}` 的话这两件事分不开。
+      return {
+        ok: !frame?.error,
+        messages_compacted: frame?.messages_compacted ?? null,
+        ...(frame?.error ? { error: String(frame.error) } : {}),
+      };
     });
 
     ipcMain.handle("emrg:respondApproval", async (_e, { sessionId, requestId, approved } = {}) => {

@@ -375,6 +375,23 @@ describe("DialogHost (Batch 5 slice 4)", () => {
     expect(sysMsgs(store2, null)).toContain("Start a conversation first.");
   });
 
+  it("/compact 按 daemon 的回执说话：压了、没得压、失败", async () => {
+    const a = setup({ sid: "s1" });
+    await a.ref.current?.runDirect("/compact", []);
+    expect(sysMsgs(a.store, "s1")).toContain("Conversation history compacted.");
+
+    const b = setup({ sid: "s1", over: { compactSession: vi.fn().mockResolvedValue({ ok: true, messages_compacted: 0 }) } });
+    await b.ref.current?.runDirect("/compact", []);
+    expect(sysMsgs(b.store, "s1")).toContain("There is nothing to compact.");
+    expect(sysMsgs(b.store, "s1")).not.toContain("Conversation history compacted.");
+
+    // 失败：daemon 那一帧带 error，中间层让等待者被拒绝（G103）。
+    const c = setup({ sid: "s1", over: { compactSession: vi.fn().mockRejectedValue(new Error("Compact failed: boom")) } });
+    await c.ref.current?.runDirect("/compact", []);
+    expect(sysMsgs(c.store, "s1")).toContain("Compact failed: boom");
+    expect(sysMsgs(c.store, "s1")).not.toContain("Conversation history compacted.");
+  });
+
   it("window.emrg 缺失时降级：help 可开、数据加载 no-op 不崩溃", async () => {
     delete (window as unknown as { emrg?: unknown }).emrg;
     const ref: RefObject<DialogHostHandle | null> = createRef();
