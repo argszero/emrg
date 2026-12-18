@@ -26,6 +26,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useOverlay } from "../lib/overlay";
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
 import type { TranslateFn } from "../lib/i18n";
 import {
@@ -142,6 +143,9 @@ export interface AnnotationModeProps {
 }
 
 export function AnnotationMode({ sid, root, messageKey, t, onSend, onClose }: AnnotationModeProps) {
+  // Host, 2026-12-18: mounted only while the panel is open; the right column's native
+  // browser view would be painted above it.
+  useOverlay(true);
   const [items, setItems] = useState<Annotation[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [stale, setStale] = useState<string[]>([]);

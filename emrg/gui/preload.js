@@ -108,6 +108,8 @@ const api = {
   // navigate 是地址栏，bounds 是 renderer 量出的那一格——原生 view 盖在 DOM 上的位置只有它知道。
   showBrowser: (payload) => ipcRenderer.invoke("emrg:showBrowser", payload),
   hideBrowser: () => ipcRenderer.invoke("emrg:hideBrowser"),
+  // 宿主 2026-12-18：DOM 浮层开着时让原生视图让位（隐藏不销毁，关掉再放回来）。
+  browserObscured: (payload) => ipcRenderer.invoke("emrg:browserObscured", payload),
   browserNavigate: (payload) => ipcRenderer.invoke("emrg:browserNavigate", payload),
   // issue #3229：第五个通道——重读当前地址。前四个都改不了屏幕上那一页，所以文件在磁盘上改了
   // 之后，界面里没有任何一处可以点。

@@ -1,4 +1,5 @@
 import { useEffect, type CSSProperties, type ReactNode } from "react";
+import { useOverlay } from "../lib/overlay";
 
 /**
  * Dialog — 共享模态框外壳（Batch 4 slice 1，P4 slice 5）。
@@ -32,6 +33,9 @@ const overlayStyle: CSSProperties = {
 };
 
 export function Dialog({ open, title, onClose, children, actions, testId }: DialogProps) {
+  // Host, 2026-12-18: while this dialog is up, the right column's native browser view
+  // must not be painted over it.
+  useOverlay(open);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
