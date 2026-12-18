@@ -1499,17 +1499,43 @@ function main() {
     // 宿主 2026-12-18：文档预览（PDF / 表格 / Word / PowerPoint）要的是**整份字节**，
     // 不是 `read_file` 那种一页一页的文本。一帧 base64 回去；失败与 readFile 同款，
     // 把 errorCode 作为数据交回渲染层（issue #3210）。
+    // 宿主 2026-12-18：不设大小上限 —— 17 MB 的表格、几百页的 PDF 都要能打开。daemon 按
+    // offset 一次给一片（每片 ≤ 4 MiB 原始字节，base64 之后仍在 16 MiB 帧上限内），这里逐片
+    // 取齐，整份交回渲染层。一片失败就把 daemon 的 error / errorCode 原样交回去。
+    const readAllChunks = async (conn, command, payload, timeoutMs) => {
+      const parts = [];
+      let offset = 0;
+      let size = null;
+      for (;;) {
+        const frame = await conn.sendCommandAndWait(command, { ...payload, offset }, timeoutMs);
+        if (frame.error) {
+          return {
+            data: "",
+            size: typeof frame.size === "number" ? frame.size : null,
+            error: frame.error,
+            errorCode: frame.error_code || null,
+          };
+        }
+        const chunk = Buffer.from(typeof frame.data === "string" ? frame.data : "", "base64");
+        parts.push(chunk);
+        if (typeof frame.size === "number") size = frame.size;
+        offset += chunk.length;
+        // 空片 = 文件在这之前就结束（或 daemon 换成了不带分片的旧版本）；size 到手时按它收尾。
+        if (chunk.length === 0 || (size !== null && offset >= size)) break;
+      }
+      return {
+        data: Buffer.concat(parts).toString("base64"),
+        size,
+        error: null,
+        errorCode: null,
+      };
+    };
+
     ipcMain.handle("emrg:readFileBytes", async (_e, { path: p } = {}) => {
       if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
       const { sid, conn } = fileConnFor(p);
       const payload = { path: p.trim(), ...(sid ? { session_id: sid } : {}) };
-      const frame = await conn.sendCommandAndWait("read_file_bytes", payload, 30000);
-      return {
-        data: typeof frame.data === "string" ? frame.data : "",
-        size: typeof frame.size === "number" ? frame.size : null,
-        error: frame.error || null,
-        errorCode: frame.error_code || null,
-      };
+      return await readAllChunks(conn, "read_file_bytes", payload, 30000);
     });
 
     // 宿主 2026-12-18：Word / PowerPoint 不在浏览器里解析 —— 拥有这份文件的那台机器用
@@ -1519,13 +1545,7 @@ function main() {
       if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
       const { sid, conn } = fileConnFor(p);
       const payload = { path: p.trim(), ...(sid ? { session_id: sid } : {}) };
-      const frame = await conn.sendCommandAndWait("convert_office", payload, 150000);
-      return {
-        data: typeof frame.data === "string" ? frame.data : "",
-        size: typeof frame.size === "number" ? frame.size : null,
-        error: frame.error || null,
-        errorCode: frame.error_code || null,
-      };
+      return await readAllChunks(conn, "convert_office", payload, 150000);
     });
 
     // Rant 2026-11-20T18:01:52: the editor's two file channels.

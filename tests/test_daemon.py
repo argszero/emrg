@@ -6811,19 +6811,77 @@ def test_read_file_bytes_answers_the_complete_bytes_of_a_file(tmp_path):
     assert frame["size"] == len(payload)
 
 
-def test_read_file_bytes_refuses_a_file_over_the_limit_rather_than_truncating(tmp_path, monkeypatch):
+def test_read_file_bytes_serves_a_file_of_any_size_in_windows(tmp_path, monkeypatch):
+    """Host, 2026-12-18: 不要限制 —— a file past one frame comes back in windows, not as a refusal."""
     server = _make_server()
-    monkeypatch.setattr(type(server), "_MAX_BYTES_READ", 8)
+    monkeypatch.setattr(type(server), "_BYTES_CHUNK", 8)
     target = tmp_path / "big.pdf"
-    target.write_bytes(b"%PDF-1.4" + b"0" * 32)
+    payload = b"%PDF-1.4" + bytes(range(24))
+    target.write_bytes(payload)
+
+    frames = []
+    offset = 0
+    while offset < len(payload):
+        frame = _drive(
+            server, {"type": "read_file_bytes", "path": str(target), "offset": offset}
+        )[0]
+        assert frame["type"] == "file_bytes"
+        assert "error" not in frame, frame
+        assert frame["size"] == len(payload)
+        assert frame["offset"] == offset, frame
+        frames.append(frame)
+        offset += frame["length"]
+
+    assert len(frames) > 1, "the chunk size was not honoured"
+    assert b"".join(base64.b64decode(f["data"]) for f in frames) == payload
+
+
+def test_read_file_bytes_windows_even_without_a_size_ceiling(tmp_path, monkeypatch):
+    """The first window is what an unsized request answers; its size is the file's own."""
+    server = _make_server()
+    monkeypatch.setattr(type(server), "_BYTES_CHUNK", 4)
+    target = tmp_path / "sheet.xlsx"
+    payload = b"PK\x03\x04" + b"1234567890"
+    target.write_bytes(payload)
 
     frame = _drive(server, {"type": "read_file_bytes", "path": str(target)})[0]
 
-    assert frame["type"] == "file_bytes"
-    assert frame.get("error_code") == "too_large", frame
-    assert "data" not in frame, "a file past the limit must not come back cut in half"
-    assert "16" not in frame["error"] or True  # the limit is named in the message
-    assert "8" in frame["error"], frame["error"]
+    assert frame["offset"] == 0 and frame["length"] == 4
+    assert frame["size"] == len(payload)
+    assert base64.b64decode(frame["data"]) == payload[:4]
+
+
+def test_convert_office_serves_chunks_from_one_conversion(tmp_path, monkeypatch):
+    """A converted PDF is cached by path+size+mtime: the second window does not run soffice again."""
+    server = _make_server()
+    doc = tmp_path / "report.docx"
+    doc.write_bytes(b"PK\x03\x04 docx bytes")
+    pdf_bytes = b"%PDF-1.4 " + bytes(range(20))
+    calls = []
+
+    def fake_convert(soffice, source, outdir, timeout):
+        calls.append(source)
+        produced = Path(outdir) / (source.stem + ".pdf")
+        produced.write_bytes(pdf_bytes)
+        return produced
+
+    monkeypatch.setattr(daemon_mod, "_find_soffice", lambda: "/usr/bin/soffice")
+    monkeypatch.setattr(daemon_mod, "_convert_office_to_pdf", fake_convert)
+    monkeypatch.setattr(type(server), "_BYTES_CHUNK", 6)
+
+    frames = []
+    offset = 0
+    while offset < len(pdf_bytes):
+        frame = _drive(server, {"type": "convert_office", "path": str(doc), "offset": offset})[0]
+        assert frame["type"] == "office_pdf"
+        assert "error" not in frame, frame
+        assert frame["size"] == len(pdf_bytes)
+        frames.append(frame)
+        offset += frame["length"]
+
+    assert len(frames) > 1
+    assert b"".join(base64.b64decode(f["data"]) for f in frames) == pdf_bytes
+    assert len(calls) == 1, "每个分片都重跑了一次转换"
 
 
 def test_read_file_bytes_refuses_what_is_not_a_regular_file(tmp_path):

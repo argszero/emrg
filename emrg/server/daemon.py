@@ -1242,9 +1242,10 @@ def _queue_preview(prompt: str) -> str:
 # Word / PowerPoint 不在浏览器里解析：deepseek-harness 的 documentpreview 也是让拥有文件的
 # 那台机器用 LibreOffice 把它转成 PDF，再交给同一个 PDF 预览。这里就是那一步：找引擎、
 # 跑一次 headless 转换、把 PDF 字节交回去。没有引擎就明说缺什么，不假装能打开。
-_MAX_OFFICE_INPUT_BYTES = 64 * 1024 * 1024
-_MAX_OFFICE_OUTPUT_BYTES = 8 * 1024 * 1024
 _OFFICE_CONVERT_TIMEOUT_S = 120
+# 转换结果落在这里（按 path+size+mtime 命名），于是分片取 PDF 时只转一次；源文件改了，
+# 键就变了，下一片自己重转。
+_OFFICE_CACHE_DIRNAME = "emrg-office-cache"
 
 
 def _find_soffice() -> Optional[str]:
@@ -4117,7 +4118,9 @@ class EmrgServer:
                     "error": "read_file_bytes requires path",
                 })
                 return
-            await self._handle_read_file_bytes(path_str, ws)
+            await self._handle_read_file_bytes(
+                path_str, ws, int(msg.get("offset") or 0), msg.get("length")
+            )
 
         elif msg_type == "convert_office":
             # Host, 2026-12-18: Word / PowerPoint are converted to PDF on the machine that
@@ -4129,7 +4132,9 @@ class EmrgServer:
                     "error": "convert_office requires path",
                 })
                 return
-            await self._handle_convert_office(path_str, ws)
+            await self._handle_convert_office(
+                path_str, ws, int(msg.get("offset") or 0), msg.get("length")
+            )
 
         elif msg_type == "stat_file":
             # The editor's external-change probe (rant 2026-11-20T18:01:52): mtime and
@@ -10087,18 +10092,20 @@ class EmrgServer:
                 "error": f"cannot list directory: {exc}",
             })
 
-    # 一整份文件的字节（PDF / xlsx / docx 预览用，宿主 2026-12-18）：base64 一帧回去。
-    # 上限按「一帧走得动」定（daemon 的 ws 帧上限 16 MiB，base64 膨胀 4/3），超过就拒绝
-    # 而不是截断 —— 截断的字节不是一份文件。
-    _MAX_BYTES_READ = 8 * 1024 * 1024
+    # 一整份文件的字节（PDF / xlsx / docx 预览用，宿主 2026-12-18）：base64 分片回去。
+    # 宿主 2026-12-18：不要大小限制 —— 17 MB 的表格、几百页的 PDF 都要能打开。一帧只能装
+    # 16 MiB（base64 膨胀 4/3），所以一帧给一片、按 offset 取完为止。
+    _BYTES_CHUNK = 4 * 1024 * 1024
 
-    async def _handle_read_file_bytes(self, path_str: str, ws) -> None:
+    async def _handle_read_file_bytes(
+        self, path_str: str, ws, offset: int = 0, length: int | None = None
+    ) -> None:
         """The complete bytes of one file, base64 in one frame.
 
         The text reader (`read_file`) pages a file; a PDF, a workbook or a Word document is
         not readable that way — the preview hands the whole file to the format's own parser.
-        The only judgment here is the size cap, and a file past it is refused with the limit
-        named, never truncated: a truncated PDF is not a PDF.
+        There is no size ceiling: the caller asks again with ``offset`` advanced until it
+        has ``size`` bytes, so a 17 MB workbook is served the way a 17 KB one is.
         """
         raw = Path(path_str).expanduser()
         if not raw.is_absolute():
@@ -10144,20 +10151,16 @@ class EmrgServer:
                 "error_code": "not_regular",
             })
             return
-        if file_size > self._MAX_BYTES_READ:
-            await self._send(ws, {
-                "type": "file_bytes",
-                "path": str(path),
-                "error": (
-                    f"{path} is {file_size} bytes, over the {self._MAX_BYTES_READ}-byte "
-                    "limit of the document preview"
-                ),
-                "error_code": "too_large",
-                "size": file_size,
-            })
-            return
+        start = max(0, offset)
+        want = self._BYTES_CHUNK if length is None else max(1, min(length, self._BYTES_CHUNK))
+
+        def _read_window() -> bytes:
+            with path.open("rb") as fh:
+                fh.seek(start)
+                return fh.read(want)
+
         try:
-            data = await asyncio.to_thread(path.read_bytes)
+            data = await asyncio.to_thread(_read_window)
         except OSError as exc:
             await self._send(ws, {
                 "type": "file_bytes",
@@ -10169,11 +10172,15 @@ class EmrgServer:
         await self._send(ws, {
             "type": "file_bytes",
             "path": str(path),
-            "size": len(data),
+            "size": file_size,
+            "offset": start,
+            "length": len(data),
             "data": base64.b64encode(data).decode("ascii"),
         })
 
-    async def _handle_convert_office(self, path_str: str, ws) -> None:
+    async def _handle_convert_office(
+        self, path_str: str, ws, offset: int = 0, length: int | None = None
+    ) -> None:
         """Convert one Word / PowerPoint file to PDF on this machine (host, 2026-12-18).
 
         The answer is ``office_pdf`` with the converted bytes in base64 — the same shape
@@ -10223,18 +10230,6 @@ class EmrgServer:
                 "error_code": "not_regular",
             })
             return
-        if file_size > _MAX_OFFICE_INPUT_BYTES:
-            await self._send(ws, {
-                "type": "office_pdf",
-                "path": str(path),
-                "error": (
-                    f"{path} is {file_size} bytes, over the "
-                    f"{_MAX_OFFICE_INPUT_BYTES}-byte conversion limit"
-                ),
-                "error_code": "too_large",
-                "size": file_size,
-            })
-            return
         soffice = _find_soffice()
         if soffice is None:
             await self._send(ws, {
@@ -10247,13 +10242,30 @@ class EmrgServer:
                 "error_code": "no_libreoffice",
             })
             return
+        start = max(0, offset)
+        want = self._BYTES_CHUNK if length is None else max(1, min(length, self._BYTES_CHUNK))
+        key = hashlib.sha1(
+            f"{path}|{file_size}|{path.stat().st_mtime_ns}".encode("utf-8", "replace")
+        ).hexdigest()
+        cached = Path(tempfile.gettempdir()) / _OFFICE_CACHE_DIRNAME / f"{key}.pdf"
         try:
-            with tempfile.TemporaryDirectory(prefix="emrg-office-") as tmp:
-                produced = await asyncio.to_thread(
-                    _convert_office_to_pdf, soffice, path, Path(tmp),
-                    _OFFICE_CONVERT_TIMEOUT_S,
-                )
-                data = await asyncio.to_thread(produced.read_bytes)
+            if start == 0 or not cached.exists():
+                with tempfile.TemporaryDirectory(prefix="emrg-office-") as tmp:
+                    produced = await asyncio.to_thread(
+                        _convert_office_to_pdf, soffice, path, Path(tmp),
+                        _OFFICE_CONVERT_TIMEOUT_S,
+                    )
+                    blob = await asyncio.to_thread(produced.read_bytes)
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                await asyncio.to_thread(cached.write_bytes, blob)
+
+            def _read_pdf_window() -> bytes:
+                with cached.open("rb") as fh:
+                    fh.seek(start)
+                    return fh.read(want)
+
+            data = await asyncio.to_thread(_read_pdf_window)
+            total = cached.stat().st_size
         except subprocess.TimeoutExpired:
             await self._send(ws, {
                 "type": "office_pdf",
@@ -10270,22 +10282,12 @@ class EmrgServer:
                 "error_code": "convert_failed",
             })
             return
-        if len(data) > _MAX_OFFICE_OUTPUT_BYTES:
-            await self._send(ws, {
-                "type": "office_pdf",
-                "path": str(path),
-                "error": (
-                    f"the converted PDF is {len(data)} bytes, over the "
-                    f"{_MAX_OFFICE_OUTPUT_BYTES}-byte preview limit"
-                ),
-                "error_code": "too_large",
-                "size": len(data),
-            })
-            return
         await self._send(ws, {
             "type": "office_pdf",
             "path": str(path),
-            "size": len(data),
+            "size": total,
+            "offset": start,
+            "length": len(data),
             "data": base64.b64encode(data).decode("ascii"),
         })
 
