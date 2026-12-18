@@ -148,6 +148,8 @@ export interface EditorPanelProps {
   statFile?: StatFile;
   /** Read one file's whole bytes (host, 2026-12-18) — a document preview's door. */
   loadBytes?: LoadBytes;
+  /** Convert a Word / PowerPoint file to PDF bytes via the owning machine (host, 2026-12-18). */
+  loadOfficePdf?: LoadBytes;
   /**
    * A batch of annotations made in this panel, composed as one message.
    *
@@ -274,7 +276,7 @@ interface EditorAnno extends EditorAnnoSpot {
 }
 
 export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(function EditorPanel(
-  { sid = null, loadFile, saveFile, statFile, loadBytes, onAnnotateSend },
+  { sid = null, loadFile, saveFile, statFile, loadBytes, loadOfficePdf, onAnnotateSend },
   ref,
 ) {
   const { t, lang } = useI18n();
@@ -1446,7 +1448,12 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       ) : null}
       {activeFile && previewKind !== "text" ? (
         <div className="editor-body" data-testid="editor-preview">
-          <DocumentPreview path={activeFile.path} kind={previewKind} loadBytes={loadBytes} />
+          <DocumentPreview
+            path={activeFile.path}
+            kind={previewKind}
+            loadBytes={loadBytes}
+            loadPdf={loadOfficePdf}
+          />
         </div>
       ) : null}
       {activeFile && previewKind === "text" && (browserOn || activeContent) ? (

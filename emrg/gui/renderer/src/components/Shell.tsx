@@ -403,8 +403,10 @@ export function Shell() {
       }
       const composed = composeMessage(rows);
       if (!composed) return;
-      composerSendSeq.current += 1;
-      setComposerSend({ id: composerSendSeq.current, text: composed });
+      // Host, 2026-12-18: an annotation batch fills the input box instead of sending itself,
+      // so the host can add whatever else they want to say before pressing enter.
+      composerInsertSeq.current += 1;
+      setComposerInsert({ id: composerInsertSeq.current, text: composed });
     });
   }, []);
   const activeSessionEntry = appState.openSessions.find((o) => o.sid === activeSid);
@@ -856,6 +858,8 @@ export function Shell() {
   const loadFile = useCallback((p: string) => bridge.readFile(p), [bridge]);
   // Host, 2026-12-18: the document preview reads whole bytes (PDF / sheet / Office), not text pages.
   const loadBytes = useCallback((p: string) => bridge.readFileBytes(p), [bridge]);
+  // Host, 2026-12-18: Word / PowerPoint go through LibreOffice on the machine that owns the file.
+  const loadOfficePdf = useCallback((p: string) => bridge.convertOffice(p), [bridge]);
   // The editor's other two channels (issue #3095): what it needs to write a buffer back,
   // and to answer whether the file under an open tab moved on disk.
   const saveFile = useCallback(
@@ -920,8 +924,13 @@ export function Shell() {
 
   /** What the search overlay can reach: the open sessions plus every agent's listing. */
   const searchHits = useMemo(
-    () => sessionHits(appState.openSessions, mergeSessionRows(appState.sessions, allSessions)),
-    [appState.openSessions, appState.sessions, allSessions],
+    () =>
+      sessionHits(
+        appState.openSessions,
+        mergeSessionRows(appState.sessions, allSessions),
+        machineNames,
+      ),
+    [appState.openSessions, appState.sessions, allSessions, machineNames],
   );
 
   /** The left column's bounds for this window, and the width it renders at today. */
@@ -1591,12 +1600,12 @@ export function Shell() {
                 onLoadOlder={onScrollTop}
                 // 会话各自的滚动位置（issue #3024 清单第 6、7 条）：这一层活过聊天区的卸载
                 scrollMemory={scrollMemoryRef}
-                // A batch of annotations becomes one message (issue #3296). It travels to the
-                // composer rather than being sent from here: queueing, the user record and the
-                // session all belong to that one path.
+                // A batch of annotations becomes one message (issue #3296). Host, 2026-12-18:
+                // it fills the input box rather than being sent here, so the host can add
+                // more before pressing enter.
                 onAnnotateSend={(text) => {
-                  composerSendSeq.current += 1;
-                  setComposerSend({ id: composerSendSeq.current, text });
+                  composerInsertSeq.current += 1;
+                  setComposerInsert({ id: composerInsertSeq.current, text });
                 }}
               />
               <Composer
@@ -1683,13 +1692,14 @@ export function Shell() {
                 sid={activeSid}
                 loadFile={loadFile}
                 loadBytes={loadBytes}
+                loadOfficePdf={loadOfficePdf}
                 saveFile={saveFile}
                 statFile={statFile}
-                // Annotations made on the text in the editor leave through the composer, the
-                // same door the transcript's batch and a page's batch use (host 2026-12-12T13:55).
+                // Annotations made on the text in the editor fill the input box (host,
+                // 2026-12-18) — the same door the transcript's batch and a page's batch use.
                 onAnnotateSend={(text) => {
-                  composerSendSeq.current += 1;
-                  setComposerSend({ id: composerSendSeq.current, text });
+                  composerInsertSeq.current += 1;
+                  setComposerInsert({ id: composerInsertSeq.current, text });
                 }}
               />
             </aside>

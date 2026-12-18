@@ -122,9 +122,15 @@ test("the app subscribes once and the batch leaves through the composer", () => 
   assert.match(APP_PRELOAD, /ipcRenderer\.on\("emrg:pageAnnotation"/);
   assert.match(APP_PRELOAD, /removeListener\("emrg:pageAnnotation"/);
   assert.match(SHELL, /onPageAnnotation/);
-  // 同一扇门：组装好的消息交给输入框那条路，而不是在这里自己发。
+  // 同一扇门：组装好的消息填进输入框（宿主 2026-12-18：批注先落到输入框，宿主可以再补充），
+  // 不是在这里自己发出去。
   assert.match(SHELL, /composeMessage\(rows\)/);
-  assert.match(SHELL, /setComposerSend\(/);
+  assert.match(SHELL, /setComposerInsert\(/);
+  assert.doesNotMatch(
+    SHELL,
+    /composeMessage\(rows\)[\s\S]{0,200}setComposerSend\(/,
+    "批注不再直接发送：它进输入框",
+  );
 });
 
 test("a box is the second gesture, and it is the one that owns the drag", () => {

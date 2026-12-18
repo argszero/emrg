@@ -22,7 +22,9 @@ import re
 import secrets
 import signal
 import socket as _socket
+import shutil
 import subprocess
+import tempfile
 import sys
 import time
 import traceback
@@ -1234,6 +1236,46 @@ def _queue_preview(prompt: str) -> str:
     if len(flat) <= _QUEUE_PREVIEW_CHARS:
         return flat
     return flat[:_QUEUE_PREVIEW_CHARS] + "…"
+
+
+# ── Office → PDF（宿主 2026-12-18）─────────────────────────────────────────
+# Word / PowerPoint 不在浏览器里解析：deepseek-harness 的 documentpreview 也是让拥有文件的
+# 那台机器用 LibreOffice 把它转成 PDF，再交给同一个 PDF 预览。这里就是那一步：找引擎、
+# 跑一次 headless 转换、把 PDF 字节交回去。没有引擎就明说缺什么，不假装能打开。
+_MAX_OFFICE_INPUT_BYTES = 64 * 1024 * 1024
+_MAX_OFFICE_OUTPUT_BYTES = 8 * 1024 * 1024
+_OFFICE_CONVERT_TIMEOUT_S = 120
+
+
+def _find_soffice() -> Optional[str]:
+    """This machine's LibreOffice binary, or ``None`` when there is none."""
+    for name in ("soffice", "libreoffice"):
+        found = shutil.which(name)
+        if found:
+            return found
+    for candidate in (
+        "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+        r"C:\Program Files\LibreOffice\program\soffice.exe",
+        r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+    ):
+        if Path(candidate).exists():
+            return candidate
+    return None
+
+
+def _convert_office_to_pdf(soffice: str, source: Path, outdir: Path, timeout: float) -> Path:
+    """One headless LibreOffice conversion; returns the PDF it wrote."""
+    done = subprocess.run(
+        [soffice, "--headless", "--norestore", "--convert-to", "pdf",
+         "--outdir", str(outdir), str(source)],
+        capture_output=True, timeout=timeout,
+    )
+    produced = outdir / (source.stem + ".pdf")
+    if done.returncode != 0 or not produced.exists():
+        output = (done.stderr or done.stdout or b"").decode("utf-8", "replace").strip()
+        detail = output.splitlines()[-1] if output else f"soffice exited {done.returncode}"
+        raise RuntimeError(detail)
+    return produced
 
 
 class EmrgServer:
@@ -4076,6 +4118,18 @@ class EmrgServer:
                 })
                 return
             await self._handle_read_file_bytes(path_str, ws)
+
+        elif msg_type == "convert_office":
+            # Host, 2026-12-18: Word / PowerPoint are converted to PDF on the machine that
+            # owns the file, and the same PDF preview renders the result.
+            path_str = msg.get("path", "")
+            if not path_str:
+                await self._send(ws, {
+                    "type": "office_pdf",
+                    "error": "convert_office requires path",
+                })
+                return
+            await self._handle_convert_office(path_str, ws)
 
         elif msg_type == "stat_file":
             # The editor's external-change probe (rant 2026-11-20T18:01:52): mtime and
@@ -10114,6 +10168,122 @@ class EmrgServer:
             return
         await self._send(ws, {
             "type": "file_bytes",
+            "path": str(path),
+            "size": len(data),
+            "data": base64.b64encode(data).decode("ascii"),
+        })
+
+    async def _handle_convert_office(self, path_str: str, ws) -> None:
+        """Convert one Word / PowerPoint file to PDF on this machine (host, 2026-12-18).
+
+        The answer is ``office_pdf`` with the converted bytes in base64 — the same shape
+        the byte reader uses, because the same PDF preview renders it. A machine without
+        LibreOffice answers ``no_libreoffice`` rather than falling back to something that
+        would look like a broken document.
+        """
+        raw = Path(path_str).expanduser()
+        if not raw.is_absolute():
+            await self._send(ws, {
+                "type": "office_pdf",
+                "error": "path must be absolute",
+                "error_code": "path_not_absolute",
+            })
+            return
+        path = raw.resolve()
+        try:
+            if not path.exists():
+                await self._send(ws, {
+                    "type": "office_pdf",
+                    "error": f"file not found: {path}",
+                    "error_code": "not_found",
+                })
+                return
+            if path.is_dir():
+                await self._send(ws, {
+                    "type": "office_pdf",
+                    "error": f"is a directory: {path}",
+                    "error_code": "is_directory",
+                })
+                return
+            file_size = path.stat().st_size
+        except OSError as exc:
+            await self._send(ws, {
+                "type": "office_pdf",
+                "path": str(path),
+                "error": f"unreadable: {exc}",
+                "error_code": "unreadable",
+            })
+            return
+        kind = _non_regular_kind(path)
+        if kind is not None:
+            await self._send(ws, {
+                "type": "office_pdf",
+                "path": str(path),
+                "error": special_file_refusal(path, kind),
+                "error_code": "not_regular",
+            })
+            return
+        if file_size > _MAX_OFFICE_INPUT_BYTES:
+            await self._send(ws, {
+                "type": "office_pdf",
+                "path": str(path),
+                "error": (
+                    f"{path} is {file_size} bytes, over the "
+                    f"{_MAX_OFFICE_INPUT_BYTES}-byte conversion limit"
+                ),
+                "error_code": "too_large",
+                "size": file_size,
+            })
+            return
+        soffice = _find_soffice()
+        if soffice is None:
+            await self._send(ws, {
+                "type": "office_pdf",
+                "path": str(path),
+                "error": (
+                    "no LibreOffice on this machine — install LibreOffice to preview "
+                    "Word and PowerPoint files"
+                ),
+                "error_code": "no_libreoffice",
+            })
+            return
+        try:
+            with tempfile.TemporaryDirectory(prefix="emrg-office-") as tmp:
+                produced = await asyncio.to_thread(
+                    _convert_office_to_pdf, soffice, path, Path(tmp),
+                    _OFFICE_CONVERT_TIMEOUT_S,
+                )
+                data = await asyncio.to_thread(produced.read_bytes)
+        except subprocess.TimeoutExpired:
+            await self._send(ws, {
+                "type": "office_pdf",
+                "path": str(path),
+                "error": f"LibreOffice did not finish within {_OFFICE_CONVERT_TIMEOUT_S}s",
+                "error_code": "timeout",
+            })
+            return
+        except Exception as exc:  # noqa: BLE001 — a conversion failure is an answer, not a crash
+            await self._send(ws, {
+                "type": "office_pdf",
+                "path": str(path),
+                "error": f"LibreOffice could not convert {path.name}: {exc}",
+                "error_code": "convert_failed",
+            })
+            return
+        if len(data) > _MAX_OFFICE_OUTPUT_BYTES:
+            await self._send(ws, {
+                "type": "office_pdf",
+                "path": str(path),
+                "error": (
+                    f"the converted PDF is {len(data)} bytes, over the "
+                    f"{_MAX_OFFICE_OUTPUT_BYTES}-byte preview limit"
+                ),
+                "error_code": "too_large",
+                "size": len(data),
+            })
+            return
+        await self._send(ws, {
+            "type": "office_pdf",
             "path": str(path),
             "size": len(data),
             "data": base64.b64encode(data).decode("ascii"),

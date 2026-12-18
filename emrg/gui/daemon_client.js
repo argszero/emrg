@@ -244,6 +244,8 @@ const RESPONSE_TYPES = {
   read_file: "file_content", // 右栏工作区面板 P1：文件查看器（daemon.py read_file）
   // 宿主 2026-12-18：文档预览要的整份字节（daemon.py read_file_bytes → file_bytes）。
   read_file_bytes: "file_bytes",
+  // Host, 2026-12-18: Word / PowerPoint → PDF on the owning machine (daemon.py convert_office).
+  convert_office: "office_pdf",
   // issue #3103：编辑器的另外两条通道。缺这两行，客户端按命令名等回包，而 daemon 用的是
   // `file_stat` / `file_written` —— 帧到了没人认领，探测等满 10 秒、保存等满 30 秒后报失败，
   // 而文件其实已经读出来 / 写进去了。

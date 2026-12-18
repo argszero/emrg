@@ -135,6 +135,13 @@ interface EmrgWindow {
       error?: string | null;
       errorCode?: string | null;
     }>;
+    /** Host, 2026-12-18: Word / PowerPoint converted to PDF on the owning machine. */
+    convertOffice?: (p: { path: string }) => Promise<{
+      data?: string;
+      size?: number | null;
+      error?: string | null;
+      errorCode?: string | null;
+    }>;
     readFile?: (p: {
       path: string;
       startLine?: number;
@@ -302,6 +309,13 @@ export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
           const emrg = (window as unknown as EmrgWindow).emrg;
           if (!emrg?.readFileBytes) throw new Error("readFileBytes unavailable");
           return emrg.readFileBytes(p);
+        },
+        // Host, 2026-12-18: Word / PowerPoint — the owning machine runs LibreOffice and the
+        // answer is the converted PDF's bytes.
+        convertOffice: async (p) => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.convertOffice) throw new Error("convertOffice unavailable");
+          return emrg.convertOffice(p);
         },
         // Both throw rather than resolve a hollow answer. A missing write channel resolved
         // as `null` reaches the panel as "saved, and the disk reported nothing", which

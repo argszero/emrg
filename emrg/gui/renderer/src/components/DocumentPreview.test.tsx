@@ -32,6 +32,29 @@ describe("DocumentPreview", () => {
     expect(loadBytes).not.toHaveBeenCalled();
   });
 
+  it("Word / PowerPoint are converted to PDF on the owning machine and shown by the PDF body", async () => {
+    const pdf = bytes("%PDF-1.4 converted");
+    const loadPdf = vi.fn().mockResolvedValue({ bytes: pdf, size: pdf.length });
+    const loadBytes = vi.fn();
+    render(
+      wrap(<DocumentPreview path="/docs/spec.docx" loadBytes={loadBytes} loadPdf={loadPdf} />),
+    );
+    await waitFor(() => expect(screen.getByTestId("doc-pdf")).toBeTruthy());
+    expect(loadPdf).toHaveBeenCalledWith("/docs/spec.docx");
+    expect(loadBytes).not.toHaveBeenCalled();
+  });
+
+  it("a machine with no LibreOffice says so instead of failing on a broken document", async () => {
+    const err = Object.assign(new Error("no LibreOffice on this machine"), {
+      errorCode: "no_libreoffice",
+    });
+    const loadPdf = vi.fn().mockRejectedValue(err);
+    render(
+      wrap(<DocumentPreview path="/docs/slides.pptx" loadBytes={vi.fn()} loadPdf={loadPdf} />),
+    );
+    await waitFor(() => expect(screen.getByTestId("doc-preview-office")).toBeTruthy());
+  });
+
   it("reports why a document could not be read", async () => {
     const loadBytes = vi.fn().mockRejectedValue(new Error("too large: 9 MiB"));
     render(wrap(<DocumentPreview path="/docs/paper.pdf" loadBytes={loadBytes} />));
