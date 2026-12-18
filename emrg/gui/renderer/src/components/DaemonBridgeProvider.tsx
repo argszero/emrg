@@ -128,6 +128,13 @@ interface EmrgWindow {
      * a channel missing from this literal reaches the bridge as `undefined`, which the
      * bridge reads as "this build cannot read files".
      */
+    /** Host, 2026-12-18: whole-file bytes for the document preview. */
+    readFileBytes?: (p: { path: string }) => Promise<{
+      data?: string;
+      size?: number | null;
+      error?: string | null;
+      errorCode?: string | null;
+    }>;
     readFile?: (p: {
       path: string;
       startLine?: number;
@@ -288,6 +295,13 @@ export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
           const emrg = (window as unknown as EmrgWindow).emrg;
           if (!emrg?.readFile) throw new Error("readFile unavailable");
           return emrg.readFile(p);
+        },
+        // Host, 2026-12-18: the whole bytes of one file for the document preview
+        // (PDF, spreadsheet, Word/PowerPoint) — `readFile` pages text and cannot serve one.
+        readFileBytes: async (p) => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.readFileBytes) throw new Error("readFileBytes unavailable");
+          return emrg.readFileBytes(p);
         },
         // Both throw rather than resolve a hollow answer. A missing write channel resolved
         // as `null` reaches the panel as "saved, and the disk reported nothing", which

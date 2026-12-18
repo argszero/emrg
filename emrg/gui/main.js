@@ -1493,6 +1493,22 @@ function main() {
       };
     });
 
+    // 宿主 2026-12-18：文档预览（PDF / 表格 / Word / PowerPoint）要的是**整份字节**，
+    // 不是 `read_file` 那种一页一页的文本。一帧 base64 回去；失败与 readFile 同款，
+    // 把 errorCode 作为数据交回渲染层（issue #3210）。
+    ipcMain.handle("emrg:readFileBytes", async (_e, { path: p } = {}) => {
+      if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
+      const { sid, conn } = fileConnFor(p);
+      const payload = { path: p.trim(), ...(sid ? { session_id: sid } : {}) };
+      const frame = await conn.sendCommandAndWait("read_file_bytes", payload, 30000);
+      return {
+        data: typeof frame.data === "string" ? frame.data : "",
+        size: typeof frame.size === "number" ? frame.size : null,
+        error: frame.error || null,
+        errorCode: frame.error_code || null,
+      };
+    });
+
     // Rant 2026-11-20T18:01:52: the editor's two file channels.
     //
     // A probe, not a read: the panel already holds the text, so the only thing it cannot

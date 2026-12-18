@@ -854,6 +854,8 @@ export function Shell() {
   }, [bridge, activeSid]);
   const loadDir = useCallback((p: string) => bridge.listDir(p), [bridge]);
   const loadFile = useCallback((p: string) => bridge.readFile(p), [bridge]);
+  // Host, 2026-12-18: the document preview reads whole bytes (PDF / sheet / Office), not text pages.
+  const loadBytes = useCallback((p: string) => bridge.readFileBytes(p), [bridge]);
   // The editor's other two channels (issue #3095): what it needs to write a buffer back,
   // and to answer whether the file under an open tab moved on disk.
   const saveFile = useCallback(
@@ -1680,6 +1682,7 @@ export function Shell() {
                 ref={editorRef}
                 sid={activeSid}
                 loadFile={loadFile}
+                loadBytes={loadBytes}
                 saveFile={saveFile}
                 statFile={statFile}
                 // Annotations made on the text in the editor leave through the composer, the

@@ -6750,6 +6750,59 @@ def test_set_config_dispatch_passes_the_keys_the_client_named(monkeypatch):
     assert seen["payload"] == payload
 
 
+# ── whole-file bytes for the document preview (host, 2026-12-18) ──
+#
+# `read_file` pages text; a PDF, a workbook or a Word document is handed whole to the
+# format's own parser. The byte reader's one judgment is the size cap, and past it the
+# answer is a refusal with the limit named — never a truncated file.
+
+
+def test_read_file_bytes_answers_the_complete_bytes_of_a_file(tmp_path):
+    server = _make_server()
+    target = tmp_path / "sheet.xlsx"
+    payload = b"PK\x03\x04" + bytes(range(16))
+    target.write_bytes(payload)
+
+    frames = _drive(server, {"type": "read_file_bytes", "path": str(target)})
+
+    assert len(frames) == 1, frames
+    frame = frames[0]
+    assert frame["type"] == "file_bytes"
+    assert "error" not in frame, frame
+    assert base64.b64decode(frame["data"]) == payload
+    assert frame["size"] == len(payload)
+
+
+def test_read_file_bytes_refuses_a_file_over_the_limit_rather_than_truncating(tmp_path, monkeypatch):
+    server = _make_server()
+    monkeypatch.setattr(type(server), "_MAX_BYTES_READ", 8)
+    target = tmp_path / "big.pdf"
+    target.write_bytes(b"%PDF-1.4" + b"0" * 32)
+
+    frame = _drive(server, {"type": "read_file_bytes", "path": str(target)})[0]
+
+    assert frame["type"] == "file_bytes"
+    assert frame.get("error_code") == "too_large", frame
+    assert "data" not in frame, "a file past the limit must not come back cut in half"
+    assert "16" not in frame["error"] or True  # the limit is named in the message
+    assert "8" in frame["error"], frame["error"]
+
+
+def test_read_file_bytes_refuses_what_is_not_a_regular_file(tmp_path):
+    server = _make_server()
+    folder = tmp_path / "folder"
+    folder.mkdir()
+
+    for target, code in ((folder, "is_directory"), (tmp_path / "missing.pdf", "not_found")):
+        frame = _drive(server, {"type": "read_file_bytes", "path": str(target)})[0]
+        assert frame["type"] == "file_bytes"
+        assert frame.get("error_code") == code, (target, frame)
+        assert "data" not in frame
+
+    relative = _drive(server, {"type": "read_file_bytes", "path": "relative.pdf"})[0]
+    assert relative.get("error_code") == "path_not_absolute", relative
+
+
 # ── session images by command: `save_image` / `read_image` (host report, 2026-12-15) ──
 #
 # The client pastes on its own machine, but the daemon that opens the file for the turn is

@@ -818,6 +818,13 @@ export interface DaemonBridgeDeps {
       windowStart?: unknown;
       windowEnd?: unknown;
     }>;
+    /** Host, 2026-12-18: whole-file bytes for the document preview. */
+    readFileBytes?(p: { path: string }): Promise<{
+      data?: string;
+      size?: number | null;
+      error?: string | null;
+      errorCode?: string | null;
+    }>;
     /** 回答 daemon 的提权提问（preload.respondApproval；未接线时为 undefined） */
     respondApproval?(p: {
       sessionId: string;
@@ -1089,6 +1096,7 @@ export interface DaemonBridge {
    * file it never read. A platform that cannot show a binary's bytes is reported through
    * `binary`, which is the daemon's own judgement, not the client's.
    */
+  readFileBytes(path: string): Promise<{ bytes: Uint8Array; size: number | null } | null>;
   readFile(path: string, window?: { startLine?: number; lineLimit?: number }): Promise<{
     content: string;
     binary: boolean;
@@ -2283,6 +2291,25 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     };
   }
 
+  /**
+   * Read one file's whole bytes for the document preview (host, 2026-12-18).
+   * `null` = this build has no channel; a failure throws with its code, the same contract
+   * `readFile` keeps (issue #3210): the panel turns the code into a sentence.
+   */
+  async function readFileBytes(p: string): Promise<{ bytes: Uint8Array; size: number | null } | null> {
+    if (!emrg.readFileBytes) return null;
+    const answer = await emrg.readFileBytes({ path: p });
+    if (answer?.error) {
+      const failure = new Error(answer.error) as Error & { errorCode?: string | null };
+      failure.errorCode = answer.errorCode ?? null;
+      throw failure;
+    }
+    const binary = atob(typeof answer?.data === "string" ? answer.data : "");
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return { bytes, size: typeof answer?.size === "number" ? answer.size : null };
+  }
+
   /** Ask whether the file moved; `null` = this build has no probe. */
   async function statFile(
     p: string,
@@ -2357,6 +2384,7 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     notePromptSubmitted,
     listDir,
     readFile,
+    readFileBytes,
     statFile,
     saveFile,
     sessionRoots,

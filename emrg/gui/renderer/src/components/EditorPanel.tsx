@@ -51,6 +51,8 @@ import {
   type EditorSelectionReport,
 } from "./CodeEditor";
 import { ContextMenu } from "./ContextMenu";
+import { DocumentPreview, type LoadBytes } from "./DocumentPreview";
+import { previewKindOf } from "../lib/previewKind";
 import type { EditorState as CodeMirrorState } from "@codemirror/state";
 
 /**
@@ -144,6 +146,8 @@ export interface EditorPanelProps {
   loadFile?: LoadFile;
   saveFile?: SaveFile;
   statFile?: StatFile;
+  /** Read one file's whole bytes (host, 2026-12-18) — a document preview's door. */
+  loadBytes?: LoadBytes;
   /**
    * A batch of annotations made in this panel, composed as one message.
    *
@@ -270,7 +274,7 @@ interface EditorAnno extends EditorAnnoSpot {
 }
 
 export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(function EditorPanel(
-  { sid = null, loadFile, saveFile, statFile, onAnnotateSend },
+  { sid = null, loadFile, saveFile, statFile, loadBytes, onAnnotateSend },
   ref,
 ) {
   const { t, lang } = useI18n();
@@ -393,6 +397,9 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   );
 
   const activeSnapshot = activeFile ? docs[activeFile.path] : undefined;
+  // Host, 2026-12-18: which preview this file gets, decided by its extension before any read.
+  // `text` is the text editor below; anything else is handed whole to its own parser.
+  const previewKind = activeFile ? previewKindOf(activeFile.path) : "text";
   const activeContent = activeSnapshot?.content ?? null;
   const activeText = activeFile ? textFor(activeFile.path) : "";
   const activeDirty = activeFile ? isDirty(activeFile.path) : false;
@@ -547,6 +554,9 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     const path = activeFile.path;
     if (asked.current.has(path)) return;
     asked.current.add(path);
+    // A document (PDF / sheet / Office) is read as whole bytes by the preview body, not
+    // paged as text here: `read_file` would answer a binary with an empty content.
+    if (previewKindOf(path) !== "text") return;
     // A build without a reader is not a pending read: answer it at once, so the panel shows
     // its "cannot read" note instead of a spinner that never ends.
     if (!loadFile) {
@@ -1434,7 +1444,12 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
           ) : null}
         </p>
       ) : null}
-      {activeFile && (browserOn || activeContent) ? (
+      {activeFile && previewKind !== "text" ? (
+        <div className="editor-body" data-testid="editor-preview">
+          <DocumentPreview path={activeFile.path} kind={previewKind} loadBytes={loadBytes} />
+        </div>
+      ) : null}
+      {activeFile && previewKind === "text" && (browserOn || activeContent) ? (
         <div className="editor-body" data-testid="editor-code">
           {/* Browser mode's cell. The page is a native view painted above the DOM, so this
               element draws nothing and takes no click: it exists to be measured, and the view
@@ -1611,17 +1626,17 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
           ) : null}
         </div>
       ) : null}
-      {activeFile && activeSnapshot === undefined ? (
+      {activeFile && previewKind === "text" && activeSnapshot === undefined ? (
         <p className="editor-note" data-testid="editor-loading">
           {t("editor.loading")}
         </p>
       ) : null}
-      {activeFile && activeSnapshot && activeSnapshot.content === null ? (
+      {activeFile && previewKind === "text" && activeSnapshot && activeSnapshot.content === null ? (
         <p className="editor-note editor-note-error" data-testid="editor-failed">
           {t(readFailureKey(activeSnapshot.reason))}
         </p>
       ) : null}
-      {activeFile && activeContent ? (
+      {activeFile && previewKind === "text" && activeContent ? (
         <div className="editor-status" data-testid="editor-status">
           <span className="editor-status-lang" data-testid="editor-status-language">
             {languageLabel}
