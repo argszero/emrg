@@ -99,6 +99,8 @@ const api = {
   readFile: (payload) => ipcRenderer.invoke("emrg:readFile", payload), // 右栏工作区 P1：文件查看器
   // 宿主 2026-12-18：文档预览（PDF / xlsx / docx）要整份字节，文本读取那一条给不了。
   readFileBytes: (payload) => ipcRenderer.invoke("emrg:readFileBytes", payload),
+  // Host, 2026-12-18: Word / PowerPoint → PDF on the owning machine (LibreOffice), then the PDF preview.
+  convertOffice: (payload) => ipcRenderer.invoke("emrg:convertOffice", payload),
   // rant 2026-11-20T18:01:52：右栏编辑器的两条文件通道——探测磁盘有没有变、把改动写回
   statFile: (payload) => ipcRenderer.invoke("emrg:statFile", payload),
   writeFile: (payload) => ipcRenderer.invoke("emrg:writeFile", payload),

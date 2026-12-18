@@ -244,6 +244,24 @@ describe("sessionHits / searchSessions", () => {
     expect(groupSize(searchSessions(hits, "nope", now))).toBe(0);
   });
 
+  it("机器名字与机器 id 都能作为搜索词（宿主 2026-12-18）", () => {
+    const mid = "80e51d63-4d22-47d8-bcd0-0b5a63b8d4cd";
+    const remoteSid = `remote|${mid}|s_260803_0946_bf50`;
+    const hits = sessionHits(
+      [{ sid: remoteSid, title: "paper-main", projectName: "pku-paper-3d" }],
+      [],
+      { [mid]: "mbp" },
+    );
+    const now = Date.now();
+    expect(sids(searchSessions(hits, "mbp", now))).toEqual([remoteSid]);
+    expect(sids(searchSessions(hits, "80e51d63", now))).toEqual([remoteSid]);
+    expect(sids(searchSessions(hits, "macmini", now))).toEqual([]);
+    // 本机会话没有机器段：按机器名搜不到它
+    const local = sessionHits([{ sid: "s1", title: "本地" }], [], { [mid]: "mbp" });
+    expect(sids(searchSessions(local, "mbp", now))).toEqual([]);
+    expect(sids(searchSessions(local, "s1", now))).toEqual(["s1"]);
+  });
+
   it("没有时间的行进「更早」，不假装是今天", () => {
     const g = searchSessions([hit({ sid: "x", at: 0 })], "", Date.now());
     expect(g.earlier.map((h) => h.sid)).toEqual(["x"]);

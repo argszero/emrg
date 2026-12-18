@@ -9,6 +9,7 @@
  * Nothing here reads a frame or a file: callers pass the numbers in.
  */
 
+import { machineIdOfRemote } from "./sidebar";
 import type { OpenSessionEntry, SessionInfo } from "./sidebar";
 
 /**
@@ -137,6 +138,12 @@ export interface SessionHit {
    * falls back to the daemon's own resolution rather than to a default directory.
    */
   cwd?: string;
+  /**
+   * The machine a remote session lives on (host, 2026-12-18): its account name when it
+   * has one, else its id. Empty for a local session. It is a search field — a host
+   * remembers "mbp", not the id behind the conversation.
+   */
+  machine?: string;
   /** Last activity, epoch ms; 0 when nothing said. */
   at: number;
   /** Already open in the left column. */
@@ -216,7 +223,19 @@ export function mergeSessionRows(primary: SessionInfo[], all: SessionInfo[]): Se
  * host has not opened is a *history* row, and keeping the two apart is what stops the
  * left column from growing into the history list it used to be.
  */
-export function sessionHits(openSessions: OpenSessionEntry[], knownSessions: SessionInfo[]): SessionHit[] {
+/** What a host calls the machine a remote session lives on: its name, else its id. */
+function machineOf(sid: string, machineNames?: Record<string, string>): string {
+  const machineId = machineIdOfRemote(sid);
+  if (!machineId) return "";
+  const named = machineNames && machineNames[machineId];
+  return named && named.trim() ? named.trim() : machineId;
+}
+
+export function sessionHits(
+  openSessions: OpenSessionEntry[],
+  knownSessions: SessionInfo[],
+  machineNames?: Record<string, string>,
+): SessionHit[] {
   const known = new Map(knownSessions.map((s) => [s.session_id, s]));
   const hits: SessionHit[] = [];
   const seen = new Set<string>();
@@ -228,6 +247,7 @@ export function sessionHits(openSessions: OpenSessionEntry[], knownSessions: Ses
       title: entry.title || (k ? knownTitle(k) : ""),
       agent: entry.projectName || (k ? knownAgent(k) : ""),
       cwd: k ? knownCwd(k) : "",
+      machine: machineOf(entry.sid, machineNames),
       at: Number.isNaN(at) ? 0 : at,
       open: true,
     });
@@ -240,6 +260,7 @@ export function sessionHits(openSessions: OpenSessionEntry[], knownSessions: Ses
       title: knownTitle(s),
       agent: knownAgent(s),
       cwd: knownCwd(s),
+      machine: machineOf(s.session_id, machineNames),
       at: knownTime(s),
       open: false,
     });
@@ -258,9 +279,9 @@ function byRecent(a: SessionHit, b: SessionHit): number {
 /**
  * Split the hits into the overlay's three groups and filter them by one query.
  *
- * The query matches title, session id **and** agent name (issue #2959 item 6): a host
- * who remembers which agent it was should not have to remember the session's name. An
- * empty query keeps everything — the overlay doubles as the history browser.
+ * The query matches title, session id, agent name (issue #2959 item 6) and the machine a
+ * remote session lives on — its account name or its id (host, 2026-12-18). An empty query
+ * keeps everything — the overlay doubles as the history browser.
  */
 export function searchSessions(
   hits: SessionHit[],
@@ -270,7 +291,7 @@ export function searchSessions(
   const q = query.trim().toLowerCase();
   const matched = q
     ? hits.filter((h) =>
-        `${h.title}\n${h.sid}\n${h.agent}`.toLowerCase().includes(q),
+        `${h.title}\n${h.sid}\n${h.agent}\n${h.machine ?? ""}`.toLowerCase().includes(q),
       )
     : hits;
   const groups: SessionGroups = { open: [], today: [], earlier: [] };

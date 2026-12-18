@@ -6757,6 +6757,44 @@ def test_set_config_dispatch_passes_the_keys_the_client_named(monkeypatch):
 # answer is a refusal with the limit named — never a truncated file.
 
 
+def test_convert_office_answers_the_pdf_libreoffice_wrote(tmp_path, monkeypatch):
+    """Host, 2026-12-18: Word / PowerPoint are converted on the machine that owns them."""
+    server = _make_server()
+    doc = tmp_path / "report.docx"
+    doc.write_bytes(b"PK\x03\x04 docx bytes")
+    pdf_bytes = b"%PDF-1.4 converted"
+    monkeypatch.setattr(daemon_mod, "_find_soffice", lambda: "/usr/bin/soffice")
+
+    def fake_convert(soffice, source, outdir, timeout):
+        produced = outdir / (source.stem + ".pdf")
+        produced.write_bytes(pdf_bytes)
+        return produced
+
+    monkeypatch.setattr(daemon_mod, "_convert_office_to_pdf", fake_convert)
+
+    frame = _drive(server, {"type": "convert_office", "path": str(doc)})[0]
+
+    assert frame["type"] == "office_pdf"
+    assert "error" not in frame, frame
+    assert base64.b64decode(frame["data"]) == pdf_bytes
+    assert frame["size"] == len(pdf_bytes)
+
+
+def test_convert_office_without_libreoffice_names_the_missing_engine(tmp_path, monkeypatch):
+    """A machine with no LibreOffice says so rather than answering a broken document."""
+    server = _make_server()
+    doc = tmp_path / "report.docx"
+    doc.write_bytes(b"PK\x03\x04 docx bytes")
+    monkeypatch.setattr(daemon_mod, "_find_soffice", lambda: None)
+
+    frame = _drive(server, {"type": "convert_office", "path": str(doc)})[0]
+
+    assert frame["type"] == "office_pdf"
+    assert frame.get("error_code") == "no_libreoffice", frame
+    assert "LibreOffice" in frame["error"], frame["error"]
+    assert "data" not in frame
+
+
 def test_read_file_bytes_answers_the_complete_bytes_of_a_file(tmp_path):
     server = _make_server()
     target = tmp_path / "sheet.xlsx"

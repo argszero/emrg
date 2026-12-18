@@ -1509,6 +1509,22 @@ function main() {
       };
     });
 
+    // 宿主 2026-12-18：Word / PowerPoint 不在浏览器里解析 —— 拥有这份文件的那台机器用
+    // LibreOffice 把它转成 PDF（daemon 的 `convert_office` → `office_pdf`），再由同一个 PDF
+    // 预览显示。失败照 readFileBytes 的样子把 errorCode 交给渲染层。
+    ipcMain.handle("emrg:convertOffice", async (_e, { path: p } = {}) => {
+      if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
+      const { sid, conn } = fileConnFor(p);
+      const payload = { path: p.trim(), ...(sid ? { session_id: sid } : {}) };
+      const frame = await conn.sendCommandAndWait("convert_office", payload, 150000);
+      return {
+        data: typeof frame.data === "string" ? frame.data : "",
+        size: typeof frame.size === "number" ? frame.size : null,
+        error: frame.error || null,
+        errorCode: frame.error_code || null,
+      };
+    });
+
     // Rant 2026-11-20T18:01:52: the editor's two file channels.
     //
     // A probe, not a read: the panel already holds the text, so the only thing it cannot

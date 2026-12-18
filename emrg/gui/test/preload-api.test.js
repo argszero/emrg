@@ -72,6 +72,8 @@ const EXPECTED_INVOKE_METHODS = [
   "readFile",
   // 宿主 2026-12-18：文档预览的整份字节读取（PDF / 表格 / Word 自己的解析器要整份文件）。
   "readFileBytes",
+  // Host, 2026-12-18: Word / PowerPoint converted to PDF on the machine that owns the file.
+  "convertOffice",
   // issue #3095：右栏当编辑器——保存要把正文写回磁盘，大文件判定要先问文件大小。
   // 两者都由 main 执行（renderer 没有直接写盘权限），所以各占一个 invoke 通道。
   "statFile",

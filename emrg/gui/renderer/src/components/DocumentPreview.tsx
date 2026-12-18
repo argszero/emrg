@@ -2,8 +2,9 @@
  * DocumentPreview — 右栏编辑器里的文档预览（宿主 2026-12-18）。
  *
  * 按扩展名挑预览器（`previewKindOf`，deepseek-harness documentpreview 的注册表思路）：
- * pdf 走 pdfjs、表格走 SheetJS，Word / PowerPoint 要由拥有这份文件的那台机器用 LibreOffice
- * 转成 PDF 才看得了 —— 没有转换服务时把这句话说出来，不假装能打开。
+ * pdf 走 pdfjs、表格走 SheetJS，Word / PowerPoint 由拥有这份文件的那台机器用 LibreOffice
+ * 转成 PDF（`loadPdf`），再交给同一个 PDF 预览 —— 没有转换服务、或那台机器没装 LibreOffice 时
+ * 把这句话说出来，不假装能打开。
  *
  * 字节由 `loadBytes` 取（daemon 的 `read_file_bytes`，整份文件一帧），不是文本编辑器那种分页读。
  */
@@ -31,10 +32,13 @@ export function DocumentPreview({
   path,
   kind: givenKind,
   loadBytes,
+  loadPdf,
 }: {
   path: string;
   kind?: PreviewKind;
   loadBytes?: LoadBytes;
+  /** Converts a Word / PowerPoint file to PDF on the machine that owns it (host, 2026-12-18). */
+  loadPdf?: LoadBytes;
 }) {
   const { t } = useI18n();
   const kind = givenKind ?? previewKindOf(path);
@@ -43,9 +47,36 @@ export function DocumentPreview({
   useEffect(() => {
     if (kind === "office") {
       // Word / PowerPoint is not parsed in the browser: the owning machine converts it to
-      // PDF with LibreOffice first, and that conversion service is not wired here yet.
-      setState({ status: "office" });
-      return;
+      // PDF with LibreOffice, and the same PDF body then renders those bytes. With no
+      // converter channel, or no LibreOffice on that machine, the preview says so.
+      if (!loadPdf) {
+        setState({ status: "office" });
+        return;
+      }
+      let officeCancelled = false;
+      setState({ status: "loading" });
+      void (async () => {
+        try {
+          const answer = await loadPdf(path);
+          if (officeCancelled) return;
+          if (!answer) {
+            setState({ status: "office" });
+            return;
+          }
+          setState({ status: "ready", bytes: answer.bytes });
+        } catch (error) {
+          if (officeCancelled) return;
+          const code = (error as { errorCode?: string | null } | null)?.errorCode ?? null;
+          if (code === "no_libreoffice") {
+            setState({ status: "office" });
+            return;
+          }
+          setState({ status: "failed", message: String((error as Error)?.message ?? error) });
+        }
+      })();
+      return () => {
+        officeCancelled = true;
+      };
     }
     if (!loadBytes) {
       setState({ status: "unavailable" });
@@ -70,7 +101,7 @@ export function DocumentPreview({
     return () => {
       cancelled = true;
     };
-  }, [path, kind, loadBytes]);
+  }, [path, kind, loadBytes, loadPdf]);
 
   if (state.status === "loading") {
     return (
@@ -100,7 +131,7 @@ export function DocumentPreview({
       </p>
     );
   }
-  if (kind === "pdf") {
+  if (kind === "pdf" || kind === "office") {
     return <PdfBody bytes={state.bytes} />;
   }
   return <SheetBody bytes={state.bytes} name={path} />;

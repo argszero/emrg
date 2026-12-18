@@ -825,6 +825,13 @@ export interface DaemonBridgeDeps {
       error?: string | null;
       errorCode?: string | null;
     }>;
+    /** Host, 2026-12-18: Word / PowerPoint converted to PDF on the owning machine. */
+    convertOffice?(p: { path: string }): Promise<{
+      data?: string;
+      size?: number | null;
+      error?: string | null;
+      errorCode?: string | null;
+    }>;
     /** 回答 daemon 的提权提问（preload.respondApproval；未接线时为 undefined） */
     respondApproval?(p: {
       sessionId: string;
@@ -1097,6 +1104,7 @@ export interface DaemonBridge {
    * `binary`, which is the daemon's own judgement, not the client's.
    */
   readFileBytes(path: string): Promise<{ bytes: Uint8Array; size: number | null } | null>;
+  convertOffice(path: string): Promise<{ bytes: Uint8Array; size: number | null } | null>;
   readFile(path: string, window?: { startLine?: number; lineLimit?: number }): Promise<{
     content: string;
     binary: boolean;
@@ -2310,6 +2318,26 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     return { bytes, size: typeof answer?.size === "number" ? answer.size : null };
   }
 
+  /**
+   * Convert one Word / PowerPoint file to PDF bytes on the machine that owns it
+   * (host, 2026-12-18). Same contract as `readFileBytes`: `null` = no channel, a failure
+   * throws carrying the daemon's `errorCode` (`no_libreoffice` is the one the preview
+   * turns into a sentence about installing LibreOffice).
+   */
+  async function convertOffice(p: string): Promise<{ bytes: Uint8Array; size: number | null } | null> {
+    if (!emrg.convertOffice) return null;
+    const answer = await emrg.convertOffice({ path: p });
+    if (answer?.error) {
+      const failure = new Error(answer.error) as Error & { errorCode?: string | null };
+      failure.errorCode = answer.errorCode ?? null;
+      throw failure;
+    }
+    const binary = atob(typeof answer?.data === "string" ? answer.data : "");
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return { bytes, size: typeof answer?.size === "number" ? answer.size : null };
+  }
+
   /** Ask whether the file moved; `null` = this build has no probe. */
   async function statFile(
     p: string,
@@ -2385,6 +2413,7 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     listDir,
     readFile,
     readFileBytes,
+    convertOffice,
     statFile,
     saveFile,
     sessionRoots,
