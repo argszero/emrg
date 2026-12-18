@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../lib/i18n";
+import { useOverlay } from "../lib/overlay";
 import { STATUS_BAND_HEIGHT, formatTokens } from "../lib/cockpit";
 import { rankSegment, type UsageSegment } from "../lib/usageRanking";
 import type { UsageWindowReading } from "../lib/daemonBridge";
@@ -117,6 +118,8 @@ export function UsageRanking({
   onClose,
 }: UsageRankingProps) {
   const { t } = useI18n();
+  // Host, 2026-12-18: the native browser view would cover this panel — it steps aside.
+  useOverlay(open);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<PanelPosition | null>(null);
   const groups = reading?.groups ?? [];

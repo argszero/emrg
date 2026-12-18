@@ -81,6 +81,8 @@ const EXPECTED_INVOKE_METHODS = [
   // rant 2026-11-25T11:10:45：HTML tab 的浏览器模式——显示/隐藏、地址栏导航、视图那一格
   "showBrowser",
   "hideBrowser",
+  // 宿主 2026-12-18：DOM 浮层开着时让原生视图让位。
+  "browserObscured",
   "browserNavigate",
   "browserBounds",
   // issue #3229：重读当前地址——磁盘上改过的本地页面要有办法再读一次

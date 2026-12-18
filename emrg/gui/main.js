@@ -298,6 +298,9 @@ function main() {
   let browserView = null;
   let browserAdded = false;
   let browserVisible = false;
+  // 宿主 2026-12-18：原生 view 画在 DOM 之上 —— 有 DOM 浮层（对话框、搜索、用量面板、
+  // 灯箱、批注面板）开着时它必须让位，否则会把浮层整块盖住。浮层数由渲染层报来。
+  let browserObscured = false;
   let browserUrl = null;        // 当前页面地址（同一个地址、文件也没变，就不重新 load）
   let browserMtimeMs = null;    // 那个地址是本地文件时，load 它那一刻的 mtime（issue #3229）
   let browserBox = null;        // renderer 量出的那一格（CSS px）
@@ -1619,6 +1622,13 @@ function main() {
     ipcMain.handle("emrg:browserForward", async () => stepBrowser(1));
     ipcMain.handle("emrg:browserBounds", async (_e, box = {}) => {
       browserBox = box;
+      updateBrowserBounds();
+      return { ok: true };
+    });
+    // 宿主 2026-12-18：渲染层的浮层计数变了 —— 有浮层开着就先把原生视图藏起来，
+    // 浮层关掉再原样放回来（隐藏不销毁，页面还在原处）。
+    ipcMain.handle("emrg:browserObscured", async (_e, { obscured } = {}) => {
+      browserObscured = obscured === true;
       updateBrowserBounds();
       return { ok: true };
     });
@@ -3013,7 +3023,7 @@ function main() {
   /** 让视图跟着 renderer 量出来的那一格走；量不出格子（栏收起、没有浏览器 tab）就隐藏。 */
   function updateBrowserBounds() {
     if (!browserView || !win || win.isDestroyed()) return;
-    const rect = browserVisible ? browserRect(browserBox) : null;
+    const rect = browserVisible && !browserObscured ? browserRect(browserBox) : null;
     if (!rect) { browserView.setVisible(false); return; }
     browserView.setBounds(rect);
     browserView.setVisible(true);

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Dialog } from "./Dialog";
+import { overlayCount } from "../lib/overlay";
 
 /**
  * Dialog.test.tsx — 共享模态框外壳测试（Batch 4 slice 1）。
@@ -44,6 +45,13 @@ describe("Dialog", () => {
     rerender(<Dialog open={false} onClose={onClose}>x</Dialog>);
     await userEvent.keyboard("{Escape}");
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("开着的时候占一格浮层计数，关掉就还回去（宿主 2026-12-18）", () => {
+    const { rerender } = render(<Dialog open>正文</Dialog>);
+    expect(overlayCount()).toBe(1);
+    rerender(<Dialog open={false}>正文</Dialog>);
+    expect(overlayCount()).toBe(0);
   });
 
   it("自定义 testId 生效（多对话框区分）", () => {

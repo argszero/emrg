@@ -12,6 +12,7 @@ import {
 } from "./EditorPanel";
 import { LeftTrees } from "./LeftTrees";
 import { DEFAULT_FONT_SIZE } from "../lib/editorDoc";
+import { pushOverlay } from "../lib/overlay";
 
 /**
  * EditorPanel — the right-hand column as an editor (issue #3068).
@@ -966,6 +967,7 @@ describe("HTML tab 的浏览器模式（issue #3214）", () => {
       bounds: vi.fn(
         async (_payload: { x: number; y: number; width: number; height: number }) => ({ ok: true }),
       ),
+      obscured: vi.fn(async (_payload: { obscured: boolean }) => ({ ok: true })),
     };
     (window as unknown as { emrg?: unknown }).emrg = {
       showBrowser: calls.show,
@@ -973,6 +975,7 @@ describe("HTML tab 的浏览器模式（issue #3214）", () => {
       browserNavigate: calls.navigate,
       browserReload: calls.reload,
       browserBounds: calls.bounds,
+      browserObscured: calls.obscured,
     };
     return calls;
   }
@@ -1004,6 +1007,25 @@ describe("HTML tab 的浏览器模式（issue #3214）", () => {
     expect(screen.getByTestId("editor-address")).toBeInTheDocument();
     // 那一格是量出来的那块，页面盖在它上面
     expect(screen.getByTestId("editor-browser")).toBeInTheDocument();
+  });
+
+  it("有浮层开着时原生视图让位，关掉后再放回来（宿主 2026-12-18）", async () => {
+    const calls = stubBridge();
+    const { open } = renderPanel();
+    open("/p/emrg/index.html");
+    await waitFor(() => expect(screen.getByTestId("editor-toggle-browser")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("editor-toggle-browser"));
+    await waitFor(() => expect(calls.show).toHaveBeenCalled());
+    await waitFor(() => expect(calls.obscured).toHaveBeenCalledWith({ obscured: false }));
+
+    let release: () => void = () => {};
+    act(() => {
+      release = pushOverlay();
+    });
+    await waitFor(() => expect(calls.obscured).toHaveBeenLastCalledWith({ obscured: true }));
+
+    act(() => release());
+    await waitFor(() => expect(calls.obscured).toHaveBeenLastCalledWith({ obscured: false }));
   });
 
   it("切到别的 tab 只隐藏，不销毁；切回来还在浏览器模式", async () => {

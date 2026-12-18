@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useI18n } from "../lib/i18n";
 import { composeMessage, sourceLine, type ComposeItem } from "../lib/annotation";
@@ -52,6 +53,7 @@ import {
 } from "./CodeEditor";
 import { ContextMenu } from "./ContextMenu";
 import { DocumentPreview, type LoadBytes } from "./DocumentPreview";
+import { overlayCount, subscribeOverlays } from "../lib/overlay";
 import { previewKindOf } from "../lib/previewKind";
 import type { EditorState as CodeMirrorState } from "@codemirror/state";
 
@@ -219,6 +221,8 @@ function messageOf(error: unknown): string {
 interface BrowserBridge {
   showBrowser?: (payload: { path: string }) => Promise<{ ok: boolean; error?: string } | null>;
   hideBrowser?: () => Promise<unknown>;
+  /** Host, 2026-12-18: a DOM overlay is open, so the native view must step aside. */
+  browserObscured?: (payload: { obscured: boolean }) => Promise<unknown>;
   browserNavigate?: (
     payload: { target: string },
   ) => Promise<{ ok: boolean; error?: string } | null>;
@@ -877,6 +881,15 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       window.removeEventListener("keydown", onKey);
     };
   }, [tabMenu]);
+
+  // Host, 2026-12-18: the view is painted above the DOM, so any open dialog or overlay
+  // would sit under it. The overlay count is what tells the main process to hide the view
+  // while one is open — and to bring the same page back, not a reloaded one.
+  const overlaysOpen = useSyncExternalStore(subscribeOverlays, overlayCount, () => 0);
+  useEffect(() => {
+    if (!browserOn) return;
+    void browserBridge()?.browserObscured?.({ obscured: overlaysOpen > 0 });
+  }, [browserOn, overlaysOpen]);
 
   // ── browser mode (issue #3214) ────────────────────────────────────────────────
   //

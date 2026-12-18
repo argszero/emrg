@@ -10,6 +10,7 @@ import {
   type TranscriptStore,
 } from "../lib/transcript";
 import { AnnotationMode } from "./AnnotationMode";
+import { useOverlay } from "../lib/overlay";
 import {
   createMarkdownRenderer,
   installCodeCopy,
@@ -642,6 +643,9 @@ function UserBody({
  * 第三个状态可显示，静默比编一句「保存成功」更诚实。
  */
 function ImageOverlay({ image, t, onClose }: { image: ImageAttach; t: TranslateFn; onClose: () => void }) {
+  // Host, 2026-12-18: the image lightbox is a DOM overlay the native browser view would
+  // be painted over.
+  useOverlay(true);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();

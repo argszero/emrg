@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../lib/i18n";
+import { useOverlay } from "../lib/overlay";
 import { groupSize, searchSessions, type SessionHit } from "../lib/cockpit";
 
 /**
@@ -24,6 +25,9 @@ export interface SearchOverlayProps {
 
 export function SearchOverlay({ open, hits, onClose, onPick, nowMs }: SearchOverlayProps) {
   const { t } = useI18n();
+  // Host, 2026-12-18: the native browser view in the right column is painted above the DOM
+  // and would cover this overlay — it steps aside while this is open.
+  useOverlay(open);
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
