@@ -38,8 +38,16 @@ function guiStatePath(homeDir) {
   return path.join(homeDir, ".emrg", "global", "gui_state.json");
 }
 
+// 远程会话的目录在拥有它的那台机器上，所以切过去时 `openSession` 拿到的路径是空串
+// （main.js 的 `isRemoteSessionId` 分支）。要求路径非空会把这个条目当垃圾：下一次
+// `addOpened` 把整张表按幸存者重建，于是打开任何一个会话都把侧边栏的远程行一次抹光。
+// 只有 `remote|…` 这一种 id 允许空路径，本机会话仍必须带路径。
+const REMOTE_SID = /^remote\|/;
+
 function isOpenEntry(s) {
-  return !!s && typeof s.sid === "string" && !!s.sid && typeof s.projectPath === "string" && !!s.projectPath;
+  if (!s || typeof s.sid !== "string" || !s.sid) return false;
+  if (typeof s.projectPath !== "string") return false;
+  return !!s.projectPath || REMOTE_SID.test(s.sid);
 }
 
 // Which entry the cap drops first: the one inactive longest. A missing stamp is the

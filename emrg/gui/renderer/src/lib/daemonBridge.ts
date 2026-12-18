@@ -19,6 +19,10 @@ import type { OpenSessionEntry } from "./sidebar";
 import type { ImageAttach } from "./composer";
 import type { TreeEntry } from "./fileTree";
 import type { UsageGroup } from "./usageRanking";
+import { logLine } from "./log";
+
+/** 上一次记过日志的 open_sessions sid 序列，避免同一帧重复写。 */
+let lastOpenSids = "";
 
 /* ── 事件帧（与 main.js 广播契约一致：{ type, data, sid }） ── */
 
@@ -1697,6 +1701,16 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
       }
       case "open_sessions": {
         const os = data as { openSessions?: OpenSessionEntry[]; activeSid?: string | null };
+        // 宿主 2026-12-18：侧栏行互相覆盖时，这一帧是 renderer 唯一的整表替换点。条数或
+        // sid 序列一变就留一行，日志里即可看出是不是这里把远程行抹掉的。
+        const nextSids = (os.openSessions || []).map((e) => e.sid).join(",");
+        if (nextSids !== lastOpenSids) {
+          lastOpenSids = nextSids;
+          logLine(
+            "info",
+            `[renderer:open_sessions] count=${(os.openSessions || []).length} sids=${nextSids} active=${os.activeSid ?? ""}`,
+          );
+        }
         store.update((s) => ({
           ...s,
           openSessions: os.openSessions || [],
@@ -1938,6 +1952,15 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
       // the backend has no current session.
       ...(result.activeSid !== undefined ? { reportedSid: result.activeSid ?? null } : {}),
     }));
+    // 宿主 2026-12-18：init 同样是 openSessions 的整表来源，条数或 sid 序列变化留一行。
+    const initSids = (result.open_sessions || []).map((e) => e.sid).join(",");
+    if (initSids !== lastOpenSids) {
+      lastOpenSids = initSids;
+      logLine(
+        "info",
+        `[renderer:init] open_sessions count=${(result.open_sessions || []).length} sids=${initSids}`,
+      );
+    }
     // item 4: opening a window is one of the three moments the reading is refreshed.
     void refreshUsageWindow();
   }

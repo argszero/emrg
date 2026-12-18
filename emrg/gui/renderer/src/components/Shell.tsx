@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useI18n } from "../lib/i18n";
+import { logLine } from "../lib/log";
 import { useSnapshotStore } from "../hooks/useSnapshotStore";
 import { useDaemonBridge } from "./DaemonBridgeProvider";
 import { createProdMarkdownRenderer } from "../lib/vendorMarkdown";
@@ -309,7 +310,16 @@ export function Shell() {
   const hasRunningSessions = Object.keys(appState.turnStartBySid).length > 0;
   useEffect(() => {
     if (!hasRunningSessions) return;
-    const iv = setInterval(() => setSidebarTick((t) => t + 1), 1000);
+    let n = 0;
+    const iv = setInterval(() => {
+      setSidebarTick((t) => t + 1);
+      n += 1;
+      // 宿主 2026-12-18：聊天区每秒整体下移一行 `.msg-time` 的闪烁成因未定，这个 1 秒节拍
+      // 是唯一同频的东西，所以每拍记一行 DOM 里的时刻行数——哪一拍少一个就是它。
+      const rows =
+        typeof document === "undefined" ? -1 : document.querySelectorAll(".msg-time").length;
+      logLine("info", `[flick:tick] n=${n} msg_time=${rows}`);
+    }, 1000);
     return () => clearInterval(iv);
   }, [hasRunningSessions]);
 
@@ -768,6 +778,17 @@ export function Shell() {
 
   const busy = activeSid ? (appState.busyBySid[activeSid] ?? false) : false;
   const disconnected = activeSid ? (appState.disconnectedBySid[activeSid] ?? false) : false;
+
+  // 宿主 2026-12-18：断线横幅若瞬现一帧，内容同样被顶下一行。挂上与撤下各留一行。
+  const flickBannerRef = useRef(false);
+  useEffect(() => {
+    if (flickBannerRef.current === disconnected) return;
+    flickBannerRef.current = disconnected;
+    logLine(
+      "info",
+      `[flick:banner] conn=${disconnected ? "on" : "off"} sid=${activeSid ?? ""} busy=${busy ? 1 : 0}`,
+    );
+  }, [disconnected, activeSid, busy]);
 
   // ── The status band's daemon reading: the spend ──
   //

@@ -26,6 +26,10 @@ import { splitUserText } from "../lib/userImages";
 import { toolPhrases } from "../lib/copywriting";
 import { useI18n, type TranslateFn } from "../lib/i18n";
 import { MARKDOWN_HTML_CLASS, MARKDOWN_PLAIN_CLASS, MarkdownText } from "./MarkdownText";
+import { logLine } from "../lib/log";
+
+/** 已经记过「这条消息没有时刻」的 stamp，避免每次重渲染重复写一行。 */
+const missingTimeLogged = new Set<string>();
 
 /**
  * TranscriptView — 聊天区 React 渲染组件（Batch 2，设计 §5 Batch 2 项 1–3）。
@@ -694,7 +698,17 @@ function ImageOverlay({ image, t, onClose }: { image: ImageAttach; t: TranslateF
  */
 function MessageTime({ stamp }: { stamp?: string }) {
   const clock = formatMessageTime(stamp);
-  if (!clock) return null;
+  if (!clock) {
+    // 宿主 2026-12-18：聊天区每秒整体下移一行 `.msg-time` 高度的闪烁，成因未定（形状已定，
+    // 见 ref/transcript-flick-is-a-clock-row.md）。这个元素消失一帧就是那个形状，所以它
+    // 真的没时刻时留一行日志——同一条消息只记一次，避免每次重渲染都写。
+    const key = String(stamp);
+    if (!missingTimeLogged.has(key)) {
+      missingTimeLogged.add(key);
+      logLine("info", `[flick:msgtime] stamp=${key} clock=empty`);
+    }
+    return null;
+  }
   return (
     <span className="msg-time" title={messageTimeTitle(stamp)}>
       {clock}

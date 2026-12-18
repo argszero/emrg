@@ -244,3 +244,28 @@ test("gui-state: 顺序与打开时刻写盘再读回来一模一样（issue #30
   assert.deepStrictEqual(back.openSessions.map((s) => s.sid), ["a", "c", "b"]);
   assert.deepStrictEqual(back.openSessions.map((s) => s.openedAt), ["o1", "o3", "o2"]);
 });
+
+test("gui-state: 远程会话（空 projectPath）在 addOpened/sanitize 里存活", () => {
+  const local = { sid: "s_local_1", projectPath: "/a/b", openedAt: "o1", lastActive: "t1" };
+  const remote = { sid: "remote|m1|s_x", projectPath: "", projectName: "", openedAt: "o2", lastActive: "t2" };
+  const fresh = { sid: "s_new", projectPath: "/e/f", openedAt: "o3", lastActive: "t3" };
+  const { entries } = addOpened([local, remote], fresh, 20);
+  assert.ok(entries.some((e) => e.sid === remote.sid), "远程条目被 addOpened 丢掉");
+  assert.ok(entries.some((e) => e.sid === local.sid));
+  const kept = sanitizeOpenSessions([local, remote]);
+  assert.deepEqual(
+    kept.map((e) => e.sid),
+    [local.sid, remote.sid],
+  );
+});
+
+test("gui-state: 空路径的普通 id 仍不算条目", () => {
+  const kept = sanitizeOpenSessions([
+    { sid: "s_local", projectPath: "/a" },
+    { sid: "s_blank", projectPath: "" },
+  ]);
+  assert.deepEqual(
+    kept.map((e) => e.sid),
+    ["s_local"],
+  );
+});

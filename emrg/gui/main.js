@@ -2517,8 +2517,17 @@ function main() {
   // 记录/刷新一个打开会话（复用连接、恢复重开、recoverAll 均刷新）
   // issue #3022：数组顺序就是侧边栏顺序，Map 的插入顺序照着它重建。
   function applyOpenOrder(entries) {
+    // 宿主 2026-12-18：侧栏行互相覆盖时无法从日志看出表被谁重建。这一处 clear+重建是整表
+    // 换血的唯一入口，前后各取一次 sid 列表，只在真的变了时写一行。
+    const before = openSessionsList().map((e) => e.sid);
     openSessions.clear();
     for (const entry of entries) openSessions.set(entry.sid, entry);
+    const after = entries.map((e) => e.sid);
+    if (before.join(",") !== after.join(",")) {
+      logger.info(
+        `[gui:open] order before=${before.length} after=${after.length} before_sids=${before.join(",")} after_sids=${after.join(",")}`,
+      );
+    }
   }
 
   function touchOpenSession(sid, projectPath, openedAt) {
@@ -2690,9 +2699,20 @@ function main() {
   }
 
   // 通知 renderer 打开会话列表变化（侧边栏数据源，slice 2）
+  // 宿主 2026-12-18：广播是 renderer 那一侧唯一的 openSessions 来源，条数变了却看不见原因，
+  // 所以列表或激活会话一变就留一行；touchOpenSession 每条消息都会调用，未变时不写。
+  let lastOpenBroadcastKey = "";
   function broadcastOpenSessions() {
+    const list = openSessionsList();
+    const key = `${list.map((e) => e.sid).join(",")}|${currentSessionId ?? ""}`;
+    if (key !== lastOpenBroadcastKey) {
+      lastOpenBroadcastKey = key;
+      logger.info(
+        `[gui:open] broadcast count=${list.length} active=${currentSessionId ?? ""} sids=${list.map((e) => e.sid).join(",")}`,
+      );
+    }
     sendToRenderer("open_sessions", {
-      openSessions: openSessionsList(),
+      openSessions: list,
       activeSid: currentSessionId,
     });
   }
