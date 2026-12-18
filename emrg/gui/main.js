@@ -918,6 +918,11 @@ function main() {
       // 先发 cancel 再断 ws，那条路径不变。
       const prevSid = currentSessionId;
       logger.info(`[gui:switch] prevSid=${prevSid} → target=${sessionId}, openSessions.size=${openSessions.size}`);
+      // 宿主 2026-12-18：切换一开始就把当前会话指向目标。openSession 里每一次
+      // touchOpenSession 都会广播一条 open_sessions，而那条广播带的 activeSid 只能是
+      // 目标——带着正在离开的那一条，renderer 就收到「后台当前会话还是旧会话」，把屏幕
+      // 切回去，两边互相盖，形成无用户操作的来回切换。失败时下面回滚到 prevSid。
+      currentSessionId = sessionId;
       // G110：切会话清空旧连接分组缓存（含 timer），防广播"幽灵"残留
       connManager?.get(prevSid)?.clearGroups();
       // P5 slice 2：跨项目打开——用该项目路径 resume（非全局 projectDir）
@@ -951,6 +956,10 @@ function main() {
         logger.info(`[gui:switch] openSession OK sid=${sessionId} targetPath=${targetPath}`);
       } catch (e) {
         logger.error(`[gui:switch] openSession FAILED sid=${sessionId} targetPath=${targetPath}`, e);
+        // 目标没打开：上面预置的当前会话必须回滚成离开的那一条（或 null），并广播这条
+        // 真相。留着预置值，renderer 下一次广播就会收到一个并不存在的激活会话。
+        currentSessionId = prevSid;
+        broadcastOpenSessions();
         // G106：被动删除恢复——resume error → 刷新列表 + 切最近
         if (/not found|error/i.test(e.message)) {
           connManager?.close(sessionId); // 防御：失败连接已由 open 内部关闭

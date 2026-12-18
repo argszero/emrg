@@ -112,6 +112,28 @@ test("switchSession 不关闭它离开的那个连接（去掉拒绝的那一步
     "the previous session's group cache is cleared (a cache, not the connection) — if this call " +
       "moved, re-read which of the two the switch path still does",
   );
+  // host, 2026-12-18: sessions switched back and forth with nobody touching the window.
+  // openSession 里的每一次 touchOpenSession 都会广播 open_sessions，广播带的 activeSid 就是
+  // currentSessionId。它若还是正在离开的那一条，renderer 收到「后台当前会话仍在旧会话」就把
+  // 屏幕切回去，两边互相盖。
+  const code = stripComments(region);
+  const assigned = code.search(/\bcurrentSessionId\s*=\s*sessionId\b/);
+  const opened = code.indexOf("await openSession(sessionId");
+  assert.notStrictEqual(assigned, -1, "the handler must set currentSessionId to the target session");
+  assert.notStrictEqual(opened, -1, "the handler must open the target session");
+  assert.ok(
+    assigned < opened,
+    "currentSessionId must already point at the target when openSession broadcasts, not after it",
+  );
+  const failure = region.slice(region.indexOf("openSession FAILED"));
+  assert.ok(
+    failure.includes("currentSessionId = prevSid"),
+    "a failed switch must put the current session back on the one it was leaving",
+  );
+  assert.ok(
+    failure.includes("broadcastOpenSessions()"),
+    "and it must broadcast that truth, or the next broadcast carries a session that never opened",
+  );
 });
 
 test("区域取法本身会切分（换一个处理块取到的是另一块）", () => {
