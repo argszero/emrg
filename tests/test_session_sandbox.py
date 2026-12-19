@@ -148,6 +148,28 @@ def test_a_session_with_no_tier_and_no_message_tier_gets_the_ruling_default(tmp_
     assert resolved in SANDBOX_MODES
 
 
+def test_a_client_turn_in_the_upgrade_session_runs_unconfined(tmp_path):
+    """「会话升级到 vX」 sends a client task into ``emrg-upgrade`` (GUI Shell.tsx).
+
+    The request carries the sender's default tier and the session stores none, so
+    the client default would win and confine the upgrade to a workspace its job
+    writes outside of — the escalation it then needs times out. Silence on this
+    session means unconfined, whatever tier the message carried (issue #3451).
+    """
+    session = Session.create_with_id("emrg-upgrade", tmp_path)
+
+    assert resolve_client_tier(session, "workspace-write") == DANGER_FULL_ACCESS
+    assert resolve_client_tier(session) == DANGER_FULL_ACCESS
+
+
+def test_a_tier_stored_on_the_upgrade_session_still_wins(tmp_path):
+    """The exemption is only for silence — an explicit host choice stays."""
+    session = Session.create_with_id("emrg-upgrade", tmp_path)
+    session.set_sandbox("read-only")
+
+    assert resolve_client_tier(session, "danger-full-access") == "read-only"
+
+
 def test_the_default_is_not_the_policys_default():
     """The shortcut that would re-kill the auto-upgrade, refused by name.
 

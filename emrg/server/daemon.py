@@ -97,6 +97,7 @@ from emrg.mcp import McpManager, McpConfig, load_mcp_config
 from emrg.mcp.config import save_mcp_config
 from emrg.server import content_risk_probe
 from emrg.server import remote_config as config_service
+from emrg.server.upgrade import SESSION_ID as UPGRADE_SESSION_ID
 from emrg.server.tool_schedule import BATCH_NUM_PARAM, plan_batches
 from emrg.server.tool_types import ToolResult
 from emrg.server.usage_ledger import UsageLedger
@@ -156,8 +157,21 @@ def resolve_client_tier(session, req_sandbox: str | None = None) -> str:
     a client's — rather than inside ``_inject_tool_arguments``, which the
     scheduler's task turns and the upgrade session also pass through and whose
     tiers must stay their own (a scheduled task keeps its ``tasks.yml`` tier).
+
+    The upgrade session is the one consumer that must write outside its own cwd,
+    and it declares no tier so silence means unconfined. When a client starts a
+    turn in it (the GUI's 「会话升级到 vX」 button sends a client task into
+    ``emrg-upgrade``), the request carries the sender's default tier; resolving
+    that would confine the upgrade to a workspace its job writes outside of.
+    So a session with no stored tier that is the upgrade session gets the same
+    no-tier default the daemon-triggered path runs at (issue #3451).
     """
-    return getattr(session, "sandbox", None) or req_sandbox or SESSION_DEFAULT_SANDBOX_MODE
+    stored = getattr(session, "sandbox", None)
+    if stored:
+        return stored
+    if getattr(session, "session_id", None) == UPGRADE_SESSION_ID:
+        return DEFAULT_SANDBOX_MODE
+    return req_sandbox or SESSION_DEFAULT_SANDBOX_MODE
 
 # ── 日志脱敏（rant 2026-08-06T10:21:26）────────────────────────────
 # 规则本体在 `emrg.server.redaction` —— 一句话，因为两个 shell 工具要记录它们即将 spawn
