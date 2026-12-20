@@ -10,7 +10,14 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useI18n } from "../lib/i18n";
-import { composeMessage, sourceLine, type ComposeItem } from "../lib/annotation";
+import {
+  composeMessage,
+  momentSelector,
+  regionSelector,
+  sourceLine,
+  type ComposeItem,
+  type RegionRect,
+} from "../lib/annotation";
 import {
   EMPTY_EDITOR,
   NO_FILE_OPEN,
@@ -56,6 +63,7 @@ import { DocumentPreview, type LoadBytes } from "./DocumentPreview";
 import { overlayCount, subscribeOverlays } from "../lib/overlay";
 import { previewKindOf } from "../lib/previewKind";
 import type { SheetCellPick } from "./SheetBody";
+import type { MediaPick } from "./MediaBody";
 import type { EditorState as CodeMirrorState } from "@codemirror/state";
 
 /**
@@ -176,8 +184,18 @@ interface Snapshot {
 }
 
 /** The lines a spot covers, in the spelling the message carries: `L12`, or `L12-L40`. */
-function linesLabel(spot: { lineFrom: number; lineTo: number; cell?: { sheet: string; ref: string } }): string {
+function linesLabel(spot: {
+  lineFrom: number;
+  lineTo: number;
+  cell?: { sheet: string; ref: string };
+  region?: RegionRect;
+  at?: number;
+}): string {
   if (spot.cell) return `${spot.cell.sheet}!${spot.cell.ref}`;
+  // 图上一个框和视频里的一刻都没有可以引用的字，所以地址就是它们自己的标准拼法：`xywh=percent:`
+  // 是页面标注早就在用的那一个，`t=12.3s` 是浏览器自己认的那一个。
+  if (spot.region) return regionSelector(spot.region);
+  if (typeof spot.at === "number") return momentSelector(spot.at);
   return spot.lineFrom === spot.lineTo
     ? `L${spot.lineFrom}`
     : `L${spot.lineFrom}-L${spot.lineTo}`;
@@ -267,6 +285,10 @@ interface EditorAnnoSpot {
   path: string;
   /** A spreadsheet note points at a cell; a text note leaves this out. */
   cell?: { sheet: string; ref: string };
+  /** A picture note points at a box on it, as percentages of the picture (host 2026-12-21). */
+  region?: RegionRect;
+  /** A video note points at a moment in it, in seconds. */
+  at?: number;
   /** Offsets in the page the editor holds, which is what a mark is painted at. */
   from: number;
   to: number;
@@ -456,6 +478,21 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     };
   };
 
+  /** A box drawn on a picture, or a moment taken in a video — the same shape again. */
+  const spotOfMedia = (pick: MediaPick): EditorAnnoSpot | null => {
+    if (!activeFile) return null;
+    return {
+      path: activeFile.path,
+      region: pick.region,
+      at: pick.at,
+      from: 0,
+      to: 0,
+      text: "",
+      lineFrom: 0,
+      lineTo: 0,
+    };
+  };
+
   /**
    * What the editor reports as selected.
    *
@@ -488,11 +525,13 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   /** The whole batch out, as one message. */
   const sendAnnos = (): void => {
     if (annoItems.length === 0 || !onAnnotateSend) return;
-    const rows: ComposeItem[] = annoItems.map((item) => ({
-      body: item.body,
-      exact: item.text,
-      source: sourceLine(item.path, linesLabel(item)),
-    }));
+    const rows: ComposeItem[] = annoItems.map((item) =>
+      item.region || typeof item.at === "number"
+        ? // A box on a picture and a moment in a video have no words to quote: the heading is the
+          // address itself, which is the `region` shape's own rule — leading with `source`.
+          { body: item.body, kind: "region" as const, source: sourceLine(item.path, linesLabel(item)) }
+        : { body: item.body, exact: item.text, source: sourceLine(item.path, linesLabel(item)) },
+    );
     const composed = composeMessage(rows);
     if (!composed) return;
     onAnnotateSend(composed);
@@ -520,6 +559,16 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       annoItems
         .filter((item) => item.path === activeFile?.path)
         .map((item) => ({ from: item.from, to: item.to })),
+    [annoItems, activeFile?.path],
+  );
+
+  const mediaMarks = useMemo(
+    () =>
+      annoItems
+        .filter(
+          (item) => item.path === activeFile?.path && (item.region || typeof item.at === "number"),
+        )
+        .map((item) => ({ region: item.region, at: item.at })),
     [annoItems, activeFile?.path],
   );
 
@@ -1058,7 +1107,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
             <span className="editor-anno-lines" data-testid="editor-anno-lines">
               {linesLabel(annoDraft)}
             </span>
-            <q>{clipText(annoDraft.text)}</q>
+            {annoDraft.text ? <q>{clipText(annoDraft.text)}</q> : null}
           </div>
           <textarea
             className="editor-anno-body"
@@ -1590,14 +1639,21 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
             kind={previewKind}
             loadBytes={loadBytes}
             loadPdf={loadOfficePdf}
-            annoOn={previewKind === "sheet" && annoOn}
+            annoOn={(previewKind === "sheet" || previewKind === "image" || previewKind === "video") && annoOn}
             onPickAnno={(pick) => {
               const spot = spotOfCell(pick);
               if (spot) setAnnoDraft(spot);
             }}
             annoMarks={sheetMarks}
+            onPickMedia={(pick) => {
+              const spot = spotOfMedia(pick);
+              if (spot) setAnnoDraft(spot);
+            }}
+            mediaMarks={mediaMarks}
           />
-          {previewKind === "sheet" ? annoDock : null}
+          {previewKind === "sheet" || previewKind === "image" || previewKind === "video"
+            ? annoDock
+            : null}
         </div>
       ) : null}
       {activeFile && previewKind === "text" && (browserOn || activeContent) ? (

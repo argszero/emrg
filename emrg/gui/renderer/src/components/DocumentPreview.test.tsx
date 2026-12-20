@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { I18nProvider } from "../lib/i18n";
 import { DocumentPreview } from "./DocumentPreview";
@@ -99,5 +99,39 @@ describe("DocumentPreview", () => {
     const text = screen.getByTestId("doc-sheet-table").textContent;
     expect(text).toContain("alpha");
     expect(text).toContain("beta");
+  });
+  it("hands a picture's whole bytes to the picture body, not to a document parser", async () => {
+    (URL as unknown as { createObjectURL: unknown; revokeObjectURL: unknown }).createObjectURL = () =>
+      "blob:doc-preview-image";
+    (URL as unknown as { createObjectURL: unknown; revokeObjectURL: unknown }).revokeObjectURL = () => {};
+    const png = bytes("fake png");
+    const loadBytes = vi.fn().mockResolvedValue({ bytes: png, size: png.length });
+    render(wrap(<DocumentPreview path="/shots/a.png" loadBytes={loadBytes} />));
+    await waitFor(() => expect(screen.getByTestId("doc-image")).toBeTruthy());
+    expect(screen.getByTestId("doc-image-el").getAttribute("src")).toBe("blob:doc-preview-image");
+    expect(loadBytes).toHaveBeenCalledWith("/shots/a.png");
+  });
+
+  it("a video lands in the media body with its controls, and annotation reaches it", async () => {
+    (URL as unknown as { createObjectURL: unknown; revokeObjectURL: unknown }).createObjectURL = () =>
+      "blob:doc-preview-video";
+    (URL as unknown as { createObjectURL: unknown; revokeObjectURL: unknown }).revokeObjectURL = () => {};
+    const mp4 = bytes("fake mp4");
+    const loadBytes = vi.fn().mockResolvedValue({ bytes: mp4, size: mp4.length });
+    const onPickMedia = vi.fn();
+    render(
+      wrap(
+        <DocumentPreview
+          path="/clips/demo.mp4"
+          loadBytes={loadBytes}
+          annoOn
+          onPickMedia={onPickMedia}
+        />,
+      ),
+    );
+    await waitFor(() => expect(screen.getByTestId("doc-video")).toBeTruthy());
+    expect(screen.getByTestId("doc-video-el").getAttribute("src")).toBe("blob:doc-preview-video");
+    fireEvent.click(screen.getByTestId("doc-video-mark"));
+    expect(onPickMedia).toHaveBeenCalledWith({ at: 0 });
   });
 });

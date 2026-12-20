@@ -2403,3 +2403,30 @@ button.conn-chip.model-chip.own {
 .react-shell .img-overlay-bar button:hover {
   border-color: var(--accent);
 }
+
+/* 图片与视频预览（宿主 2026-12-21）────────────────────────────────────────── */
+.doc-image-frame {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  touch-action: none;
+}
+.doc-image-frame[data-pickable="true"] {
+  cursor: crosshair;
+}
+.doc-image-el,
+.doc-video-el {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.doc-image-mark {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid var(--anno-color, #4a9eff);
+  background: color-mix(in srgb, var(--anno-color, #4a9eff) 14%, transparent);
+  pointer-events: none;
+}
+.doc-image-drag {
+  border-style: dashed;
+}
