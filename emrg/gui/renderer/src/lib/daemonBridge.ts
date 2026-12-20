@@ -822,15 +822,21 @@ export interface DaemonBridgeDeps {
       windowStart?: unknown;
       windowEnd?: unknown;
     }>;
-    /** Host, 2026-12-18: whole-file bytes for the document preview. */
-    readFileBytes?(p: { path: string }): Promise<{
+    /**
+     * Host, 2026-12-18: whole-file bytes for the document preview.
+     *
+     * `origin` names the machine the file belongs to: absent or `null` is this
+     * machine, `remote|<sid>` is the machine behind that connection (host,
+     * 2026-12-19 — the path alone cannot say which machine's file it is).
+     */
+    readFileBytes?(p: { path: string; origin?: string | null }): Promise<{
       data?: string;
       size?: number | null;
       error?: string | null;
       errorCode?: string | null;
     }>;
     /** Host, 2026-12-18: Word / PowerPoint converted to PDF on the owning machine. */
-    convertOffice?(p: { path: string }): Promise<{
+    convertOffice?(p: { path: string; origin?: string | null }): Promise<{
       data?: string;
       size?: number | null;
       error?: string | null;
@@ -902,7 +908,7 @@ export interface DaemonBridgeDeps {
      * name, dotfiles included, with a `truncated` flag and a readable error — so the
      * inspector's trees ask rather than walking anything themselves (issue #3026).
      */
-    listFiles?(p: { path: string }): Promise<{ entries?: unknown[]; truncated?: boolean }>;
+    listFiles?(p: { path: string; origin?: string | null }): Promise<{ entries?: unknown[]; truncated?: boolean }>;
     /**
      * Read one file's text (preload.readFile；未接线时为 undefined）。
      *
@@ -914,6 +920,7 @@ export interface DaemonBridgeDeps {
       path: string;
       startLine?: number;
       lineLimit?: number;
+      origin?: string | null;
     }): Promise<{
       content?: string;
       binary?: boolean;
@@ -928,7 +935,7 @@ export interface DaemonBridgeDeps {
      * 为 undefined）。mtime and size only — a probe runs on every focus, and reading the
      * whole file to answer a yes/no question would cost the file each time.
      */
-    statFile?(p: { path: string }): Promise<{
+    statFile?(p: { path: string; origin?: string | null }): Promise<{
       exists?: boolean;
       mtime?: number | null;
       size?: number | null;
@@ -1098,7 +1105,10 @@ export interface DaemonBridge {
    * reason the host needs ("path not found: …"), and swallowing it would turn a real
    * answer into the same blank as the unsupported case.
    */
-  listDir(path: string): Promise<{ entries: TreeEntry[]; truncated: boolean } | null>;
+  listDir(
+    path: string,
+    origin?: string | null,
+  ): Promise<{ entries: TreeEntry[]; truncated: boolean } | null>;
   /**
    * Read one file for the right-hand editor (issue #3068).
    *
@@ -1107,9 +1117,22 @@ export interface DaemonBridge {
    * file it never read. A platform that cannot show a binary's bytes is reported through
    * `binary`, which is the daemon's own judgement, not the client's.
    */
-  readFileBytes(path: string): Promise<{ bytes: Uint8Array; size: number | null } | null>;
-  convertOffice(path: string): Promise<{ bytes: Uint8Array; size: number | null } | null>;
-  readFile(path: string, window?: { startLine?: number; lineLimit?: number }): Promise<{
+  /**
+   * Which machine's file this path names (host, 2026-12-19).
+   *
+   * Absent or `null` = this machine. `remote|<sid>` = the machine behind connection
+   * `<sid>`, and that connection must be up: a disconnected one throws rather than
+   * falling back to this machine's file of the same path.
+   */
+  readFileBytes(
+    path: string,
+    origin?: string | null,
+  ): Promise<{ bytes: Uint8Array; size: number | null } | null>;
+  convertOffice(
+    path: string,
+    origin?: string | null,
+  ): Promise<{ bytes: Uint8Array; size: number | null } | null>;
+  readFile(path: string, window?: { startLine?: number; lineLimit?: number }, origin?: string | null): Promise<{
     content: string;
     binary: boolean;
     truncated: boolean;
@@ -1125,6 +1148,7 @@ export interface DaemonBridge {
    */
   statFile(
     path: string,
+    origin?: string | null,
   ): Promise<{ exists: boolean; mtime: number | null; size: number | null } | null>;
   /**
    * Save one file's text, judged by the daemon against the session's own policy.
@@ -2307,19 +2331,31 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
    * A failure to *read* is rethrown instead: the daemon's message is the reason the host
    * needs, and folding it into the same blank would hide a path that does not exist.
    */
-  async function listDir(p: string): Promise<{ entries: TreeEntry[]; truncated: boolean } | null> {
+  async function listDir(
+    p: string,
+    origin?: string | null,
+  ): Promise<{ entries: TreeEntry[]; truncated: boolean } | null> {
     if (!emrg.listFiles) return null;
-    const answer = await emrg.listFiles({ path: p });
+    const answer = await emrg.listFiles(filePayload(p, origin));
     return {
       entries: Array.isArray(answer?.entries) ? (answer.entries as TreeEntry[]) : [],
       truncated: !!answer?.truncated,
     };
   }
 
+  /**
+   * The payload for a file command: a local file carries no `origin` field at all,
+   * a remote one names its machine (host, 2026-12-19).
+   */
+  function filePayload(path: string, origin?: string | null): { path: string; origin?: string | null } {
+    return origin != null ? { path, origin } : { path };
+  }
+
   /** Read one file for the editor; `null` = this build has no channel for it. */
   async function readFile(
     p: string,
     window?: { startLine?: number; lineLimit?: number },
+    origin?: string | null,
   ): Promise<{
     content: string;
     binary: boolean;
@@ -2328,7 +2364,8 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     size: number | null;
   } | null> {
     if (!emrg.readFile) return null;
-    const params: { path: string; startLine?: number; lineLimit?: number } = { path: p };
+    const params: { path: string; startLine?: number; lineLimit?: number; origin?: string | null } =
+      filePayload(p, origin);
     if (window?.startLine !== undefined) params.startLine = window.startLine;
     if (window?.lineLimit !== undefined) params.lineLimit = window.lineLimit;
     const answer = await emrg.readFile(params);
@@ -2355,9 +2392,12 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
    * `null` = this build has no channel; a failure throws with its code, the same contract
    * `readFile` keeps (issue #3210): the panel turns the code into a sentence.
    */
-  async function readFileBytes(p: string): Promise<{ bytes: Uint8Array; size: number | null } | null> {
+  async function readFileBytes(
+    p: string,
+    origin?: string | null,
+  ): Promise<{ bytes: Uint8Array; size: number | null } | null> {
     if (!emrg.readFileBytes) return null;
-    const answer = await emrg.readFileBytes({ path: p });
+    const answer = await emrg.readFileBytes(filePayload(p, origin));
     if (answer?.error) {
       const failure = new Error(answer.error) as Error & { errorCode?: string | null };
       failure.errorCode = answer.errorCode ?? null;
@@ -2375,9 +2415,12 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
    * throws carrying the daemon's `errorCode` (`no_libreoffice` is the one the preview
    * turns into a sentence about installing LibreOffice).
    */
-  async function convertOffice(p: string): Promise<{ bytes: Uint8Array; size: number | null } | null> {
+  async function convertOffice(
+    p: string,
+    origin?: string | null,
+  ): Promise<{ bytes: Uint8Array; size: number | null } | null> {
     if (!emrg.convertOffice) return null;
-    const answer = await emrg.convertOffice({ path: p });
+    const answer = await emrg.convertOffice(filePayload(p, origin));
     if (answer?.error) {
       const failure = new Error(answer.error) as Error & { errorCode?: string | null };
       failure.errorCode = answer.errorCode ?? null;
@@ -2392,9 +2435,10 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
   /** Ask whether the file moved; `null` = this build has no probe. */
   async function statFile(
     p: string,
+    origin?: string | null,
   ): Promise<{ exists: boolean; mtime: number | null; size: number | null } | null> {
     if (!emrg.statFile) return null;
-    const answer = await emrg.statFile({ path: p });
+    const answer = await emrg.statFile(filePayload(p, origin));
     return {
       exists: answer?.exists !== false,
       mtime: typeof answer?.mtime === "number" ? answer.mtime : null,

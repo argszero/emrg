@@ -51,6 +51,7 @@
       "attachment-save.js",
       "win-upgrade.js",
       "remote-image.js",
+      "path-origin.js",
       "nav-policy.js",
     "browser-policy.js",
     "frame-route.js",

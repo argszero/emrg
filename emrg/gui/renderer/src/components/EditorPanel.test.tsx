@@ -313,7 +313,12 @@ describe("LeftTrees → editor (issue #3068)", () => {
     const dir = row.find((el) => el.getAttribute("data-kind") !== "text");
     expect(file).toBeDefined();
     fireEvent.click(file as HTMLElement);
-    expect(onOpenFile).toHaveBeenCalledWith({ path: "/p/emrg/a.txt", root: "/p/emrg", pin: false });
+    expect(onOpenFile).toHaveBeenCalledWith({
+      path: "/p/emrg/a.txt",
+      root: "/p/emrg",
+      pin: false,
+      origin: null,
+    });
     onOpenFile.mockClear();
     fireEvent.click(dir as HTMLElement);
     expect(onOpenFile).not.toHaveBeenCalled();
@@ -326,7 +331,12 @@ describe("LeftTrees → editor (issue #3068)", () => {
     const row = await screen.findAllByTestId("left-tree-agent-row");
     const file = row.find((el) => el.getAttribute("data-kind") === "text");
     fireEvent.doubleClick(file as HTMLElement);
-    expect(onOpenFile).toHaveBeenCalledWith({ path: "/p/emrg/a.txt", root: "/p/emrg", pin: true });
+    expect(onOpenFile).toHaveBeenCalledWith({
+      path: "/p/emrg/a.txt",
+      root: "/p/emrg",
+      pin: true,
+      origin: null,
+    });
   });
 });
 

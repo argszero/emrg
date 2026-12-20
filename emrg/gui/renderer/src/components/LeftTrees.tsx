@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useI18n } from "../lib/i18n";
 import { FOLDER_GLYPH, FileTree, FileTreeRoots, TreeLine, type LoadDir, type OpenFile } from "./FileTree";
 
@@ -34,6 +34,12 @@ export interface LeftTreesProps {
   sessionRoot?: string | null;
   /** The session's extra writable roots, in the order they were added; `null` = unknown. */
   sessionRoots?: string[] | null;
+  /**
+   * The machine these roots live on: `null` is this one, `remote|<sid>` is the machine
+   * behind that connection. A path alone cannot say which machine it belongs to, so every
+   * tree read and every open carries it.
+   */
+  origin?: string | null;
   loadDir?: LoadDir;
   /** A file row was clicked: open it in the right-hand editor. */
   onOpenFile?: OpenFile;
@@ -66,6 +72,7 @@ export function LeftTrees({
   agentRoot = null,
   sessionRoot = null,
   sessionRoots = null,
+  origin = null,
   loadDir,
   onOpenFile,
 }: LeftTreesProps) {
@@ -78,6 +85,12 @@ export function LeftTrees({
   // Bumped by the header's refresh: every tree re-reads what it is showing, so a file
   // written since the last read appears without switching tabs (issue #3226).
   const [refreshKey, setRefreshKey] = useState(0);
+  // The same path on two machines is two different folders, so the open folders belong to
+  // one machine: switching sessions to another host starts with nothing expanded rather
+  // than showing the previous machine's levels as if they were here.
+  useEffect(() => {
+    setOpenFolders(new Set());
+  }, [origin]);
   // `null` = the bridge has not answered yet, which reads as none: it answers an empty
   // list for a session that added no root, and there is no third thing to draw.
   const extras = sessionRoots ?? [];
@@ -152,6 +165,7 @@ export function LeftTrees({
             root={agentRoot}
             depthOffset={1}
             loadDir={loadDir}
+            origin={origin}
             expanded={openFolders}
             onExpandedChange={setOpenFolders}
             onOpenFile={onOpenFile}
@@ -166,6 +180,7 @@ export function LeftTrees({
             root={sessionRoot}
             depthOffset={1}
             loadDir={loadDir}
+            origin={origin}
             expanded={openFolders}
             onExpandedChange={setOpenFolders}
             onOpenFile={onOpenFile}
@@ -189,6 +204,7 @@ export function LeftTrees({
               roots={extras}
               depthOffset={1}
               loadDir={loadDir}
+              origin={origin}
               expanded={openFolders}
               onExpandedChange={setOpenFolders}
               onOpenFile={onOpenFile}

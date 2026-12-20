@@ -76,7 +76,7 @@ describe("FileTree", () => {
 
     fireEvent.click(screen.getAllByTestId("t-row")[0]);
     await waitFor(() => expect(screen.getAllByTestId("t-row")).toHaveLength(2));
-    expect(load).toHaveBeenCalledWith("/r/src");
+    expect(load).toHaveBeenCalledWith("/r/src", null);
 
     const rows = screen.getAllByTestId("t-row");
     // 根自己占一层，所以第一级在 1、它的子级在 2（根还是表头时，第一级在 0）
@@ -264,7 +264,7 @@ describe("FileTree", () => {
         await waitFor(() => expect(screen.getAllByTestId("t-row")).toHaveLength(1));
         fireEvent.contextMenu(screen.getAllByTestId("t-row")[0], { clientX: 40, clientY: 60 });
         fireEvent.mouseDown(screen.getByTestId(`${MENU}-open`));
-        await waitFor(() => expect(openFile).toHaveBeenCalledWith({ filePath: "/r/a.md" }));
+        await waitFor(() => expect(openFile).toHaveBeenCalledWith({ filePath: "/r/a.md", origin: null }));
         await waitFor(() => expect(screen.queryByTestId(MENU)).toBeNull());
       } finally {
         unstub();
@@ -494,7 +494,7 @@ describe("FileTreeRoots", () => {
     await waitFor(() => expect(screen.getAllByTestId("s-row")).toHaveLength(3));
     const names = screen.getAllByTestId("s-row").map((r) => r.textContent);
     expect(names[1]).toContain("leaf.md");
-    expect(load).toHaveBeenCalledWith("/s/sub");
+    expect(load).toHaveBeenCalledWith("/s/sub", null);
   });
 });
 
@@ -527,8 +527,8 @@ describe("刷新（issue #3226）", () => {
     expect(load.mock.calls.length).toBe(before);
     rerender(treeWith(load, 1));
     await waitFor(() => expect(load.mock.calls.length).toBeGreaterThan(before));
-    expect(load).toHaveBeenCalledWith("/r");
-    expect(load).toHaveBeenCalledWith("/r/sub");
+    expect(load).toHaveBeenCalledWith("/r", null);
+    expect(load).toHaveBeenCalledWith("/r/sub", null);
     // 没有清空重画：展开的那一层还画着
     expect(screen.getByText("inner.md")).toBeInTheDocument();
   });
@@ -544,6 +544,6 @@ describe("刷新（issue #3226）", () => {
     // 菜单项在 mouseDown 上执行，不是 click：点下去的瞬间菜单就关了，click 等不到
     fireEvent.mouseDown(screen.getByTestId("t-menu-refresh"));
     await waitFor(() => expect(load.mock.calls.length).toBe(before + 1));
-    expect(load).toHaveBeenLastCalledWith("/r/sub");
+    expect(load).toHaveBeenLastCalledWith("/r/sub", null);
   });
 });

@@ -18,11 +18,24 @@
  */
 export const NO_FILE_OPEN = "";
 
+/**
+ * A tab's identity: which file, on which machine.
+ *
+ * `origin` is `null` for this machine and `remote|<sid>` for another one (host,
+ * 2026-12-19). Two machines can hold the same absolute path, so the path alone does
+ * not name a tab — the pair does.
+ */
+export function fileKey(path: string, origin: string | null): string {
+  return origin ? `${origin}\u0000${path}` : path;
+}
+
 export interface FileTab {
-  /** The tab's identity: its absolute path. One file, one tab. */
+  /** The tab's identity: `fileKey(path, origin)`. One file on one machine, one tab. */
   id: string;
   /** Absolute path of the file this tab shows. */
   path: string;
+  /** The machine that owns the file: `null` = this one, `remote|<sid>` = another. */
+  origin: string | null;
   /** The tree root the file was opened under, for the breadcrumb. */
   root: string;
   /** A preview tab is replaced by the next preview; its name renders in italics. */
@@ -52,13 +65,15 @@ export const EMPTY_EDITOR: EditorState = { tabs: [], active: NO_FILE_OPEN };
  */
 export function openFile(
   state: EditorState,
-  req: { path: string; root: string; preview: boolean },
+  req: { path: string; root: string; preview: boolean; origin?: string | null },
 ): EditorState {
-  if (state.tabs.some((tab) => tab.path === req.path)) {
-    return { tabs: state.tabs, active: req.path };
+  const origin = req.origin ?? null;
+  const id = fileKey(req.path, origin);
+  if (state.tabs.some((tab) => tab.id === id)) {
+    return { tabs: state.tabs, active: id };
   }
   const kept = req.preview ? state.tabs.filter((tab) => !tab.preview) : state.tabs;
-  const tab: FileTab = { id: req.path, path: req.path, root: req.root, preview: req.preview };
+  const tab: FileTab = { id, path: req.path, origin, root: req.root, preview: req.preview };
   return { tabs: [...kept, tab], active: tab.id };
 }
 
