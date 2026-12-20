@@ -55,6 +55,8 @@ interface PanelOptions {
   ) => Promise<{ exists: boolean; mtime: number | null; size: number | null } | null>;
   /** Where a batch of annotations leaves for, when a test wants to read the message. */
   onAnnotateSend?: (text: string) => void;
+  /** The bytes a preview draws; a spreadsheet, a document or a picture reads them this way. */
+  loadBytes?: (path: string) => Promise<{ bytes: Uint8Array; size: number | null } | null>;
 }
 
 function renderPanel(options: PanelOptions = {}) {
@@ -92,6 +94,7 @@ function renderPanel(options: PanelOptions = {}) {
         loadFile={loadFile}
         saveFile={saveFile}
         statFile={statFile}
+        loadBytes={options.loadBytes}
         onAnnotateSend={options.onAnnotateSend}
       />
     </I18nProvider>,
@@ -1340,5 +1343,95 @@ describe("浏览器栏的前进后退（宿主 2026-12-12T14:30）", () => {
     } finally {
       delete (window as unknown as { emrg?: unknown }).emrg;
     }
+  });
+});
+/**
+ * 图片与视频上的批注（宿主 2026-12-21）。
+ *
+ * 两种手势各答一件事：图上拖一个框，报的是图片自身的百分比；视频里按「标这一刻」，报的是
+ * 播放头停在第几秒。这一层要量的两件事是：框的地址落在草稿卡片上，以及发出去的消息里
+ * 文件和地址都在。
+ */
+describe("图片上的批注（宿主 2026-12-21）", () => {
+  const png = new TextEncoder().encode("fake png");
+  const pngBytes = async () => ({ bytes: png, size: png.length });
+
+  it("在图上拖一个框：卡片写着框的地址，发出去的消息带着文件、地址和写的话", async () => {
+    (URL as unknown as { createObjectURL: unknown; revokeObjectURL: unknown }).createObjectURL =
+      () => "blob:panel-image";
+    (URL as unknown as { createObjectURL: unknown; revokeObjectURL: unknown }).revokeObjectURL = () => {};
+    const sent = vi.fn();
+    const { open } = renderPanel({ onAnnotateSend: sent, loadBytes: pngBytes });
+    open("/p/emrg/shot.png");
+    await waitFor(() => expect(screen.getByTestId("doc-image")).toBeTruthy());
+
+    // 批注是关的：图上没有可拖的框
+    expect(screen.getByTestId("doc-image-frame").getAttribute("data-pickable")).toBeNull();
+    fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
+
+    const frame = screen.getByTestId("doc-image-frame");
+    frame.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 0,
+        width: 100,
+        height: 200,
+        right: 100,
+        bottom: 200,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    fireEvent.pointerDown(frame, { clientX: 10, clientY: 20 });
+    fireEvent.pointerMove(frame, { clientX: 30, clientY: 60 });
+    fireEvent.pointerUp(frame, { clientX: 30, clientY: 60 });
+
+    expect(screen.getByTestId("editor-anno-lines")).toHaveTextContent("xywh=percent:10,10,20,20");
+    fireEvent.change(screen.getByTestId("editor-anno-body"), { target: { value: "crop here" } });
+    fireEvent.click(screen.getByTestId("editor-anno-add"));
+    expect(screen.getByTestId("doc-image-mark")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("editor-anno-send"));
+    expect(sent).toHaveBeenCalledTimes(1);
+    const text = sent.mock.calls[0][0] as string;
+    expect(text).toContain("/p/emrg/shot.png");
+    expect(text).toContain("xywh=percent:10,10,20,20");
+    expect(text).toContain("crop here");
+  });
+});
+
+describe("视频上的批注（宿主 2026-12-21）", () => {
+  const mp4 = new TextEncoder().encode("fake mp4");
+
+  it("按「标这一刻」：地址是那一刻的秒数，发出去的消息带着它", async () => {
+    (URL as unknown as { createObjectURL: unknown; revokeObjectURL: unknown }).createObjectURL =
+      () => "blob:panel-video";
+    (URL as unknown as { createObjectURL: unknown; revokeObjectURL: unknown }).revokeObjectURL = () => {};
+    const sent = vi.fn();
+    const { open } = renderPanel({
+      onAnnotateSend: sent,
+      loadBytes: async () => ({ bytes: mp4, size: mp4.length }),
+    });
+    open("/p/emrg/demo.mp4");
+    await waitFor(() => expect(screen.getByTestId("doc-video")).toBeTruthy());
+
+    // 批注是关的：播放器上没有「标这一刻」
+    expect(screen.queryByTestId("doc-video-mark")).toBeNull();
+    fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
+
+    const video = screen.getByTestId("doc-video-el") as HTMLVideoElement;
+    Object.defineProperty(video, "currentTime", { value: 12.34, configurable: true });
+    fireEvent.click(screen.getByTestId("doc-video-mark"));
+
+    expect(screen.getByTestId("editor-anno-lines")).toHaveTextContent("t=12.3s");
+    fireEvent.change(screen.getByTestId("editor-anno-body"), { target: { value: "freeze here" } });
+    fireEvent.click(screen.getByTestId("editor-anno-add"));
+
+    fireEvent.click(screen.getByTestId("editor-anno-send"));
+    expect(sent).toHaveBeenCalledTimes(1);
+    const text = sent.mock.calls[0][0] as string;
+    expect(text).toContain("/p/emrg/demo.mp4");
+    expect(text).toContain("t=12.3s");
+    expect(text).toContain("freeze here");
   });
 });

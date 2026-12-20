@@ -452,6 +452,18 @@ export function regionSelector(rect: RegionRect): string {
   return `xywh=percent:${rect.l},${rect.t},${rect.w},${rect.h}`;
 }
 
+/**
+ * A moment in a video, in the media-fragment spelling `t=12.3s` (host, 2026-12-21).
+ *
+ * The same `t=` a browser reads in `file.mp4#t=12.3`, so a note about a frame is a place a person
+ * can paste into a player, not a number this file invented. One decimal: a tenth of a second is
+ * finer than a note about a frame needs and it keeps the label the same length for any duration.
+ */
+export function momentSelector(seconds: number): string {
+  const at = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+  return `t=${(Math.round(at * 10) / 10).toFixed(1)}s`;
+}
+
 /** The names of the objects inside the box, as one line — or `""` when the page named none. */
 export function insideLine(names: readonly string[]): string {
   const clean = names.map((n) => n.trim()).filter((n) => n.length > 0).slice(0, 8);

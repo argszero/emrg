@@ -16,6 +16,7 @@ import {
   insideLine,
   loadAnnotations,
   messageFingerprint,
+  momentSelector,
   normalizeRegion,
   pageSizeOf,
   regionPxOf,
@@ -570,5 +571,12 @@ describe("a box drawn on a page (host 2026-12-04T12:03)", () => {
         },
       ]),
     ).toBe("");
+  });
+  it("a moment in a video is spelled the way a browser reads a media fragment", () => {
+    expect(momentSelector(12.34)).toBe("t=12.3s");
+    expect(momentSelector(0)).toBe("t=0.0s");
+    expect(momentSelector(5)).toBe("t=5.0s");
+    expect(momentSelector(Number.NaN)).toBe("t=0.0s");
+    expect(momentSelector(-3)).toBe("t=0.0s");
   });
 });

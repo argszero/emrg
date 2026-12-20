@@ -14,6 +14,7 @@ import { previewKindOf, type PreviewKind } from "../lib/previewKind";
 import { PdfBody } from "./PdfBody";
 import { DocxBody } from "./DocxBody";
 import { SheetBody, type SheetCellPick } from "./SheetBody";
+import { MediaBody, type MediaPick } from "./MediaBody";
 
 export interface DocumentBytes {
   bytes: Uint8Array;
@@ -37,6 +38,8 @@ export function DocumentPreview({
   annoOn,
   onPickAnno,
   annoMarks,
+  onPickMedia,
+  mediaMarks,
 }: {
   path: string;
   kind?: PreviewKind;
@@ -47,6 +50,9 @@ export function DocumentPreview({
   annoOn?: boolean;
   onPickAnno?: (pick: SheetCellPick) => void;
   annoMarks?: SheetCellPick[];
+  /** Annotation mode for a picture or a video: a box on a picture, a moment in a video. */
+  onPickMedia?: (pick: MediaPick) => void;
+  mediaMarks?: MediaPick[];
 }) {
   const { t } = useI18n();
   const kind = givenKind ?? previewKindOf(path);
@@ -141,6 +147,18 @@ export function DocumentPreview({
   }
   if (kind === "pdf" || kind === "office") {
     return <PdfBody bytes={state.bytes} />;
+  }
+  if (kind === "image" || kind === "video") {
+    return (
+      <MediaBody
+        path={path}
+        kind={kind}
+        bytes={state.bytes}
+        annoOn={annoOn}
+        onPickAnno={onPickMedia}
+        annoMarks={mediaMarks}
+      />
+    );
   }
   if (kind === "word") {
     return <DocxBody bytes={state.bytes} />;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extensionOf, needsBytes, previewKindOf } from "./previewKind";
+import { extensionOf, mediaMimeOf, needsBytes, previewKindOf } from "./previewKind";
 
 describe("extensionOf", () => {
   it("takes the last segment after the dot, lowercased", () => {
@@ -42,10 +42,33 @@ describe("previewKindOf", () => {
     }
   });
 
+  it("pictures and videos are kinds of their own", () => {
+    for (const name of ["a.png", "a.JPG", "a.jpeg", "a.gif", "a.webp", "a.bmp", "a.ico", "a.avif"]) {
+      expect(previewKindOf(`/pics/${name}`)).toBe("image");
+    }
+    for (const name of ["a.mp4", "a.webm", "a.mov", "a.m4v", "a.ogv", "a.mkv"]) {
+      expect(previewKindOf(`/clips/${name}`)).toBe("video");
+    }
+  });
+
+  it("svg stays text: it is a picture written in words, and the words are what gets edited", () => {
+    expect(previewKindOf("/pics/icon.svg")).toBe("text");
+  });
+
+  it("every media extension carries the MIME <img> / <video> needs to decode it", () => {
+    expect(mediaMimeOf("/pics/Shot.PNG")).toBe("image/png");
+    expect(mediaMimeOf("/pics/a.jpeg")).toBe("image/jpeg");
+    expect(mediaMimeOf("/clips/a.mov")).toBe("video/quicktime");
+    expect(mediaMimeOf("/clips/a.mp4")).toBe("video/mp4");
+    expect(mediaMimeOf("/src/a.ts")).toBe("application/octet-stream");
+  });
+
   it("only the text kind is read through the paged reader", () => {
     expect(needsBytes("pdf")).toBe(true);
     expect(needsBytes("sheet")).toBe(true);
     expect(needsBytes("office")).toBe(true);
+    expect(needsBytes("image")).toBe(true);
+    expect(needsBytes("video")).toBe(true);
     expect(needsBytes("text")).toBe(false);
   });
 });
