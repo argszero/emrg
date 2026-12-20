@@ -48,11 +48,14 @@ const COPY_FEEDBACK_MS = 1000;
 
 /** The one main-process call this component makes (preload.js `emrg:openFile`). */
 interface OpenFileBridge {
-  openFile?: (payload: { filePath: string }) => Promise<unknown>;
+  openFile?: (payload: { filePath: string; origin?: string | null }) => Promise<unknown>;
 }
 
 /** What one directory's listing resolves to; `null` = this build cannot ask at all. */
-export type LoadDir = (path: string) => Promise<{ entries: TreeEntry[]; truncated: boolean } | null>;
+export type LoadDir = (
+  path: string,
+  origin?: string | null,
+) => Promise<{ entries: TreeEntry[]; truncated: boolean } | null>;
 
 /**
  * A file row was clicked, with the absolute path and the root it hangs from (issue
@@ -62,8 +65,16 @@ export type LoadDir = (path: string) => Promise<{ entries: TreeEntry[]; truncate
  * preview for the former and a pinned tab for the latter. Directory rows never report —
  * a click on one only opens or closes it — so the editor has no way to open a folder by
  * accident.
+ *
+ * `origin` names the machine the file lives on: `null` is this one, `remote|<sid>` is the
+ * machine behind that connection (host, 2026-12-19 — a path alone cannot say which).
  */
-export type OpenFile = (req: { path: string; root: string; pin: boolean }) => void;
+export type OpenFile = (req: {
+  path: string;
+  root: string;
+  pin: boolean;
+  origin: string | null;
+}) => void;
 
 /** The tree's menu ids: the shared pair, plus re-reading the directory it was opened on. */
 type FileTreeMenuId = ContextMenuId | "refresh";
@@ -72,6 +83,11 @@ export interface FileTreeProps {
   /** Absolute path the tree is rooted at; `null` = no session to root at. */
   root: string | null;
   loadDir?: LoadDir;
+  /**
+   * The machine these paths live on: `null` is this one, `remote|<sid>` is the machine
+   * behind that connection. Every directory read and every open carries it.
+   */
+  origin?: string | null;
   /** A file row was clicked; omitted = this tree is a reading only. */
   onOpenFile?: OpenFile;
   /** test-id prefix, so the two trees in one panel stay distinguishable. */
@@ -228,6 +244,7 @@ export function TreeLine({
 export function FileTree({
   root,
   loadDir,
+  origin = null,
   testId,
   depthOffset = 0,
   expanded,
@@ -267,7 +284,7 @@ export function FileTree({
     async (dir: string): Promise<void> => {
       setDirs((d) => ({ ...d, [dir]: { status: "loading", entries: [], error: null, truncated: false } }));
       try {
-        const answer = loadDir ? await loadDir(dir) : null;
+        const answer = loadDir ? await loadDir(dir, origin) : null;
         if (answer === null) {
           setDirs((d) => ({
             ...d,
@@ -296,7 +313,7 @@ export function FileTree({
         }));
       }
     },
-    [loadDir, t],
+    [loadDir, t, origin],
   );
 
   // A new root is a different tree: the old levels and the old open folders mean nothing
@@ -313,7 +330,7 @@ export function FileTree({
     if (root) void read(root);
     // `read` is re-created when the loader or the dictionary changes; the root is the
     // event this effect answers.
-  }, [root]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [root, origin]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A refresh the panel asked for (issue #3226). The tree re-reads its root and every
   // level already on screen, so a file written, renamed or deleted since the last read
@@ -402,7 +419,9 @@ export function FileTree({
     closeMenu();
     const bridge = (window as unknown as { emrg?: OpenFileBridge }).emrg;
     try {
-      await bridge?.openFile?.({ filePath: path });
+      // A file on another machine has no local app to hand it to: the main process
+      // answers `remote_unsupported` rather than opening a same-named local path.
+      await bridge?.openFile?.({ filePath: path, origin });
     } catch {
       // The main process reports its own failures and the menu is already gone; there is
       // no second surface here to report into.
@@ -575,13 +594,13 @@ export function FileTree({
                     // A file row is also a request to see the file (issue #3068, item 6).
                     // `open` above does nothing for a file, so a directory click reports
                     // nothing and only expands.
-                    if (row.type === "file" && root) onOpenFile?.({ path: row.path, root, pin: false });
+                    if (row.type === "file" && root) onOpenFile?.({ path: row.path, root, pin: false, origin });
                   }}
                   onDoubleClick={() => {
                     // A double click pins: the two single clicks before it opened a
                     // preview (the second one only re-focused that same tab), and this
                     // makes it stay.
-                    if (row.type === "file" && root) onOpenFile?.({ path: row.path, root, pin: true });
+                    if (row.type === "file" && root) onOpenFile?.({ path: row.path, root, pin: true, origin });
                   }}
                   onContextMenu={(e) => openMenuAt(e, row.path)}
                 />
@@ -631,6 +650,8 @@ export interface FileTreeRootsProps {
   /** The roots, in drawing order; a repeated path is drawn once, and `null` = unknown. */
   roots: (string | null)[];
   loadDir?: LoadDir;
+  /** Forwarded to every tree it draws; see `FileTreeProps.origin`. */
+  origin?: string | null;
   testId: string;
   expanded?: Set<string>;
   onExpandedChange?: (next: Set<string>) => void;
@@ -645,6 +666,7 @@ export interface FileTreeRootsProps {
 export function FileTreeRoots({
   roots,
   loadDir,
+  origin = null,
   testId,
   expanded,
   onExpandedChange,
@@ -680,6 +702,7 @@ export function FileTreeRoots({
         testId={testId}
         root={unique[0] ?? null}
         loadDir={loadDir}
+        origin={origin}
         expanded={openSet}
         onExpandedChange={setOpenSet}
         onOpenFile={onOpenFile}
@@ -698,6 +721,7 @@ export function FileTreeRoots({
           root={root}
           depthOffset={depthOffset}
           loadDir={loadDir}
+          origin={origin}
           expanded={openSet}
           onExpandedChange={setOpenSet}
           onOpenFile={onOpenFile}

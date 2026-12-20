@@ -23,6 +23,10 @@ const { releaseApiUrl, pickInstallerAsset, pickMacPkgAsset, installerArgs, insta
 const { saveFromPath: saveAttachmentFromPath, saveFromBase64: saveAttachment } = require("./attachment-save");
 // 宿主 2026-12-15：远程会话的图片落在会话所在的那台机器上，本机只留一份用来显示的副本。
 const { createRemoteImages, isRemoteSessionId, saveAttachment: sendRemoteAttachment } = require("./remote-image");
+// 宿主 2026-12-19：一份文件属于哪台机器，由它带来的来源（origin）说了算，不由路径猜 ——
+// 两台机器的 home 同名时，前缀匹配把本机文件判成了另一台机器的。判断住在纯模块里，
+// 这里只接 IPC（test/path-origin.test.js 真执行它）。
+const { originForSession, sidOfOrigin, resolveFileConn } = require("./path-origin");
 const settingsStore = require("./settings_store.js");
 const { ConnManager } = require("./conn-manager");
 const {
@@ -204,8 +208,9 @@ function main() {
   let configExists = false;
   let currentSessionId = null;
   // 远程会话的两个根目录（sid → {agentRoot, sessionRoot}），由拥有该会话的那台机器回答
-  // （`session_roots`）。文件命令用它们判断一个路径属于哪台机器：不在这些根下面的路径仍是
-  // 本机的，照旧本地回答（宿主 2026-12-17）。
+  // （`session_roots`）。它只回答「这条会话的根是什么」（保存时拿它当 cwd 兜底）——不再
+  // 用来推断某个路径属于哪台机器：归属由文件带来的 origin 说了算，因为两台机器的 home
+  // 可以同名（宿主 2026-12-19）。
   const remoteRoots = new Map();
   let reconnectTimer = null;
   // Rant 2026-08-09T13:16:36 ③/⑤：重连指数退避（1s→2s→4s→…封顶 60s）。
@@ -983,6 +988,7 @@ function main() {
       if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
       await requireConn().sendCommandAndWait("delete_session", { session_id: sessionId, cwd: resolveSessionCwd(sessionId) || DEFAULT_CWD }, 5000);
       logger.info(`[gui:delete] sid=${sessionId}`); // item 10
+      remoteRoots.delete(sessionId); // 会话没了，它答回的根跟着作废（宿主 2026-12-19）
       connManager?.close(sessionId); // P2：删除会话 → 关闭该会话连接（若打开）
       openSessions.delete(sessionId); // P4：删除（删数据）→ 一并移出打开会话簿记
       schedulePersistGuiState();
@@ -1406,35 +1412,22 @@ function main() {
     ipcMain.handle("emrg:updateInstallState", async () => installProgress);
 
     /**
-     * 这个路径属于哪个远程会话，本机路径回答 null。
+     * 一条文件命令走哪条连接：文件带来的 `origin` 说它属于哪台机器，不由路径猜。
      *
-     * 只有落在某台机器答回的根目录下面的路径才是那边的：其余路径仍是本机的，照旧本地回答。
-     * 「当前会话是远程的」不等于它所有命令都要过隧道 —— 编辑器还开着别的本机文件的标签页，
-     * 按前者一刀切会让那些读取落到另一台机器上。
+     * 不带 origin 的是本机文件 —— 走本机连接、命令不带 session_id，与「当前会话是不是远程」
+     * 无关（编辑器同时开着别的机器的文件）。带 `remote|<sid>` 的走那条连接；那台机器此刻
+     * 没连着就抛错，绝不落回本机：同名的本机文件不是它（宿主 2026-12-19）。
      */
-    function remoteSessionOfPath(p) {
-      const target = String(p || "");
-      if (!target) return null;
-      for (const [sid, roots] of remoteRoots) {
-        for (const root of [roots.agentRoot, roots.sessionRoot]) {
-          if (typeof root !== "string" || !root) continue;
-          const sep = root.includes("\\") && !root.includes("/") ? "\\" : "/";
-          if (target === root || target.startsWith(root.endsWith(sep) ? root : root + sep)) return sid;
-        }
-      }
-      return null;
+    function fileConnFor(origin) {
+      return resolveFileConn(origin, {
+        getConn: (sid) => connManager?.get(sid),
+        requireConn,
+      });
     }
 
-    /** 一条文件命令走哪条连接：远程根下的路径走那个会话的连接，其余走当前连接。 */
-    function fileConnFor(p) {
-      const sid = remoteSessionOfPath(p);
-      const own = sid ? connManager?.get(sid) : null;
-      return { sid, conn: own && own.connected ? own : requireConn() };
-    }
-
-    ipcMain.handle("emrg:listFiles", async (_e, { path: p } = {}) => {
+    ipcMain.handle("emrg:listFiles", async (_e, { path: p, origin } = {}) => {
       if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
-      const { sid, conn } = fileConnFor(p);
+      const { sid, conn } = fileConnFor(origin);
       const payload = { path: p.trim(), ...(sid ? { session_id: sid } : {}) };
       const frame = await conn.sendCommandAndWait("list_files", payload, 10000);
       if (frame.error) throw new Error(frame.error);
@@ -1453,11 +1446,12 @@ function main() {
       // 宿主 2026-12-17：右栏三个目录组在远程会话下全是空的 —— 这里曾经对 `remote|…` 直接
       // 回答「没有根」，因为目录在另一台机器上、本机编不出路径（宿主 2026-12-16 那次修掉了
       // 「path must be absolute」）。根目录由拥有该会话的那台机器回答（`session_roots`，经
-      // 会话自己的隧道过去），本机只照抄；答案记进 `remoteRoots`，下面那些文件命令据此判断
-      // 一个路径属于哪台机器。
+      // 会话自己的隧道过去），本机只照抄；答案记进 `remoteRoots`（保存时的 cwd 兜底）。
+      // 回帧另带 `origin`：两棵树据此把「哪台机器」随每个打开的请求一起交给文件命令。
+      const origin = originForSession(sessionId);
       if (isRemoteSessionId(sessionId)) {
         const conn = connManager?.get(sessionId) || connManager?.daemonConn();
-        if (!conn || !conn.connected) return { agentRoot: null, sessionRoot: null };
+        if (!conn || !conn.connected) return { agentRoot: null, sessionRoot: null, origin };
         try {
           const frame = await conn.sendCommandAndWait(
             "session_roots",
@@ -1475,7 +1469,7 @@ function main() {
           return roots;
         } catch (e) {
           logger.warn(`[gui] session_roots failed sid=${sessionId}: ${e.message}`);
-          return { agentRoot: null, sessionRoot: null };
+          return { agentRoot: null, sessionRoot: null, origin };
         }
       }
       let cwd = resolveSessionCwd(sessionId);
@@ -1488,12 +1482,12 @@ function main() {
       return { agentRoot: cwd, sessionRoot };
     });
 
-    ipcMain.handle("emrg:readFile", async (_e, { path: p, startLine, lineLimit } = {}) => {
+    ipcMain.handle("emrg:readFile", async (_e, { path: p, startLine, lineLimit, origin } = {}) => {
       if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
       const params = { path: p.trim() };
       if (startLine !== undefined) params.start_line = startLine;
       if (lineLimit !== undefined) params.line_limit = lineLimit;
-      const { sid, conn } = fileConnFor(p);
+      const { sid, conn } = fileConnFor(origin);
       if (sid) params.session_id = sid;
       const frame = await conn.sendCommandAndWait("read_file", params, 10000);
       // A failed read is **data here, not a throw**. `ipcRenderer.invoke` rebuilds an
@@ -1546,9 +1540,9 @@ function main() {
       };
     };
 
-    ipcMain.handle("emrg:readFileBytes", async (_e, { path: p } = {}) => {
+    ipcMain.handle("emrg:readFileBytes", async (_e, { path: p, origin } = {}) => {
       if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
-      const { sid, conn } = fileConnFor(p);
+      const { sid, conn } = fileConnFor(origin);
       const payload = { path: p.trim(), ...(sid ? { session_id: sid } : {}) };
       return await readAllChunks(conn, "read_file_bytes", payload, 30000);
     });
@@ -1556,9 +1550,9 @@ function main() {
     // 宿主 2026-12-18：Word / PowerPoint 不在浏览器里解析 —— 拥有这份文件的那台机器用
     // LibreOffice 把它转成 PDF（daemon 的 `convert_office` → `office_pdf`），再由同一个 PDF
     // 预览显示。失败照 readFileBytes 的样子把 errorCode 交给渲染层。
-    ipcMain.handle("emrg:convertOffice", async (_e, { path: p } = {}) => {
+    ipcMain.handle("emrg:convertOffice", async (_e, { path: p, origin } = {}) => {
       if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
-      const { sid, conn } = fileConnFor(p);
+      const { sid, conn } = fileConnFor(origin);
       const payload = { path: p.trim(), ...(sid ? { session_id: sid } : {}) };
       return await readAllChunks(conn, "convert_office", payload, 150000);
     });
@@ -1568,9 +1562,9 @@ function main() {
     // A probe, not a read: the panel already holds the text, so the only thing it cannot
     // know is whether the bytes under it moved. mtime and size answer that and cost no
     // content, which is what lets the probe run on every focus.
-    ipcMain.handle("emrg:statFile", async (_e, { path: p } = {}) => {
+    ipcMain.handle("emrg:statFile", async (_e, { path: p, origin } = {}) => {
       if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
-      const { sid, conn } = fileConnFor(p);
+      const { sid, conn } = fileConnFor(origin);
       const statPayload = { path: p.trim(), ...(sid ? { session_id: sid } : {}) };
       const frame = await conn.sendCommandAndWait("stat_file", statPayload, 10000);
       if (frame.error) throw new Error(frame.error);
@@ -1584,14 +1578,17 @@ function main() {
     // The save. The daemon judges it against the session's own policy — the same
     // boundary the agent's `write` tool honours — so this handler resolves the session's
     // cwd rather than accepting a caller-supplied root to write under.
-    ipcMain.handle("emrg:writeFile", async (_e, { path: p, content, sessionId, cwd } = {}) => {
+    ipcMain.handle("emrg:writeFile", async (_e, { path: p, content, sessionId, cwd, origin } = {}) => {
       if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
       if (typeof content !== "string") throw new Error("content must be a string");
       if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
-      // 远程会话的 cwd 在另一台机器上：本机索引里没有它，问了也是 null，所以用那台机器答回的
+      // 文件在哪台机器上由 origin 说 —— 本机文件走本机连接、远程文件走那条连接、断了就抛错；
+      // `sessionId` 仍是写入策略的边界（daemon 按会话的 cwd 判这份路径能不能写），与归属无关。
+      const { sid, conn } = fileConnFor(origin);
+      // 远程文件的 cwd 在另一台机器上：本机索引里没有它，问了也是 null，所以用那台机器答回的
       // agent 根（`session_roots`）；都没问到时才落到 DEFAULT_CWD。
-      const remoteRoot = isRemoteSessionId(sessionId) ? remoteRoots.get(sessionId) : null;
-      const frame = await requireConn().sendCommandAndWait("write_file", {
+      const remoteRoot = sid ? remoteRoots.get(sid) : null;
+      const frame = await conn.sendCommandAndWait("write_file", {
         path: p.trim(),
         content,
         session_id: sessionId,
@@ -1624,7 +1621,9 @@ function main() {
         return;
       }
       if (win && !win.isDestroyed()) {
-        win.webContents.send("emrg:pageAnnotation", { file, items });
+        // 内嵌浏览器只载本机 file: 页面（上面的地址就是从本机路径算出来的），所以来源明确是
+        // 本机：渲染层拿这条批注时不必再向当前会话借归属（宿主 2026-12-19）。
+        win.webContents.send("emrg:pageAnnotation", { file, items, origin: null });
       }
     });
 
@@ -1642,7 +1641,7 @@ function main() {
     // ── 内嵌浏览器（rant 2026-11-25T11:10:45）─────────────────────────
     // 浏览器 tab 的四个通道：显示、隐藏、地址栏导航，以及 renderer 量出的那一格。
     // 这一格由 renderer 给而不是由这里算：原生 view 盖在 DOM 上的位置，只有量过它的人知道。
-    ipcMain.handle("emrg:showBrowser", async (_e, { path: p, url } = {}) => showBrowser(p, url));
+    ipcMain.handle("emrg:showBrowser", async (_e, { path: p, url, origin } = {}) => showBrowser(p, url, origin));
     ipcMain.handle("emrg:hideBrowser", async () => {
       hideBrowser();
       return { ok: true };
@@ -2034,9 +2033,12 @@ function main() {
       return { ok: true };
     });
 
-    ipcMain.handle("emrg:openFile", async (_e, { filePath }) => {
+    ipcMain.handle("emrg:openFile", async (_e, { filePath, origin } = {}) => {
       // GUI / 指令 WorkBuddy P1：产物面板打开文件（系统默认程序）
       if (typeof filePath !== "string" || !filePath.trim()) throw new Error("invalid file path");
+      // 远程文件只能用那台机器自己的程序打开，这里没有那条通路 —— 明说打不开，不去本机
+      // 解析一个同名路径（宿主 2026-12-19）。
+      if (sidOfOrigin(origin) !== null) return { ok: false, error: "remote_unsupported" };
       const p = path.resolve(filePath.trim());
       if (!fs.existsSync(p)) return { ok: false, error: "file_not_found" };
       const err = await shell.openPath(p);
@@ -3165,7 +3167,16 @@ function main() {
   }
 
   /** 打开（或切回）浏览器 tab：`url` 优先，否则是这个 HTML 文件的 file:// 地址。 */
-  async function showBrowser(p, url) {
+  async function showBrowser(p, url, origin) {
+    let remote = false;
+    try {
+      remote = sidOfOrigin(origin) !== null;
+    } catch {
+      return { ok: false, error: "invalid" };
+    }
+    // 内嵌浏览器只载本机页面：远程文件在那台机器上，原生视图读不到它的字节，相对资源也没有
+    // 立足点。远程来源就明说打不开，不去本机找一个同名的文件（宿主 2026-12-19）。
+    if (remote) return { ok: false, error: "remote" };
     let target = null;
     if (typeof url === "string" && url.trim()) {
       const parsed = addressTarget(url);

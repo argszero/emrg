@@ -295,7 +295,7 @@ describe("LeftTrees — 分组节点是树里的第一行（rant 2026-11-20T21:2
     fireEvent.click(screen.getByTestId("left-trees-refresh"));
     // 只重读画出来的东西：agent 那一组默认收起，没有树，就没有它的读盘
     await waitFor(() => expect(load.mock.calls.length).toBe(before + 1));
-    expect(load).toHaveBeenLastCalledWith("/p/emrg/.emrg/sessions/s1");
+    expect(load).toHaveBeenLastCalledWith("/p/emrg/.emrg/sessions/s1", null);
   });
 
   it("清单 6：「没有」也是一行 22px：斜体、次要字色、按不动", () => {
