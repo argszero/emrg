@@ -1154,9 +1154,21 @@ class DaemonClient {
   }
 
   _resolvePending(frame) {
-    // G103：error 帧无 type——FIFO reject 最早未决；无未决 → 返回 false 走广播
+    // An error frame that carries a `type` names the reply it answers, so it rejects the
+    // oldest pending command **of that type** and no other. The rule used to be "the
+    // oldest pending command, whatever the type" — measured 2026-12-18 in
+    // `~/.emrg/emrg-gui.log`: a `files_list` error (`path not found` on a stale extra
+    // root) rejected the `session_roots` call that happened to be older, so the sidebar
+    // read that session's roots as unreadable while the real `session_roots` answer
+    // arrived with nobody waiting (`unknown frame type=session_roots`).
+    //
+    // Pairing by type cannot miss: all 116 typed error frames `daemon.py` builds name a
+    // type the client either awaits or handles in its own branch, and none names a
+    // command. A frame with no `type` (G103) still takes the oldest pending command, and
+    // an error with nobody waiting returns false so it reaches its usual destination.
     if (frame.error) {
-      const entry = this._pendingFifo[0];
+      const queue = frame.type ? this._pending.get(frame.type) : null;
+      const entry = frame.type ? queue && queue[0] : this._pendingFifo[0];
       if (entry) {
         this._dropPending(entry);
         clearTimeout(entry.timer);

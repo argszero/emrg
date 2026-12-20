@@ -1521,6 +1521,73 @@ test("error 帧 reject 同类型里最早的那条，后来者仍活", async () 
   assert.strictEqual(r2.sessions[0].session_id, "b");
 });
 
+// ── 带 type 的 error 帧按同类型配对（measured 2026-12-18，issue #3455）────────
+//
+// `_resolvePending` rejected the **oldest** pending command for every frame carrying an
+// `error` key. The daemon names the reply it answers, so a `files_list` error (the tree of
+// a stale extra root, `path not found`) was handed to the older `session_roots` call while
+// the real `session_roots` answer arrived with nobody waiting — the host's own GUI log,
+// 2026-12-18T13:19:30.003Z. Three arms: the misdelivered error, the error that does belong
+// to a waiting command, and an error-bearing frame that has its own branch (`sandbox_set`).
+
+test("files_list 的 error 不带走等回包的 session_roots（issue #3455）", async () => {
+  const client = new DaemonClient();
+  await connectClient(client);
+  const send = (obj) => currentMockWs.emit("message", Buffer.from(JSON.stringify(obj)));
+  const seen = [];
+  client.onEvent((t, d) => seen.push([t, d]));
+  const roots = client.sendCommandAndWait("session_roots", { session_id: "s1" }, 2000);
+  await new Promise((r) => setTimeout(r, 10));
+  send({ type: "files_list", error: "path not found: /Users/argszero/Library/Caches/org.swift.swiftpm" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.strictEqual(client._pending.size, 1, "session_roots 仍在等自己的回答");
+  assert.strictEqual(client._pendingFifo.length, 1);
+  assert.ok(
+    seen.some(([t, d]) => t === "list_result" && /path not found/.test(d.error)),
+    "files_list 的失败仍到达它自己的去向（无人等它时的 list_result 分支）"
+  );
+  send({ type: "session_roots", agentRoot: "/a", sessionRoot: "/b" });
+  const frame = await roots;
+  assert.strictEqual(frame.sessionRoot, "/b", "真正的 session_roots 回答被兑现");
+  assert.strictEqual(client._pending.size, 0);
+});
+
+test("两条不同类型同时在飞：error 帧按 type 配对到 files_list，session_roots 照常兑现", async () => {
+  const client = new DaemonClient();
+  await connectClient(client);
+  const send = (obj) => currentMockWs.emit("message", Buffer.from(JSON.stringify(obj)));
+  const roots = client.sendCommandAndWait("session_roots", { session_id: "s1" }, 2000);
+  const listing = client.sendCommandAndWait("list_files", { path: "/gone" }, 2000);
+  await new Promise((r) => setTimeout(r, 10));
+  send({ type: "files_list", error: "path not found: /gone" });
+  await assert.rejects(listing, /path not found/);
+  assert.strictEqual(client._pending.size, 1, "session_roots 未被别人的失败带走");
+  send({ type: "session_roots", agentRoot: "/a", sessionRoot: "/b" });
+  const frame = await roots;
+  assert.strictEqual(frame.sessionRoot, "/b");
+  assert.strictEqual(client._pending.size, 0);
+});
+
+test("自带分支的帧带 error 时不顶掉待决命令（sandbox_set 拒绝）", async () => {
+  const client = new DaemonClient();
+  await connectClient(client);
+  const send = (obj) => currentMockWs.emit("message", Buffer.from(JSON.stringify(obj)));
+  const seen = [];
+  client.onEvent((t, d) => seen.push([t, d]));
+  const roots = client.sendCommandAndWait("session_roots", { session_id: "s1" }, 2000);
+  await new Promise((r) => setTimeout(r, 10));
+  send({ type: "sandbox_set", session_id: "s1", error: "mode not allowed" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.strictEqual(client._pending.size, 1, "sandbox_set 的拒绝不是 session_roots 的失败");
+  assert.ok(
+    seen.some(([t, d]) => t === "sandbox_set" && d.error === "mode not allowed"),
+    "拒绝到达它自己的 surface"
+  );
+  send({ type: "session_roots", agentRoot: "/a", sessionRoot: "/b" });
+  const frame = await roots;
+  assert.strictEqual(frame.sessionRoot, "/b");
+});
+
 test("分组生命周期（G83+G104）：建组 → done 清理；>20 丢最老", async () => {
   const client = new DaemonClient();
   await connectClient(client);
