@@ -1,7 +1,8 @@
 name: Build Release
 
 # Phase 4 一键安装包构建流水线（rant #12 §11）。
-# 触发：tag v* push。回归门禁：pytest 全绿后才构建。
+# 触发：tag v* push。回归门禁：pytest 全绿后才构建（Windows 腿不跑 pytest —— Test 工作流
+# 已在 windows-2025 上对同一个 commit 跑过整套；见 build job 的 Python tests 步骤）。
 #
 # matrix:
 #   macos-15(arm64)        → EMRG-<ver>-macos-arm64.pkg
@@ -259,7 +260,12 @@ jobs:
           security find-identity -v -p codesigning /tmp/ci.keychain
 
       # ── 回归门禁 ─────────────────────────────────────────────
+      # Windows 腿不跑 pytest（宿主 2026-12-22）：Test 工作流已在 ubuntu-latest + windows-2025
+      # 上对同一个 commit 跑过整套 —— tag 打在 master 的提交上，推上去就触发。实测 v0.4.25 的
+      # Windows 腿 11.8 分钟里 pytest 占 5.33，是四条腿里最长的一条；Linux 与 macOS 腿照旧。
+      # 后续步骤不依赖这一步建的 venv：build-runtime.sh 走 `uv python install`，其余用 runner 的 python3。
       - name: Python tests (regression gate)
+        if: runner.os != 'Windows'
         run: |
           uv sync --frozen
           uv run pytest tests/ -v -n auto --dist loadfile
