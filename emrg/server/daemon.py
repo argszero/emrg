@@ -8074,8 +8074,34 @@ class EmrgServer:
                         len(records), len(history_text))
 
         exchange: dict = {}
-        msg = await self.llm.chat(compact_messages, tools=compact_tools, exchange=exchange)
-        summary = msg.get("content", "Summary unavailable.")
+        if messages:
+            # Streaming, because a non-streaming request cannot read the cache the
+            # streaming rounds wrote. Measured 2026-12-22 against this host's provider
+            # (deepseek-flash, a 187k-token prefix): a stream call writes the prefix
+            # and a streaming extension of it reads 187,008 of 187,236 tokens back
+            # (99.9%), while the same extension sent non-streaming reads 6,272
+            # (3.3%) — three seconds later too, so it is the request shape and not a
+            # delayed flush. The first compact through v0.4.30 had a prefix
+            # byte-identical to the round before it and still hit 16,256 of 184,142
+            # (8.8%): the rounds are streamed, the compact was not.
+            parts: list[str] = []
+            async for delta in self.llm.chat_stream(
+                compact_messages, tools=compact_tools, exchange=exchange,
+            ):
+                piece = delta.get("content")
+                if piece:
+                    parts.append(piece)
+            summary = "".join(parts)
+            if not summary.strip():
+                # The tool table rides on this request, so a reply can be tool calls
+                # with no text at all. A summary record with `content: null` is not a
+                # summary — fail, and let the caller keep the history uncompacted.
+                raise RuntimeError(
+                    "compact returned no summary text: the reply carried no content"
+                )
+        else:
+            msg = await self.llm.chat(compact_messages, tools=compact_tools, exchange=exchange)
+            summary = msg.get("content") or "Summary unavailable."
 
         # Log compact LLM call
         session.append_llm({

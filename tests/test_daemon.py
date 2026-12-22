@@ -1407,14 +1407,16 @@ def test_the_compact_request_carries_the_conversation_the_round_sent():
         def append_llm(self, record):
             pass
 
-    async def _chat(messages, tools=None, exchange=None):
+    async def _stream(messages, tools=None, exchange=None, **kwargs):
         sent.append((list(messages), tools))
         exchange["status"] = 200
         exchange["headers"] = {}
         exchange["payload"] = {}
-        return {"role": "assistant", "content": "summary"}
+        yield {"content": "sum", "tool_calls": None, "finish_reason": None, "usage": None}
+        yield {"content": "mary", "tool_calls": None, "finish_reason": "stop",
+               "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
 
-    server.llm.chat = _chat
+    server.llm.chat_stream = _stream
     live = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "do it"},
@@ -1438,6 +1440,68 @@ def test_the_compact_request_carries_the_conversation_the_round_sent():
     )
     assert sent_tools == tools  # the tool table is part of that prefix
     assert len(live) == 4  # the caller's list was copied, not appended to
+
+
+def test_the_live_compact_is_streamed_so_the_provider_serves_its_prefix():
+    """A compact that reuses the round's prefix goes out streaming.
+
+    Measured 2026-12-22 against this host's provider (deepseek-flash, 187k-token
+    prefix): a streaming extension of a prefix a stream call just wrote reads
+    187,008 of 187,236 tokens back (99.9%), the same extension sent non-streaming
+    reads 6,272 (3.3%) — and still 3.3% when sent three seconds later, so it is
+    the shape, not a flush delay.
+    """
+    server = _make_server()
+    used: list[str] = []
+
+    class _Session:
+        session_id = "s_test"
+
+        def append_llm(self, record):
+            pass
+
+    async def _chat(*args, **kwargs):
+        used.append("chat")
+        raise AssertionError("the cache-reusing compact must not be a plain call")
+
+    async def _stream(messages, tools=None, exchange=None, **kwargs):
+        used.append("chat_stream")
+        yield {"content": "summary", "tool_calls": None, "finish_reason": "stop",
+               "usage": None}
+
+    server.llm.chat = _chat
+    server.llm.chat_stream = _stream
+    out = asyncio.run(server._do_compact(
+        _Session(), [], messages=[{"role": "system", "content": "sys"}],
+    ))
+
+    assert out == "summary"
+    assert used == ["chat_stream"]
+
+
+def test_a_compact_reply_with_no_text_fails_instead_of_writing_a_null_summary():
+    """The tool table rides on the compact request, so a reply can be tool calls
+    with no text. `content: null` is not a summary and must not reach history."""
+    server = _make_server()
+    logged: list = []
+
+    class _Session:
+        session_id = "s_test"
+
+        def append_llm(self, record):
+            logged.append(record)
+
+    async def _stream(messages, tools=None, exchange=None, **kwargs):
+        yield {"content": None, "tool_calls": [{"id": "c1", "index": 0,
+               "function": {"name": "bash", "arguments": "{}"}}],
+               "finish_reason": "tool_calls", "usage": None}
+
+    server.llm.chat_stream = _stream
+    with pytest.raises(RuntimeError):
+        asyncio.run(server._do_compact(
+            _Session(), [], messages=[{"role": "system", "content": "sys"}],
+        ))
+    assert logged == []
 
 
 def test_compact_fallback_hands_the_live_conversation_to_the_single_call():
