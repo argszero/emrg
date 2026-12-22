@@ -1071,6 +1071,62 @@ COMPACT_INSTRUCTION = (
     "where you left off without losing any critical context."
 )
 
+#: How many times one compact may continue a summary the output limit cut off. The
+#: same budget the tool loop gives a turn: a model that keeps hitting the limit is
+#: reported, never looped.
+COMPACT_LENGTH_CONTINUES = 2
+
+#: What a continued compact is told. Measured on this host 2026-12-22: three of
+#: eighteen compacts through v0.4.32 came back `finish_reason=length` at the
+#: profile's 8,192-token output budget — 4,185, 6,428 and 7,097 tokens of it spent on
+#: reasoning — and stopped mid-sentence; the truncated text was installed as the
+#: summary and the records it stood in for were dropped. The note names the limit and
+#: the budget the way `length_continue_note` does, and says to make no tool calls: the
+#: tool table rides on a compact request, and a reply that calls one carries no text.
+COMPACT_LENGTH_CONTINUE = (
+    "[emrg] Your previous summary was cut off by the output limit "
+    "(finish_reason=length) at {budget} output tokens. Continue the summary from "
+    "exactly where it stopped — do not repeat what you already wrote, write only "
+    "the rest of it, and make no tool calls."
+)
+
+#: The same note when the cut attempt wrote no text at all: the whole budget went on
+#: reasoning, so there is nothing to continue from.
+COMPACT_LENGTH_CONTINUE_EMPTY = (
+    "[emrg] Your previous attempt wrote no summary text: its whole {budget}-token "
+    "output budget was cut off by the output limit (finish_reason=length). Write the "
+    "summary now, and make no tool calls."
+)
+
+
+def _summed_usage(readings: list[dict | None]) -> dict | None:
+    """What a compact cost across the requests it took — one reading or several.
+
+    A compact cut off by the output limit continues in a further request, and the cost
+    of the compaction is all of them. Only fields the provider reported are added: no
+    reading at all answers ``None`` (an absent reading is not a zero), and a field
+    that stood absent or null in one reading is still answered by the one that
+    carried it.
+    """
+    reported = [r for r in readings if isinstance(r, dict)]
+    if not reported:
+        return None
+    total: dict = {}
+    for reading in reported:
+        for key, value in reading.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                previous = total.get(key)
+                base = (
+                    previous
+                    if isinstance(previous, (int, float))
+                    and not isinstance(previous, bool)
+                    else 0
+                )
+                total[key] = base + value
+            elif key not in total or total[key] is None:
+                total[key] = value
+    return total
+
 
 def _widened_output_budget(spent: int, window: int) -> int:
     """The output budget a continued request asks for (host, 2026-12-17).
@@ -8044,6 +8100,12 @@ class EmrgServer:
         daemon's instruction to the model, not something the host said, and a
         trailing system message after tool results is what every batched round
         already sends (`_with_batch_call_nudge`).
+
+        A summary the output limit cut off (`finish_reason=length`) is continued
+        rather than installed half written: the request goes again with the partial
+        text and a note naming the limit, at a widened output budget, up to
+        `COMPACT_LENGTH_CONTINUES` times. The record then carries what the attempts
+        cost together and how many continuations it took.
         """
         if messages:
             compact_messages: list[dict] = [dict(m) for m in messages]
@@ -8074,34 +8136,89 @@ class EmrgServer:
                         len(records), len(history_text))
 
         exchange: dict = {}
-        if messages:
-            # Streaming, because a non-streaming request cannot read the cache the
-            # streaming rounds wrote. Measured 2026-12-22 against this host's provider
-            # (deepseek-flash, a 187k-token prefix): a stream call writes the prefix
-            # and a streaming extension of it reads 187,008 of 187,236 tokens back
-            # (99.9%), while the same extension sent non-streaming reads 6,272
-            # (3.3%) — three seconds later too, so it is the request shape and not a
-            # delayed flush. The first compact through v0.4.30 had a prefix
-            # byte-identical to the round before it and still hit 16,256 of 184,142
-            # (8.8%): the rounds are streamed, the compact was not.
-            parts: list[str] = []
-            async for delta in self.llm.chat_stream(
-                compact_messages, tools=compact_tools, exchange=exchange,
-            ):
-                piece = delta.get("content")
-                if piece:
-                    parts.append(piece)
-            summary = "".join(parts)
-            if not summary.strip():
-                # The tool table rides on this request, so a reply can be tool calls
-                # with no text at all. A summary record with `content: null` is not a
-                # summary — fail, and let the caller keep the history uncompacted.
-                raise RuntimeError(
-                    "compact returned no summary text: the reply carried no content"
+        # A compact may take more than one request: a summary the output limit cut
+        # off (`finish_reason=length`) is continued rather than installed half
+        # written. Measured on this host 2026-12-22: three of eighteen compacts
+        # through v0.4.32 came back at the profile's 8,192-token budget with the
+        # reasoning having spent most of it (4,185 / 6,428 / 7,097 tokens) and
+        # stopped mid-sentence — the records the truncated text stood in for were
+        # dropped, and what went with the tail was the "what remains to be done"
+        # part. `request` is what each attempt sends: the first is `compact_messages`
+        # itself, so its prefix is still the round's; a continue appends the partial
+        # text and then a note naming the limit and the budget it was spent at.
+        request: list[dict] = list(compact_messages)
+        readings: list[dict | None] = []
+        parts: list[str] = []
+        continuations = 0
+        budget = 0  # 0: this attempt runs at the profile's own `max_tokens`
+        continues_left = COMPACT_LENGTH_CONTINUES
+        while True:
+            attempted: list[str] = []
+            # `max_tokens` only when a continue widened it: the first attempt is the
+            # same call it always was, at the profile's own answer size.
+            extra: dict = {"max_tokens": budget} if budget else {}
+            if messages:
+                # Streaming, because a non-streaming request cannot read the cache the
+                # streaming rounds wrote. Measured 2026-12-22 against this host's provider
+                # (deepseek-flash, a 187k-token prefix): a stream call writes the prefix
+                # and a streaming extension of it reads 187,008 of 187,236 tokens back
+                # (99.9%), while the same extension sent non-streaming reads 6,272
+                # (3.3%) — three seconds later too, so it is the request shape and not a
+                # delayed flush. The first compact through v0.4.30 had a prefix
+                # byte-identical to the round before it and still hit 16,256 of 184,142
+                # (8.8%): the rounds are streamed, the compact was not.
+                async for delta in self.llm.chat_stream(
+                    request, tools=compact_tools, exchange=exchange,
+                    **extra,
+                ):
+                    piece = delta.get("content")
+                    if piece:
+                        attempted.append(piece)
+            else:
+                msg = await self.llm.chat(
+                    request, tools=compact_tools, exchange=exchange,
+                    **extra,
                 )
-        else:
-            msg = await self.llm.chat(compact_messages, tools=compact_tools, exchange=exchange)
-            summary = msg.get("content") or "Summary unavailable."
+                attempted.append(msg.get("content") or "")
+            parts.extend(attempted)
+            readings.append(exchange.get("usage"))
+            if exchange.get("finish_reason") != "length":
+                break
+            if continues_left <= 0:
+                logger.warning(
+                    "compact: the summary hit the output limit (finish_reason=length, "
+                    "%d character(s) written) and the continue budget is spent — "
+                    "keeping what was written", len("".join(parts)),
+                )
+                break
+            continues_left -= 1
+            continuations += 1
+            spent = int(budget or self.llm.config.max_tokens)
+            budget = _widened_output_budget(
+                spent, int(self._active_choice().context_window),
+            )
+            partial = "".join(attempted)
+            logger.warning(
+                "compact: the summary hit the output limit (finish_reason=length, "
+                "%d character(s) this attempt) — continuing at %d output tokens, "
+                "%d continue(s) left", len(partial), budget, continues_left,
+            )
+            if partial:
+                request.append({"role": "assistant", "content": partial})
+            note = (
+                COMPACT_LENGTH_CONTINUE if partial else COMPACT_LENGTH_CONTINUE_EMPTY
+            )
+            request.append({"role": "user", "content": note.format(budget=spent)})
+        summary = "".join(parts)
+        if messages and not summary.strip():
+            # The tool table rides on this request, so a reply can be tool calls
+            # with no text at all. A summary record with `content: null` is not a
+            # summary — fail, and let the caller keep the history uncompacted.
+            raise RuntimeError(
+                "compact returned no summary text: the reply carried no content"
+            )
+        if not summary.strip():
+            summary = "Summary unavailable."
 
         # Log compact LLM call
         session.append_llm({
@@ -8123,9 +8240,14 @@ class EmrgServer:
         # 完整」). Before this, 32 of 32 compact responses carried neither
         # prompt_tokens nor cache_hit_tokens, so what a compact cost and whether
         # the provider served it from cache could not be read out of llm.jsonl.
-        usage = (exchange or {}).get("usage")
+        # A continued compact sent more than one request: the record carries what
+        # they cost together and how many there were, so a summed prompt_tokens is
+        # not read as one 370k-token request.
+        usage = _summed_usage(readings)
         if usage is not None:
             response_record["usage"] = usage
+        if continuations:
+            response_record["compact_continuations"] = continuations
         finish_reason = (exchange or {}).get("finish_reason")
         if finish_reason is not None:
             response_record["finish_reason"] = finish_reason

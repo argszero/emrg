@@ -1541,6 +1541,111 @@ def test_a_streamed_compact_records_the_usage_its_exchange_carries():
     assert response["finish_reason"] == "stop"
 
 
+def test_a_compact_cut_off_by_the_output_limit_continues_and_says_so():
+    """A summary the output limit cut off is continued, not installed half written.
+
+    Measured on this host 2026-12-22: three of eighteen compacts through v0.4.32 came
+    back `finish_reason=length` at the profile's 8,192-token budget — 4,185, 6,428 and
+    7,097 of it spent on reasoning — and stopped mid-sentence. The records the
+    truncated text stood in for were dropped with the tail of the summary gone.
+    """
+    server = _make_server()
+    logged: list[dict] = []
+    sent: list[dict] = []
+
+    class _Session:
+        session_id = "s_test"
+
+        def append_llm(self, record):
+            logged.append(record)
+
+    async def _stream(messages, tools=None, exchange=None, max_tokens=None):
+        sent.append({"messages": [dict(m) for m in messages], "max_tokens": max_tokens})
+        exchange["status"] = 200
+        exchange["headers"] = {}
+        exchange["payload"] = {}
+        if len(sent) == 1:
+            exchange["usage"] = {"prompt_tokens": 184000, "completion_tokens": 8192,
+                                 "reasoning_tokens": 4185, "cache_hit_tokens": 183000}
+            exchange["finish_reason"] = "length"
+            yield {"content": "## 交接摘要（前半）", "tool_calls": None,
+                   "finish_reason": "length", "usage": exchange["usage"]}
+            return
+        exchange["usage"] = {"prompt_tokens": 185000, "completion_tokens": 1200,
+                             "reasoning_tokens": 0, "cache_hit_tokens": 184000}
+        exchange["finish_reason"] = "stop"
+        yield {"content": "## 剩余待做", "tool_calls": None, "finish_reason": "stop",
+               "usage": exchange["usage"]}
+
+    server.llm.chat_stream = _stream
+    out = asyncio.run(server._do_compact(
+        _Session(), [], messages=[{"role": "system", "content": "sys"}],
+    ))
+
+    assert out == "## 交接摘要（前半）## 剩余待做"
+    assert len(sent) == 2
+    # the continue carries the text already written, and then a note that names the
+    # limit — a note that only said "continue" was measured not to work (host,
+    # 2026-12-17) — and forbids a tool call, which would carry no text at all
+    second = sent[1]["messages"]
+    assert second[-2] == {"role": "assistant", "content": "## 交接摘要（前半）"}
+    assert second[-1]["role"] == "user"
+    assert "finish_reason=length" in second[-1]["content"]
+    assert "no tool calls" in second[-1]["content"]
+    # the first attempt runs at the profile's own budget; the continue asks for a
+    # widened one, the way the tool loop's does
+    assert sent[0]["max_tokens"] is None
+    assert sent[1]["max_tokens"] == daemon_mod._widened_output_budget(
+        server.llm.config.max_tokens, server._active_choice().context_window,
+    )
+    assert sent[1]["max_tokens"] > server.llm.config.max_tokens
+
+    _, response = logged
+    assert response["finish_reason"] == "stop"
+    assert response["compact_continuations"] == 1
+    # the compact paid for both requests and the record adds them up
+    assert response["usage"]["prompt_tokens"] == 184000 + 185000
+    assert response["usage"]["cache_hit_tokens"] == 183000 + 184000
+
+
+def test_a_compact_that_keeps_hitting_the_output_limit_stops_continuing():
+    """One budget per compact, like a turn's: a model that keeps hitting the limit
+    is reported, never looped."""
+    server = _make_server()
+    logged: list[dict] = []
+    calls: list = []
+
+    class _Session:
+        session_id = "s_test"
+
+        def append_llm(self, record):
+            logged.append(record)
+
+    async def _stream(messages, tools=None, exchange=None, max_tokens=None):
+        calls.append(max_tokens)
+        exchange["status"] = 200
+        exchange["headers"] = {}
+        exchange["payload"] = {}
+        exchange["usage"] = {"prompt_tokens": 1000, "completion_tokens": 8192,
+                             "reasoning_tokens": 8000, "cache_hit_tokens": 900}
+        exchange["finish_reason"] = "length"
+        yield {"content": "x", "tool_calls": None, "finish_reason": "length",
+               "usage": exchange["usage"]}
+
+    server.llm.chat_stream = _stream
+    out = asyncio.run(server._do_compact(
+        _Session(), [], messages=[{"role": "system", "content": "sys"}],
+    ))
+
+    assert len(calls) == 1 + daemon_mod.COMPACT_LENGTH_CONTINUES
+    assert out == "x" * (1 + daemon_mod.COMPACT_LENGTH_CONTINUES)
+    _, response = logged
+    # the record tells the truth about how it ended, and what the attempts cost
+    assert response["finish_reason"] == "length"
+    assert response["usage"]["prompt_tokens"] == 1000 * (1 + daemon_mod.COMPACT_LENGTH_CONTINUES)
+    assert response["compact_continuations"] == daemon_mod.COMPACT_LENGTH_CONTINUES
+
+
 def test_compact_fallback_hands_the_live_conversation_to_the_single_call():
     """The live list travels through the fallback to the call that sends it."""
     server = _make_server()
