@@ -7998,22 +7998,38 @@ class EmrgServer:
         ]
         logger.info("compact: summarizing %d records (%d chars)", len(records), len(history_text))
 
-        exchange: dict = {}
-        msg = await self.llm.chat(compact_messages, tools=None, exchange=exchange)
-        summary = msg.get("content", "Summary unavailable.")
+        return await self._compact_chat(
+            session, compact_messages, "Summary unavailable.",
+        )
 
-        # Log compact LLM call
+    async def _compact_chat(
+        self, session: Session, messages: list[dict], default_content: str = "",
+    ) -> str:
+        """Send one compaction request, and record it in the session's llm.jsonl.
+
+        Every compaction call goes through here — the single-call compact and
+        every request the chunked fallback sends. Measured 2026-12-22 on master
+        10bfbbea: the chunker over an over-budget history made 23 requests and
+        appended 0 records, so the compaction whose bill is largest was the one
+        that left no trace. The response carries the usage and finish_reason
+        the provider reported; an absent reading leaves the key out rather
+        than writing a zero.
+        """
+        exchange: dict = {}
+        msg = await self.llm.chat(messages, tools=None, exchange=exchange)
+        content = msg.get("content", default_content)
+
         session.append_llm({
             "type": "request",
             "model": self.llm.config.model,
-            "messages": compact_messages,
+            "messages": messages,
             "tools": None,
             "compact": True,
             "payload": (exchange or {}).get("payload", {}),
         })
         response_record: dict = {
             "type": "response",
-            "content": summary,
+            "content": content,
             "compact": True,
             "http_status": (exchange or {}).get("status", 0),
             "response_headers": (exchange or {}).get("headers", {}),
@@ -8029,7 +8045,7 @@ class EmrgServer:
         if finish_reason is not None:
             response_record["finish_reason"] = finish_reason
         session.append_llm(response_record)
-        return summary
+        return content
 
     async def _compact_with_fallback(
         self, session: Session, records: list[dict], *, source: str
@@ -8063,7 +8079,7 @@ class EmrgServer:
                 source, len(records), estimated, budget,
                 self.llm.config.context_window,
             )
-            return await self._chunked_compact(records)
+            return await self._chunked_compact(session, records)
         try:
             return await self._do_compact(session, records)
         except RuntimeError as e:
@@ -8075,7 +8091,7 @@ class EmrgServer:
                 )
                 raise
             logger.warning("%s: normal compact too long, trying chunked: %s", source, e)
-            return await self._chunked_compact(records)
+            return await self._chunked_compact(session, records)
 
     async def _scrub_content_risk_record(
         self, session: Session, system_prompt: str,
@@ -8228,7 +8244,7 @@ class EmrgServer:
         return messages, compacted
 
     async def _chunked_compact(
-        self, records: list[dict], keep_recent: int = 5
+        self, session: Session, records: list[dict], keep_recent: int = 5
     ) -> str:
         """Adaptive chunked compact: split on LLM feedback, not estimates.
 
@@ -8242,7 +8258,7 @@ class EmrgServer:
             "chunked compact: %d records to summarize via adaptive splitting",
             len(to_compact),
         )
-        return await self._adaptive_chunk_summarize(to_compact, 0)
+        return await self._adaptive_chunk_summarize(session, to_compact, 0)
 
     @staticmethod
     def _split_records_by_tokens(records: list[dict]) -> int:
@@ -8277,7 +8293,9 @@ class EmrgServer:
                 return min(max(index + 1, 1), len(records) - 1)
         return len(records) - 1
 
-    async def _merge_two_summaries(self, first: str, second: str) -> str:
+    async def _merge_two_summaries(
+        self, session: Session, first: str, second: str
+    ) -> str:
         """Merge two segment summaries into one.
 
         A merger that fails falls back to the pair as it stands: a raw
@@ -8285,19 +8303,18 @@ class EmrgServer:
         """
         combined = f"{first}\n---\n{second}"
         try:
-            msg = await self.llm.chat([{
+            return await self._compact_chat(session, [{
                 "role": "user",
                 "content": (
                     "Merge these two conversation summaries into one "
                     f"coherent summary:\n\n{combined}"
                 ),
-            }], tools=None)
-            return msg.get("content", combined)
+            }], combined)
         except RuntimeError:
             return combined  # can't merge — return raw combined
 
     async def _adaptive_chunk_summarize(
-        self, records: list[dict], depth: int, max_depth: int = 8
+        self, session: Session, records: list[dict], depth: int, max_depth: int = 8
     ) -> str:
         """Summarize records, splitting *before* each request: on the size
         estimate first, then on a context-limit refusal the estimate missed.
@@ -8325,11 +8342,12 @@ class EmrgServer:
                 len(records), estimated, budget, mid, depth,
             )
             return await self._merge_two_summaries(
+                session,
                 await self._adaptive_chunk_summarize(
-                    records[:mid], depth + 1, max_depth,
+                    session, records[:mid], depth + 1, max_depth,
                 ),
                 await self._adaptive_chunk_summarize(
-                    records[mid:], depth + 1, max_depth,
+                    session, records[mid:], depth + 1, max_depth,
                 ),
             )
 
@@ -8344,15 +8362,14 @@ class EmrgServer:
                 estimated, budget, depth,
             )
             return await self._adaptive_chunk_summarize(
-                [record], depth + 1, max_depth,
+                session, [record], depth + 1, max_depth,
             )
 
         try:
-            msg = await self.llm.chat([{
+            return await self._compact_chat(session, [{
                 "role": "user",
                 "content": f"Summarize this conversation segment:\n\n{text}",
-            }], tools=None)
-            return msg.get("content", "")
+            }], "")
         except RuntimeError as e:
             if is_overlong_error(e) and depth < max_depth and len(records) > 1:
                 logger.warning(
@@ -8362,11 +8379,12 @@ class EmrgServer:
                 )
                 mid = self._split_records_by_tokens(records)
                 return await self._merge_two_summaries(
+                    session,
                     await self._adaptive_chunk_summarize(
-                        records[:mid], depth + 1, max_depth,
+                        session, records[:mid], depth + 1, max_depth,
                     ),
                     await self._adaptive_chunk_summarize(
-                        records[mid:], depth + 1, max_depth,
+                        session, records[mid:], depth + 1, max_depth,
                     ),
                 )
             raise
