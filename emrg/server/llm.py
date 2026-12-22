@@ -970,6 +970,10 @@ class LlmClient:
         # as the caller wrote it (rant 2026-09-28T15:57:31).
         original_messages = list(payload["messages"])
         content_risk_stage = 0
+        # The usage this attempt reported, whichever chunk carried it. Remembered
+        # outside the chunk loop because a provider may send it on a chunk with no
+        # choices, which that loop skips.
+        last_usage: dict | None = None
         for attempt in range(MAX_RETRIES + 1):
             # First attempt silent (rant 2026-08-17T14:27:39) — the retrying
             # warning already logs the retry; this adds the attempt counter.
@@ -979,6 +983,7 @@ class LlmClient:
             content_parts[:] = []
             reasoning_parts[:] = []
             tc_by_index.clear()
+            last_usage = None
             # True once a delta has been yielded to the caller. Retrying after
             # that point would duplicate already-streamed content/broadcasts,
             # so transport errors mid-stream after a yield are NOT retried
@@ -1080,6 +1085,13 @@ class LlmClient:
                             logger.debug("SSE parse skip: %s", _redact_text(json_str)[:80])
                             continue
 
+                        # A provider may report usage on a chunk that carries no
+                        # choices (OpenAI's `include_usage` final chunk does), which
+                        # the skip below would drop: read it first.
+                        chunk_usage = usage_record(chunk.get("usage"))
+                        if chunk_usage is not None:
+                            last_usage = chunk_usage
+
                         choices = chunk.get("choices", [])
                         if not choices:
                             continue
@@ -1125,8 +1137,8 @@ class LlmClient:
                                 tc_by_index[i] for i in sorted(tc_by_index.keys())
                             ]
 
-                        # Capture usage from chunk (may appear in any chunk or only in final)
-                        usage_out = usage_record(chunk.get("usage"))
+                        # The latest usage seen anywhere in this stream
+                        usage_out = last_usage
 
                         # The provider refused the model's own output (rant
                         # 2026-09-28T16:58:08), decided BEFORE the yield so no
@@ -1157,8 +1169,18 @@ class LlmClient:
                             "reasoning": "".join(reasoning_parts) or None,
                         }
 
-                        # On finish, we're done with this stream
+                        # On finish, we're done with this stream. The caller reads
+                        # status, headers and payload off its own exchange dict; usage
+                        # and finish_reason ride there too, the way `chat()` fills them
+                        # (host, 2026-12-22). Without this a streaming caller records no
+                        # token count — the compact has streamed since v0.4.31, and its
+                        # four records after that upgrade carried an empty usage, so
+                        # whether the provider served the prefix from cache could not be
+                        # read back out of llm.jsonl at all.
                         if finish:
+                            if exchange is not None:
+                                exchange["usage"] = usage_out
+                                exchange["finish_reason"] = finish
                             return
 
                     if blocked:

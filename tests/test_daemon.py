@@ -1504,6 +1504,43 @@ def test_a_compact_reply_with_no_text_fails_instead_of_writing_a_null_summary():
     assert logged == []
 
 
+def test_a_streamed_compact_records_the_usage_its_exchange_carries():
+    """The streaming compact's response record carries the usage reading.
+
+    Four compacts after v0.4.31 wrote records with no usage: the streaming call
+    never put usage on the exchange, so the one call that resends the whole
+    history could not be read for its cache hit rate.
+    """
+    server = _make_server()
+    logged: list[dict] = []
+
+    class _Session:
+        session_id = "s_test"
+
+        def append_llm(self, record):
+            logged.append(record)
+
+    async def _stream(messages, tools=None, exchange=None, **kwargs):
+        exchange["status"] = 200
+        exchange["headers"] = {}
+        exchange["payload"] = {}
+        exchange["usage"] = {"prompt_tokens": 190352, "completion_tokens": 4705,
+                             "reasoning_tokens": None, "cache_hit_tokens": 182656}
+        exchange["finish_reason"] = "stop"
+        yield {"content": "summary", "tool_calls": None, "finish_reason": "stop",
+               "usage": exchange["usage"]}
+
+    server.llm.chat_stream = _stream
+    asyncio.run(server._do_compact(
+        _Session(), [], messages=[{"role": "system", "content": "sys"}],
+    ))
+
+    request, response = logged
+    assert response["compact"] is True
+    assert response["usage"]["cache_hit_tokens"] == 182656
+    assert response["finish_reason"] == "stop"
+
+
 def test_compact_fallback_hands_the_live_conversation_to_the_single_call():
     """The live list travels through the fallback to the call that sends it."""
     server = _make_server()

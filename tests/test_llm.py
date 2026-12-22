@@ -1454,6 +1454,90 @@ def test_chat_records_usage_and_finish_reason_on_the_exchange(client):
     assert exchange2["usage"] is None
 
 
+def test_stream_records_usage_and_finish_reason_on_the_exchange(client):
+    """chat_stream fills the exchange the way chat() does (host, 2026-12-22).
+
+    The compact streams since v0.4.31, and its records after that upgrade
+    carried no usage at all — so whether the provider served the prefix from
+    cache could not be read out of llm.jsonl, only out of the relay's own
+    ledger. The provider reports usage on the finish chunk here, which is what
+    the host's provider does.
+    """
+    import asyncio
+
+    class _GoodStream:
+        status_code = 200
+        headers = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def aiter_lines(self):
+            for obj in (
+                {"choices": [{"delta": {"content": "hi"}}]},
+                {"choices": [{"delta": {}, "finish_reason": "stop"}],
+                 "usage": {"prompt_tokens": 100, "completion_tokens": 20,
+                           "prompt_cache_hit_tokens": 70}},
+            ):
+                yield "data: " + json.dumps(obj)
+
+    client._client = _FakeStreamClient([_GoodStream()])
+    exchange: dict = {}
+
+    async def _run():
+        async for _ in client.chat_stream([{"role": "user", "content": "hi"}],
+                                          exchange=exchange):
+            pass
+
+    asyncio.run(_run())
+
+    assert exchange["usage"] == {
+        "prompt_tokens": 100, "completion_tokens": 20, "reasoning_tokens": None,
+        "cache_hit_tokens": 70,
+    }
+    assert exchange["finish_reason"] == "stop"
+
+
+def test_stream_keeps_a_usage_reported_on_a_chunk_with_no_choices(client):
+    """A provider may send usage on its own trailing chunk (OpenAI's
+    `include_usage`), which the chunk loop skips for having no choices."""
+    import asyncio
+
+    class _UsageOnlyTail:
+        status_code = 200
+        headers = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def aiter_lines(self):
+            for obj in (
+                {"choices": [{"delta": {"content": "hi"}}],
+                 "usage": {"prompt_tokens": 100, "completion_tokens": 5}},
+                {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+            ):
+                yield "data: " + json.dumps(obj)
+
+    client._client = _FakeStreamClient([_UsageOnlyTail()])
+    exchange: dict = {}
+
+    async def _run():
+        async for _ in client.chat_stream([{"role": "user", "content": "hi"}],
+                                          exchange=exchange):
+            pass
+
+    asyncio.run(_run())
+
+    assert exchange["usage"]["prompt_tokens"] == 100
+    assert exchange["finish_reason"] == "stop"
+
+
 def test_the_content_filter_error_is_not_the_credential_free_advice(monkeypatch, client):
     """The two refusals are different failures and must not share a hint.
 
