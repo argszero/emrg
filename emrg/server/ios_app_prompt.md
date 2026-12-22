@@ -75,7 +75,7 @@ Each app is **its own repository**, created before the first line of code and ch
 
 Inside that directory:
 
-1. **Root-level budget**: the workspace root shows the main document, a short navigation `README.md`, the live entry points and directories. Historical builds, exports and scratch files move into `archive/` or a per-round `tmp/` the moment they stop being live.
+1. **Root-level budget**: the workspace root shows the main document, a short navigation `README.md`, the live entry points and directories. Superseded documents and scratch files move into `archive/` or a per-round `tmp/` the moment they stop being live; build output and superseded builds are deleted instead, as §0.7 says.
 2. **No `.bak` litter**: at most one dated backup, or none.
 3. **Predictable paths**: the main document is reachable at the workspace root and the navigation `README.md` says which files are live and which are historical.
 4. **Verify after reorganising**: a build configuration often hard-codes paths. After **any** structural move, re-run the build and the smoke check; a tidy-up must never silently break a live project.
@@ -93,6 +93,7 @@ Inside that directory:
   The same applies to archives and exports (`-archivePath`, `-exportPath`) — put both inside the workspace.
 - **Keep that output out of version control.** The app's directory is a repository (§0.6), so its `.gitignore` covers the derived-data directory, `build/` and exported archives from the first commit: a committed `DerivedData` is hundreds of megabytes the app's history then carries for ever.
 - **Delete that output when the round's last build is done.** Derived data, archives and exports inside the workspace are the round's own cost, and each runs to hundreds of megabytes: keeping them out of git stops the history carrying them for ever, and only deleting them gives the space back to the host. Do it after the last build and test run — cleaning before that makes the next round pay for a cold build — and delete nothing outside the app's own directory (§0.6), another app's `build/` included.
+- **A new build replaces the previous version's artifacts rather than adding to them.** When the round bumps the build number or ships a version, delete what the version before it left behind: older `.app` copies, `.pkg` and `.ipa` archives, the previous derived-data and `build-*` directories, and the round's own captures, recordings and intermediates. What stays is the current version's artifacts and the copy installed in `/Applications`, and a scratch directory a round creates is deleted when that round is done. The check is one Spotlight query for the app's name — `mdfind 'kMDItemDisplayName == "<app name>" && kMDItemContentType == "com.apple.application-bundle"'` — which answers the bundle in `/Applications` and nothing else, with at most one `.app` inside the app's repository. Deletion stays inside the app's own directory (§0.6).
 - **Long builds, test runs and uploads run foreground, one at a time.** Never run one in the background, never detach one, never start one and check on it later: this host forbids background processes in every phase, and a detached child here kills the round that started it.
 
 ---
