@@ -1056,6 +1056,21 @@ BATCH_CALL_NUDGE = (
     "don't mention this reminder."
 )
 
+#: What a compact asks the model for. One text, two request shapes: the digest
+#: compact puts it in front of the rendered records, the cache-reusing one
+#: appends it to the conversation the round already sent (`_do_compact`).
+COMPACT_INSTRUCTION = (
+    "You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary "
+    "for another LLM that will continue this conversation.\n\n"
+    "Include in your summary:\n"
+    "1. Current progress and key decisions made\n"
+    "2. Important context, constraints, and user preferences\n"
+    "3. What remains to be done\n"
+    "4. Any critical data, examples, or references needed to continue\n\n"
+    "Be concise but comprehensive. The next LLM must be able to pick up exactly "
+    "where you left off without losing any critical context."
+)
+
 
 def _widened_output_budget(spent: int, window: int) -> int:
     """The output budget a continued request asks for (host, 2026-12-17).
@@ -6169,8 +6184,15 @@ class EmrgServer:
                     })
                     try:
                         records = session._read_history()
+                        # The list this round was about to send is the prefix the
+                        # compact reuses: same system prompt, same history, same
+                        # tool table, so the provider serves all of it from its
+                        # prompt cache and only the instruction at the tail is
+                        # new. `projected` is the reading that triggered this.
                         summary = await self._compact_with_fallback(
                             session, records, source="auto-compact",
+                            messages=messages, tools=tools_openai,
+                            live_tokens=projected,
                         )
                         count = session.compact(
                             summary,
@@ -7932,11 +7954,31 @@ class EmrgServer:
             })
             return
 
+        # The compact request reuses the prefix the last round sent, so this
+        # path rebuilds that prefix the way a turn builds it: the system prompt,
+        # the history as a turn renders it, and the same tool table — a provider
+        # renders the tools at the head of the prompt, so a different table
+        # breaks the match at token 0. A manual compact carries no per-turn
+        # `req.tools` filter, so the session's whole tool table goes.
+        selected_mcp = self._mcp_servers_in_effect(session)
+        if selected_mcp:
+            await self.mcp.ensure(selected_mcp)
+        compact_tools = self.tools.to_openai_tools(judge_tool_names(
+            effective_tool_names(
+                self.tools, None,
+                extra=self.mcp.tool_names_for(selected_mcp),
+            ), session.cwd,
+        ))
+        compact_prefix: list[dict] = [
+            {"role": "system", "content": self._build_system_prompt(session)},
+            *session.get_messages_for_llm(),
+        ]
         # Try normal compact first; fall back to chunked only for a request the
         # provider rejected as too long (see _compact_with_fallback).
         try:
             summary = await self._compact_with_fallback(
                 session, records, source="compact",
+                messages=compact_prefix, tools=compact_tools,
             )
         except RuntimeError as e:
             if classify_llm_error(e) == CONTENT_RISK:
@@ -7978,28 +8020,61 @@ class EmrgServer:
         })
         logger.info("compact complete: %d messages compacted", count)
 
-    async def _do_compact(self, session: Session, records: list[dict]) -> str:
-        """Normal compact: summarize all records in one LLM call."""
-        compact_prompt = (
-            "You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary "
-            "for another LLM that will continue this conversation.\n\n"
-            "Include in your summary:\n"
-            "1. Current progress and key decisions made\n"
-            "2. Important context, constraints, and user preferences\n"
-            "3. What remains to be done\n"
-            "4. Any critical data, examples, or references needed to continue\n\n"
-            "Be concise but comprehensive. The next LLM must be able to pick up exactly "
-            "where you left off without losing any critical context.\n\n"
-            "Here is the conversation to summarize:"
-        )
-        history_text = self._records_to_text(records)
-        compact_messages: list[dict] = [
-            {"role": "user", "content": compact_prompt + "\n\n" + history_text},
-        ]
-        logger.info("compact: summarizing %d records (%d chars)", len(records), len(history_text))
+    async def _do_compact(
+        self, session: Session, records: list[dict], *,
+        messages: list[dict] | None = None,
+        tools: list[dict] | None = None,
+    ) -> str:
+        """Normal compact: summarize all records in one LLM call.
+
+        Two request shapes, one summary. Given the conversation a round has
+        already sent (`messages`, and the `tools` it offered), the instruction
+        is appended to *that* list and nothing in front of it moves: every
+        token before the instruction is the prefix the previous round sent, so
+        the provider serves it from its prompt cache. Without them there is
+        nothing to reuse and the records go as one rendered digest.
+
+        Measured 2026-12-22 on this host: 10 of 11 digest compacts hit 0% of the
+        prompt cache while ordinary rounds that day hit 88.3%, because a digest
+        shares no token with anything sent before it — its longest common
+        prefix with the day's other 120 compacts was the 536-character
+        instruction header.
+
+        The instruction rides as a trailing **system** message: it is the
+        daemon's instruction to the model, not something the host said, and a
+        trailing system message after tool results is what every batched round
+        already sends (`_with_batch_call_nudge`).
+        """
+        if messages:
+            compact_messages: list[dict] = [dict(m) for m in messages]
+            compact_messages.append({
+                "role": "system",
+                "content": COMPACT_INSTRUCTION
+                + "\n\nWrite the summary now, as your whole reply.",
+            })
+            compact_tools = tools or None
+            logger.info(
+                "compact: appending the instruction to the live conversation "
+                "(%d messages, %d tools) — its prefix is the round's, so the "
+                "provider serves it from its prompt cache",
+                len(messages), len(compact_tools or []),
+            )
+        else:
+            history_text = self._records_to_text(records)
+            compact_messages = [{
+                "role": "user",
+                "content": (
+                    COMPACT_INSTRUCTION
+                    + "\n\nHere is the conversation to summarize:\n\n"
+                    + history_text
+                ),
+            }]
+            compact_tools = None
+            logger.info("compact: summarizing %d records (%d chars)",
+                        len(records), len(history_text))
 
         exchange: dict = {}
-        msg = await self.llm.chat(compact_messages, tools=None, exchange=exchange)
+        msg = await self.llm.chat(compact_messages, tools=compact_tools, exchange=exchange)
         summary = msg.get("content", "Summary unavailable.")
 
         # Log compact LLM call
@@ -8007,7 +8082,7 @@ class EmrgServer:
             "type": "request",
             "model": self.llm.config.model,
             "messages": compact_messages,
-            "tools": None,
+            "tools": compact_tools,
             "compact": True,
             "payload": (exchange or {}).get("payload", {}),
         })
@@ -8032,7 +8107,10 @@ class EmrgServer:
         return summary
 
     async def _compact_with_fallback(
-        self, session: Session, records: list[dict], *, source: str
+        self, session: Session, records: list[dict], *, source: str,
+        messages: list[dict] | None = None,
+        tools: list[dict] | None = None,
+        live_tokens: int | None = None,
     ) -> str:
         """Summarize history, falling back to the chunked compactor only when
         the provider says the request was too long.
@@ -8055,7 +8133,18 @@ class EmrgServer:
         on a machine with 8.58 GB to spare.
         """
         budget = self._compact_input_budget_tokens()
-        estimated = self._estimate_text(self._records_to_text(records))
+        if messages:
+            # The cache-reusing request carries the whole conversation, tool
+            # table included — that is what makes its prefix the round's, and
+            # also what the budget has to bound. The caller's own projection
+            # (`live_tokens`) already holds the usage-anchor correction, so it
+            # outranks this estimator where it is given.
+            estimated = (
+                live_tokens if live_tokens is not None
+                else self._estimate_tokens(messages, tools)
+            ) + self._estimate_text(COMPACT_INSTRUCTION)
+        else:
+            estimated = self._estimate_text(self._records_to_text(records))
         if estimated > budget:
             logger.warning(
                 "%s: %d records estimate %d tokens, over the %d-token budget "
@@ -8065,7 +8154,9 @@ class EmrgServer:
             )
             return await self._chunked_compact(records)
         try:
-            return await self._do_compact(session, records)
+            return await self._do_compact(
+                session, records, messages=messages, tools=tools,
+            )
         except RuntimeError as e:
             kind = classify_llm_error(e)
             if kind != CONTEXT_TOO_LONG:

@@ -1185,7 +1185,7 @@ def test_compact_fallback_chunks_a_413_body_overflow():
     server = _make_server()
     calls: list = []
 
-    async def _do_compact(session, records):
+    async def _do_compact(session, records, **kwargs):
         raise RuntimeError(
             "LLM request failed: 413 headers={} body=Failed to buffer the "
             "request body: length limit exceeded"
@@ -1206,7 +1206,7 @@ def test_compact_fallback_never_chunks_a_content_refusal():
     server = _make_server()
     calls: list = []
 
-    async def _do_compact(session, records):
+    async def _do_compact(session, records, **kwargs):
         raise RuntimeError(
             'LLM request failed: 400 headers={} body={"error":{"message":'
             '"Content Exists Risk","type":"invalid_request_error"}}'
@@ -1229,7 +1229,7 @@ def test_compact_fallback_never_chunks_an_unrelated_failure():
     server = _make_server()
     calls: list = []
 
-    async def _do_compact(session, records):
+    async def _do_compact(session, records, **kwargs):
         raise RuntimeError("LLM request failed: 500 headers={} body=internal")
 
     server._do_compact = _do_compact
@@ -1246,7 +1246,7 @@ def test_compact_fallback_passes_through_a_success():
     server = _make_server()
     calls: list = []
 
-    async def _do_compact(session, records):
+    async def _do_compact(session, records, **kwargs):
         return "summary"
 
     server._do_compact = _do_compact
@@ -1268,7 +1268,7 @@ def test_compact_fallback_never_chunks_a_memory_refusal():
     server = _make_server()
     calls: list = []
 
-    async def _do_compact(session, records):
+    async def _do_compact(session, records, **kwargs):
         raise RuntimeError(
             "LLM request failed: 400 headers={} body={\"error\":{\"message\":"
             '"oMLX prefill memory guard rejected this prompt: Prefill would '
@@ -1310,7 +1310,7 @@ def test_compact_sends_one_call_when_the_history_fits():
     calls: list = []
     single: list = []
 
-    async def _do_compact(session, records):
+    async def _do_compact(session, records, **kwargs):
         single.append(len(records))
         return "summary"
 
@@ -1388,6 +1388,137 @@ def test_a_compact_record_carries_no_usage_key_when_the_call_reported_none():
     assert "finish_reason" not in response
 
 
+def test_the_compact_request_carries_the_conversation_the_round_sent():
+    """A compact reuses the round's own prefix: the request is the message list
+    that round sent, plus the instruction at its tail, with the same tool table.
+
+    Measured 2026-12-22: 10 of 11 digest compacts hit 0% of the prompt cache
+    while ordinary rounds that day hit 88.3%. A digest shares no token with
+    anything sent before it — the day's longest common prefix between any two
+    compacts was the 536-character instruction header — so every compact
+    re-prefilled the whole history at the uncached price.
+    """
+    server = _make_server()
+    sent: list = []
+
+    class _Session:
+        session_id = "s_test"
+
+        def append_llm(self, record):
+            pass
+
+    async def _chat(messages, tools=None, exchange=None):
+        sent.append((list(messages), tools))
+        exchange["status"] = 200
+        exchange["headers"] = {}
+        exchange["payload"] = {}
+        return {"role": "assistant", "content": "summary"}
+
+    server.llm.chat = _chat
+    live = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "do it"},
+        {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "c1", "type": "function",
+            "function": {"name": "bash", "arguments": "{}"},
+        }]},
+        {"role": "tool", "tool_call_id": "c1", "content": "out"},
+    ]
+    tools = [{"type": "function", "function": {"name": "bash"}}]
+
+    out = asyncio.run(server._do_compact(
+        _Session(), [], messages=live, tools=tools,
+    ))
+
+    assert out == "summary"
+    sent_messages, sent_tools = sent[0]
+    assert sent_messages[:len(live)] == live  # the prefix is the round's, unchanged
+    assert sent_messages[len(live)]["content"].startswith(
+        daemon_mod.COMPACT_INSTRUCTION
+    )
+    assert sent_tools == tools  # the tool table is part of that prefix
+    assert len(live) == 4  # the caller's list was copied, not appended to
+
+
+def test_compact_fallback_hands_the_live_conversation_to_the_single_call():
+    """The live list travels through the fallback to the call that sends it."""
+    server = _make_server()
+    seen: dict = {}
+
+    async def _do_compact(session, records, *, messages=None, tools=None):
+        seen["messages"] = messages
+        seen["tools"] = tools
+        return "summary"
+
+    server._do_compact = _do_compact
+    calls: list = []
+    _spy_chunker(server, calls)
+    live = [{"role": "system", "content": "sys"}, {"role": "user", "content": "go"}]
+    tools = [{"type": "function", "function": {"name": "bash"}}]
+    out = asyncio.run(server._compact_with_fallback(
+        None, _records_of_chars(2, 5), source="test",
+        messages=live, tools=tools,
+    ))
+    assert out == "summary"
+    assert seen["messages"] is live
+    assert seen["tools"] == tools
+    assert calls == []
+
+
+def test_a_live_conversation_over_the_budget_goes_to_the_chunker():
+    """The cache-reusing request carries the whole conversation, so the budget
+    bounds that list: over it the compact degrades to the chunker rather than
+    sending a request the provider would refuse."""
+    server = _make_server()
+    server.llm.config.context_window = 200  # budget = 200 - min(8192, 50) = 150
+    single: list = []
+
+    async def _do_compact(session, records, **kwargs):
+        single.append(kwargs)
+        return "summary"
+
+    server._do_compact = _do_compact
+    calls: list = []
+    _spy_chunker(server, calls)
+    live = [{"role": "system", "content": "x" * 4000}]
+    out = asyncio.run(server._compact_with_fallback(
+        None, _records_of_chars(2, 5), source="test", messages=live,
+    ))
+    assert out == "chunked summary"
+    assert single == []
+    assert calls == ["chunked"]
+
+
+def test_a_manual_compact_sends_the_system_prompt_and_history_as_its_prefix(tmp_path):
+    """The manual path rebuilds the same prefix a turn would send — the system
+    prompt, the history as a turn renders it, and the tool table — because that
+    prefix is what the provider has cached."""
+    server = _make_server()
+    session = Session.create_with_id("manual-prefix", tmp_path)
+    for i in range(6):
+        session.append_message({
+            "type": "message", "role": "user", "content": f"msg {i}",
+        })
+    ws = _FakeWs()
+    server._session_subscribers[session.session_id] = {ws: str(tmp_path)}
+    seen: dict = {}
+
+    async def _do_compact(session_, records, *, messages=None, tools=None):
+        seen["messages"] = messages
+        seen["tools"] = tools
+        return "summary"
+
+    server._do_compact = _do_compact
+    history_before = session.get_messages_for_llm()
+    asyncio.run(server._handle_compact(session, ws))
+
+    assert seen["messages"][0] == {
+        "role": "system", "content": server._build_system_prompt(session),
+    }
+    assert seen["messages"][1:] == history_before
+    assert seen["tools"], "the tool table is part of the cached prefix"
+
+
 def test_compact_splits_before_sending_a_history_over_budget():
     """The single call is never attempted when the estimate exceeds the budget:
     that attempt is the 17.96 GB prefill the incident paid for."""
@@ -1396,7 +1527,7 @@ def test_compact_splits_before_sending_a_history_over_budget():
     calls: list = []
     single: list = []
 
-    async def _do_compact(session, records):
+    async def _do_compact(session, records, **kwargs):
         single.append(len(records))
         return "summary"
 
@@ -1491,7 +1622,7 @@ def test_handle_compact_leaves_the_surface_below_the_trigger(tmp_path):
         "type": "message", "role": "user", "content": "G" * 60000,
     })
 
-    async def _summarize(session_, records, *, source):
+    async def _summarize(session_, records, *, source, **kwargs):
         return "a summary"
 
     server._compact_with_fallback = _summarize
@@ -1697,7 +1828,7 @@ def test_manual_compact_tells_the_client_about_a_refusal(tmp_path):
     server._session_subscribers[session.session_id] = {ws: str(tmp_path)}
     calls: list = []
 
-    async def _do_compact(session, records):
+    async def _do_compact(session, records, **kwargs):
         raise RuntimeError(
             'LLM request failed: 400 headers={} body={"error":{"message":'
             '"Content Exists Risk","type":"invalid_request_error"}}'

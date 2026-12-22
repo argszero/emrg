@@ -127,7 +127,7 @@ def _drive(
     # Only the summariser is stubbed: the rebuild it feeds runs for real, which
     # is the thing requirement 5 is about. A round only reaches it when
     # compaction fires, and only one test configures that.
-    async def fake_summary(session, records, source=None):
+    async def fake_summary(session, records, source=None, **kwargs):
         return "a summary of the turn"
 
     server._compact_with_fallback = fake_summary  # type: ignore[method-assign]
