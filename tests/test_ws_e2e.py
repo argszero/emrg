@@ -2372,8 +2372,17 @@ class TestWSWorkspacePanel:
                         assert resp["type"] == "files_list"
                         assert "error" in resp
                         assert "absolute" in resp["error"]
+                        # 码让客户端把失败说成一句话，而不是原封不动转印这句英文
+                        assert resp["error_code"] == "path_not_absolute"
                         resp2 = await self._cmd(ws, {"type": "list_files", "path": str(cwd / "nope")})
                         assert "error" in resp2
+                        assert resp2["error_code"] == "not_found"
+                        # 一个存在的文件不是目录，这一条与「不存在」是两个码
+                        plain = cwd / "plain.txt"
+                        plain.write_text("x", encoding="utf-8")
+                        resp3 = await self._cmd(ws, {"type": "list_files", "path": str(plain)})
+                        assert "error" in resp3
+                        assert resp3["error_code"] == "not_a_directory"
                     finally:
                         await ws.close()
                 finally:
