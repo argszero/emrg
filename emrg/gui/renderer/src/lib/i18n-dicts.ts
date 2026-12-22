@@ -61,6 +61,10 @@ export const ZH_DICT: Record<string, string> = {
   "editor.binary": "二进制文件，不显示内容",
   "editor.truncated": "文件较长，只显示开头",
   "editor.save": "保存",
+  // 宿主 2026-12-22：编辑器里打开任意一个文件（不在任何树里的也开）的入口，以及系统选择器
+  // 自己失败时的那句话。
+  "editor.openAny": "打开文件…",
+  "editor.openAnyFailed": "打不开系统的选文件窗口",
   "editor.saveFailed": "保存失败",
   "editor.saveUnavailable": "这个版本没有写文件的通道，改动留在编辑器里",
   "editor.dirty": "未保存的改动",
@@ -792,6 +796,10 @@ export const EN_DICT: Record<string, string> = {
   "editor.binary": "Binary file — contents not shown",
   "editor.truncated": "Long file — only the beginning is shown",
   "editor.save": "Save",
+  // Host, 2026-12-22: the editor's door to any file — including one no tree lists — and what
+  // it says when the system's own chooser cannot open.
+  "editor.openAny": "Open file…",
+  "editor.openAnyFailed": "Could not open the file chooser",
   "editor.saveFailed": "Could not save",
   "editor.saveUnavailable": "This build has no way to write files — your edits stay in the editor",
   "editor.dirty": "Unsaved changes",

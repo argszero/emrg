@@ -121,6 +121,8 @@ const EXPECTED_INVOKE_METHODS = [
   "cancelQueued",
   "pickAgentDir",
   "pickSandboxRoot",
+  // 宿主 2026-12-22：文件编辑器打开任意文件，选一条路径（系统选择器，只选不读）。
+  "pickFile",
   "saveImage",
   "saveFile",
   // 宿主 2026-12-04T10:05:35「不走base64, 也不要有上限」：磁盘上的文件按路径复制进会话

@@ -162,6 +162,15 @@ export interface EditorPanelProps {
   /** Convert a Word / PowerPoint file to PDF bytes via the owning machine (host, 2026-12-18). */
   loadOfficePdf?: LoadBytes;
   /**
+   * One absolute path from the system's own file chooser, or `null` when the host closed it.
+   *
+   * The panel holds no dialog: the main process asks the OS, the host picks, and what comes
+   * back is a path — the same thing a click in the file tree hands over, so opening it takes
+   * the same road (host, 2026-12-22). Absent on a build too old to have the channel, and
+   * then the button is not drawn rather than drawn and dead.
+   */
+  pickFile?: () => Promise<string | null>;
+  /**
    * A batch of annotations made in this panel, composed as one message.
    *
    * It travels to the composer rather than being sent from here: queueing, the user record and
@@ -211,6 +220,12 @@ function clipText(text: string, limit = 80): string {
 function baseName(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts.length > 0 ? parts[parts.length - 1] : path;
+}
+
+/** The directory a path sits in: the root a file no tree lists is shown under. */
+function dirOf(path: string): string {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return cut > 0 ? path.slice(0, cut) : path;
 }
 
 /** The path cut into a root and the segments under it, for the breadcrumb. */
@@ -306,7 +321,7 @@ interface EditorAnno extends EditorAnnoSpot {
 }
 
 export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(function EditorPanel(
-  { sid = null, loadFile, saveFile, statFile, loadBytes, loadOfficePdf, onAnnotateSend },
+  { sid = null, loadFile, saveFile, statFile, loadBytes, loadOfficePdf, onAnnotateSend, pickFile },
   ref,
 ) {
   const { t, lang } = useI18n();
@@ -320,6 +335,9 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   const [cursor, setCursor] = useState<CursorPosition>({ line: 1, column: 1 });
   // A save that failed, kept per path so it clears when that file saves or is reopened.
   const [saveFailed, setSaveFailed] = useState<{ path: string; message: string } | null>(null);
+  // Why the file chooser itself would not open. Apart from a save failure because no file is
+  // involved yet — there is no path to hang the sentence on.
+  const [pickError, setPickError] = useState<string | null>(null);
   // An external change that could not be applied silently, because the buffer had edits.
   const [conflict, setConflict] = useState<{
     path: string;
@@ -401,6 +419,32 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     }),
     [],
   );
+
+  /**
+   * Open the file the host picked out of the system's chooser, wherever it lives.
+   *
+   * The point of it is that no tree lists this file: the path is absolute, the workspace has
+   * nothing to do with it, and the breadcrumb's root is its own directory so the header still
+   * reads as a place. It opens pinned — a preview tab is what the next single click in a tree
+   * replaces, and this one was chosen on purpose.
+   *
+   * A chooser the host closed answers `null`, and that is not a failure: nothing was asked
+   * yet, so nothing is said.
+   */
+  const pickAndOpen = useCallback(async (): Promise<void> => {
+    if (!pickFile) return;
+    let picked: string | null = null;
+    try {
+      picked = await pickFile();
+    } catch (error) {
+      const reason = messageOf(error);
+      setPickError(reason ? `${t("editor.openAnyFailed")}: ${reason}` : t("editor.openAnyFailed"));
+      return;
+    }
+    if (!picked) return;
+    setPickError(null);
+    setState((prev) => openFile(prev, { path: picked, root: dirOf(picked), preview: false }));
+  }, [pickFile, t]);
 
   const activeFile = state.tabs.find((tab) => tab.id === state.active) ?? null;
   const display = useMemo(() => prefs.current.get(sid), [sid, prefsTick]);
@@ -1195,111 +1239,128 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
 
   return (
     <section className="editor" data-testid="editor-panel" data-sid={sid ?? ""}>
-      <div
-        className="editor-tabs"
-        role="tablist"
-        data-testid="editor-tabs"
-        // The strip scrolls inside the panel's own width and never wraps: a tab is never
-        // squeezed, and the panel is never widened by how many tabs are open.
-        style={{ overflowX: "auto", overflowY: "hidden", flexWrap: "nowrap", minWidth: 0, maxWidth: "100%" }}
-        onWheel={(e) => {
-          // A vertical wheel over a single-row strip has nothing to scroll vertically, so
-          // it pushes the strip sideways instead.
-          const el = e.currentTarget;
-          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) el.scrollLeft += e.deltaY;
-        }}
-      >
-        {state.tabs.map((tab) => {
-          const selected = tab.id === state.active;
-          const dirty = isDirty(tab.id);
-          return (
-            <div
-              key={tab.id}
-              role="tab"
-              aria-selected={selected}
-              className={`editor-tab editor-tab-file${selected ? " active" : ""}`}
-              data-testid="editor-tab"
-              data-path={tab.path}
-              data-preview={tab.preview ? "true" : "false"}
-              data-dirty={dirty ? "true" : "false"}
-              title={tab.path}
-              style={{ flex: "0 0 auto" }}
-              onClick={() => setState((prev) => activate(prev, tab.id))}
-              // A drag moves the tab; the drop names the tab it landed on and `moveTab`
-              // decides which side of it that is.
-              draggable
-              onDragStart={() => {
-                dragFrom.current = tab.id;
-              }}
-              onDragOver={(e) => {
-                // Only a tab drag is one: a file dragged in from the tree must not reorder.
-                if (!dragFrom.current || dragFrom.current === tab.id) return;
-                e.preventDefault();
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                const from = dragFrom.current;
-                dragFrom.current = null;
-                if (from) setState((prev) => moveTab(prev, from, tab.id));
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                setTabMenu({ id: tab.id, path: tab.path, x: e.clientX, y: e.clientY });
-              }}
-              // A double click pins, so the next single click on another file opens a second
-              // tab instead of replacing this one.
-              onDoubleClick={() => setState((prev) => pinTab(prev, tab.id))}
-              onAuxClick={(e) => {
-                if (e.button !== 1) return;
-                e.preventDefault();
-                requestClose(tab.id);
-              }}
-              // Middle click, the second spelling: browsers fire `auxclick` for a middle
-              // button, but a synthetic press can arrive as a plain mousedown, and a close is
-              // idempotent — the second call finds no such tab and changes nothing.
-              onMouseDown={(e) => {
-                if (e.button !== 1) return;
-                e.preventDefault();
-                requestClose(tab.id);
-              }}
-            >
-              <span
-                className="editor-tab-label"
-                data-testid="editor-tab-label"
-                style={tab.preview ? { fontStyle: "italic" } : undefined}
-              >
-                {baseName(tab.path)}
-              </span>
-              {/* The dot sits between the name and the close button, and is not a button: it
-                  reports, and the close button is what acts on it. */}
-              {dirty ? (
-                <span
-                  className="editor-tab-dirty"
-                  data-testid="editor-tab-dirty"
-                  title={t("editor.dirty")}
-                  aria-label={t("editor.dirty")}
-                >
-                  ●
-                </span>
-              ) : null}
-              <button
-                type="button"
-                className="editor-tab-close"
-                data-testid="editor-tab-close"
-                title={t("editor.close")}
-                aria-label={t("editor.close")}
-                onClick={(e) => {
-                  // The close button sits inside the tab, so without this the click would
-                  // also activate the tab it just closed.
-                  e.stopPropagation();
+      {/* The strip and its one neighbour: the door to a file no tree lists. The button
+          sits outside the strip's horizontal scroll, so opening ten tabs cannot scroll
+          the door out of sight (host, 2026-12-22). */}
+      <div className="editor-tabbar" data-testid="editor-tabbar">
+        <div
+          className="editor-tabs"
+          role="tablist"
+          data-testid="editor-tabs"
+          // The strip scrolls inside the panel's own width and never wraps: a tab is never
+          // squeezed, and the panel is never widened by how many tabs are open.
+          style={{ overflowX: "auto", overflowY: "hidden", flexWrap: "nowrap", minWidth: 0, maxWidth: "100%" }}
+          onWheel={(e) => {
+            // A vertical wheel over a single-row strip has nothing to scroll vertically, so
+            // it pushes the strip sideways instead.
+            const el = e.currentTarget;
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) el.scrollLeft += e.deltaY;
+          }}
+        >
+          {state.tabs.map((tab) => {
+            const selected = tab.id === state.active;
+            const dirty = isDirty(tab.id);
+            return (
+              <div
+                key={tab.id}
+                role="tab"
+                aria-selected={selected}
+                className={`editor-tab editor-tab-file${selected ? " active" : ""}`}
+                data-testid="editor-tab"
+                data-path={tab.path}
+                data-preview={tab.preview ? "true" : "false"}
+                data-dirty={dirty ? "true" : "false"}
+                title={tab.path}
+                style={{ flex: "0 0 auto" }}
+                onClick={() => setState((prev) => activate(prev, tab.id))}
+                // A drag moves the tab; the drop names the tab it landed on and `moveTab`
+                // decides which side of it that is.
+                draggable
+                onDragStart={() => {
+                  dragFrom.current = tab.id;
+                }}
+                onDragOver={(e) => {
+                  // Only a tab drag is one: a file dragged in from the tree must not reorder.
+                  if (!dragFrom.current || dragFrom.current === tab.id) return;
+                  e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const from = dragFrom.current;
+                  dragFrom.current = null;
+                  if (from) setState((prev) => moveTab(prev, from, tab.id));
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setTabMenu({ id: tab.id, path: tab.path, x: e.clientX, y: e.clientY });
+                }}
+                // A double click pins, so the next single click on another file opens a second
+                // tab instead of replacing this one.
+                onDoubleClick={() => setState((prev) => pinTab(prev, tab.id))}
+                onAuxClick={(e) => {
+                  if (e.button !== 1) return;
+                  e.preventDefault();
+                  requestClose(tab.id);
+                }}
+                // Middle click, the second spelling: browsers fire `auxclick` for a middle
+                // button, but a synthetic press can arrive as a plain mousedown, and a close is
+                // idempotent — the second call finds no such tab and changes nothing.
+                onMouseDown={(e) => {
+                  if (e.button !== 1) return;
+                  e.preventDefault();
                   requestClose(tab.id);
                 }}
               >
-                ✕
-              </button>
-            </div>
-          );
-        })}
+                <span
+                  className="editor-tab-label"
+                  data-testid="editor-tab-label"
+                  style={tab.preview ? { fontStyle: "italic" } : undefined}
+                >
+                  {baseName(tab.path)}
+                </span>
+                {/* The dot sits between the name and the close button, and is not a button: it
+                    reports, and the close button is what acts on it. */}
+                {dirty ? (
+                  <span
+                    className="editor-tab-dirty"
+                    data-testid="editor-tab-dirty"
+                    title={t("editor.dirty")}
+                    aria-label={t("editor.dirty")}
+                  >
+                    ●
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  className="editor-tab-close"
+                  data-testid="editor-tab-close"
+                  title={t("editor.close")}
+                  aria-label={t("editor.close")}
+                  onClick={(e) => {
+                    // The close button sits inside the tab, so without this the click would
+                    // also activate the tab it just closed.
+                    e.stopPropagation();
+                    requestClose(tab.id);
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+            );
+          })}
+        </div>
+        {pickFile ? (
+          <button
+            type="button"
+            className="editor-open-any"
+            data-testid="editor-open-any"
+            title={t("editor.openAny")}
+            aria-label={t("editor.openAny")}
+            onClick={() => void pickAndOpen()}
+          >
+            {t("editor.openAny")}
+          </button>
+        ) : null}
       </div>
       {tabMenu ? (
         <ContextMenu
@@ -1608,6 +1669,11 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
             {t("editor.keepMine")}
           </button>
         </div>
+      ) : null}
+      {pickError ? (
+        <p className="editor-note editor-note-error" data-testid="editor-open-failed">
+          {pickError}
+        </p>
       ) : null}
       {activeFile && saveFailed && saveFailed.path === activeFile.path ? (
         <p className="editor-note editor-note-error" data-testid="editor-save-failed">
