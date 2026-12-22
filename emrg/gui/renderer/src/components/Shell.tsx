@@ -140,6 +140,13 @@ interface WorkspaceBridge {
    */
   reorderOpenSessions?(p: { sids: string[] }): Promise<unknown>;
   pickAgentDir(): Promise<{ path?: string } | null>;
+  /**
+   * The system's own file chooser, answering one absolute path (or `null` when the host
+   * closed it) — the editor's door to a file no tree lists (host, 2026-12-22). Optional: a
+   * build whose preload predates the channel can say nothing, and the editor then draws no
+   * button rather than one that cannot answer.
+   */
+  pickFile?(): Promise<string | null>;
   registerAgent(p: { path: string }): Promise<{ ok?: boolean; path?: string }>;
   removeAgent(p: { name: string; path?: string }): Promise<{ ok?: boolean; error?: string; protected?: boolean }>;
   triggerTask(p: { name: string }): Promise<unknown>;
@@ -888,6 +895,13 @@ export function Shell() {
     [bridge],
   );
   const statFile = useCallback((p: string) => bridge.statFile(p), [bridge]);
+  // Host, 2026-12-22: the editor's door to a file no tree lists. The chooser belongs to the
+  // OS, asked through the main process, and what comes back is the same absolute path a
+  // click in a tree hands over. Read once: the channel is on `window.emrg` from load on.
+  const pickFile = useMemo(() => {
+    const ask = wsBridge()?.pickFile;
+    return ask ? () => ask() : undefined;
+  }, []);
   // The editor's tabs are opened from the session column's trees, so this column needs a
   // handle on the panel that owns them (issue #3068).
   const editorRef = useRef<EditorPanelHandle | null>(null);
@@ -1716,6 +1730,7 @@ export function Shell() {
                 loadOfficePdf={loadOfficePdf}
                 saveFile={saveFile}
                 statFile={statFile}
+                pickFile={pickFile}
                 // Annotations made on the text in the editor fill the input box (host,
                 // 2026-12-18) — the same door the transcript's batch and a page's batch use.
                 onAnnotateSend={(text) => {

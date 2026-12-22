@@ -1437,6 +1437,40 @@ button.conn-chip.model-chip.own {
   background: var(--bg-panel);
 }
 
+/* The strip and the one button beside it that opens a file no tree lists (host, 2026-12-22).
+   The button sits outside the strip's horizontal scroll, so ten tabs cannot scroll the door
+   out of sight, and the strip keeps the width it had. */
+.editor-tabbar {
+  display: flex;
+  align-items: stretch;
+  height: 30px;
+  flex: none;
+  min-width: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.editor-tabbar .editor-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: auto;
+  border-bottom: none;
+}
+
+.editor-open-any {
+  flex: none;
+  padding: 0 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.editor-open-any:hover {
+  color: var(--accent);
+}
+
 .editor-tabs {
   display: flex;
   align-items: stretch;

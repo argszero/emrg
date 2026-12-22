@@ -176,6 +176,15 @@ export function TranscriptView({
   // 位置记录归调用方（切页时本组件会卸载，见 `scrollMemory` 的注释）；不传时自持一份
   const ownMemoryRef = useRef<ScrollMemory>(new Map());
   const memoryRef = scrollMemory ?? ownMemoryRef;
+  /**
+   * 一次还没结束的位置恢复（issue #3024 的回归）。切回一条会话时，每条已完成回复的正文还
+   * 只是 `MarkdownText` 的纯文本兜底 —— 它是 `useEffect` 里异步解析出 HTML 才换上去的，
+   * 所以恢复那一瞬量到的 `scrollHeight` 比最终高度小一截。恢复只写一遍、还按当时的高度
+   * `Math.min` 夹住，位置就落在短文档上；正文随后长出来，再没有任何人把它放回记录的那一处，
+   * 读者看到的就是「跳到了中间」。所以恢复留一个待定标记：高度还在变时按记录值重写，
+   * 高度连续两次观察不变、读者动手、或补底，才把它清掉。
+   */
+  const restoreRef = useRef<{ sid: string; scrollTop: number; lastHeight: number } | null>(null);
 
   /** 把当前视口写进这条会话那一格（清单第 6 条：按会话分开，不是全局一个值）。 */
   const rememberPosition = useCallback(
@@ -203,6 +212,8 @@ export function TranscriptView({
   // 此刻的离底距离更新跟随。读者滚动的起点是输入事件，不是位置变化，所以开关由输入驱动。
   const markUserInput = useCallback((): void => {
     lastUserInputAt.current = Date.now();
+    // 读者动手了：这次恢复到此为止，位置归他（之后再长的内容不许把他拉回去）。
+    restoreRef.current = null;
     // 读者一动手，上一次补底留下的回声凭证立即作废：否则读者恰好停在那个位置上时（刚挂载
     // 完补底写的是 0，而「滚到顶」也是 0），他这一次真正的滚动会被当成回声吞掉。
     lastPadRef.current = null;
@@ -221,6 +232,8 @@ export function TranscriptView({
    */
   const padToBottom = useCallback(
     (el: HTMLDivElement) => {
+      // 补底是「回到底部」这一下的动作，恢复到此为止。
+      restoreRef.current = null;
       el.scrollTop = el.scrollHeight;
       if (!isAtBottom(el)) el.scrollTop = el.scrollHeight;
       lastPadRef.current = { top: el.scrollTop, at: Date.now() };
@@ -230,6 +243,22 @@ export function TranscriptView({
     },
     [rememberPosition],
   );
+
+  /**
+   * 待定恢复的每一次落位：按记录值夹进当前可滚范围后写回去，并看高度是否已经稳定。
+   * 高度连续两次观察不变 → 正文不再长了，恢复结束（`lastHeight` 初值 -1，所以挂载那一次
+   * 只记高度、不清标记）。返回是否仍处在恢复中。
+   */
+  const applyRestore = useCallback((el: HTMLDivElement): boolean => {
+    const p = restoreRef.current;
+    if (!p) return false;
+    const target = Math.min(Math.max(p.scrollTop, 0), Math.max(el.scrollHeight - el.clientHeight, 0));
+    if (el.scrollTop !== target) el.scrollTop = target;
+    const h = el.scrollHeight;
+    if (h === p.lastHeight) restoreRef.current = null;
+    else p.lastHeight = h;
+    return true;
+  }, []);
 
   // 输入监听：滚轮、触控板、键盘翻页、落在滚动条上的按下。capture 是为了连子元素上发生的
   // 输入一起看到；`pointerup` 挂在 document 上，因为松手可能落在视口之外。
@@ -276,6 +305,14 @@ export function TranscriptView({
         lastPadRef.current = null;
         return;
       }
+      if (restoreRef.current) {
+        if (!userDriven()) {
+          // 正文还在长出来（markdown 落地、图片解码）：位置按记录值重写，剩下的一概不做。
+          applyRestore(el);
+          return;
+        }
+        restoreRef.current = null;
+      }
       if (userDriven()) {
         // 读者真的滚了：跟随与否按此刻的离底距离定（读者可感知的行为一点没变）。
         updateAutoScroll(el);
@@ -292,7 +329,7 @@ export function TranscriptView({
     };
     el.addEventListener("scroll", onScroll, { capture: true });
     return () => el.removeEventListener("scroll", onScroll, { capture: true });
-  }, [updateAutoScroll, userDriven, padToBottom, hasMore, loading, onLoadOlder]);
+  }, [updateAutoScroll, userDriven, padToBottom, applyRestore, hasMore, loading, onLoadOlder]);
 
   // ── 代码块复制按钮（issue #3037） ──
   // 挂在 `transcript-view` 这个长期存在的滚动容器上，而不是逐个按钮：块投影每帧重写尾部
@@ -318,13 +355,15 @@ export function TranscriptView({
     if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
       // 高度变了而一个 scroll 事件都没有（图片解码、文字重新折行、工具组表头刷新）：
+      // 恢复还没结束就把记录的那一处写回去（正文刚长出到最终高度，见 `restoreRef`）；
       // 跟随中补到新的底部；不跟随就把视口留在读者正在读的地方（清单第 2、4 条）。
+      if (applyRestore(el)) return;
       if (autoScrollRef.current) padToBottom(el);
     });
     ro.observe(el);
     if (content) ro.observe(content);
     return () => ro.disconnect();
-  }, [padToBottom]);
+  }, [padToBottom, applyRestore]);
 
   // 新消息 append/流入 → 若 autoScroll 为 true 则滚到底。这一件事订阅的是每次变更都动的
   // `getVersion`（流式文本是原地 append 进已有段，结构不变），所以它住在独立的
@@ -382,12 +421,20 @@ export function TranscriptView({
       if (rec) {
         // 内容变短时记下的偏移可能超出新高度，夹回可滚动范围（浏览器自己也会夹，
         // 但上面那句「判定与恢复用同一个值」不该依赖浏览器的夹取）。
-        el.scrollTop = Math.min(Math.max(rec.scrollTop, 0), Math.max(el.scrollHeight - el.clientHeight, 0));
         autoScrollRef.current = rec.following;
+        if (rec.following) {
+          restoreRef.current = null;
+          el.scrollTop = Math.min(Math.max(rec.scrollTop, 0), Math.max(el.scrollHeight - el.clientHeight, 0));
+        } else {
+          // 不在跟随：这一写只是第一次落位，正文长出来还要再写回去（见 `restoreRef`）。
+          restoreRef.current = { sid: sidKey, scrollTop: rec.scrollTop, lastHeight: -1 };
+          applyRestore(el);
+        }
         setAtBottom(isAtBottom(el));
       } else {
         // 从没打开过的会话：贴底并跟随（清单第 8 条）。padToBottom 一并置跟随、清按钮、
         // 记位置，并留下这次写入的位置与时刻。
+        restoreRef.current = null;
         padToBottom(el);
       }
     } else if (prepends !== lastPrependRef.current) {
@@ -399,7 +446,7 @@ export function TranscriptView({
         updateAutoScroll(el);
       }
     }
-  }, [structureVersion, prepends, sidKey, updateAutoScroll]);
+  }, [structureVersion, prepends, sidKey, updateAutoScroll, applyRestore]);
 
   return (
     // 外层不动、内层滚（issue #3024 清单第 1 条）：按钮此前画在滚动容器内部，`position:

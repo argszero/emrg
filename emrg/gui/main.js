@@ -2448,6 +2448,14 @@ function main() {
       const res = await dialog.showOpenDialog(win, { properties });
       return res.canceled ? null : (res.filePaths[0] ?? null);
     });
+
+    // 宿主 2026-12-22：文件编辑器要能打开任意一个文件，包括任何树都不列的那些。这个通道
+    // 只负责「选」——对话框交给系统，回来的是一条绝对路径；读哪一条、开成哪个标签由编辑器
+    // 决定，走的是文件树交路径时同一条路。
+    ipcMain.handle("emrg:pickFile", async () => {
+      const res = await dialog.showOpenDialog(win, { properties: ["openFile"] });
+      return res.canceled ? null : (res.filePaths[0] ?? null);
+    });
   }
 
   // ── daemon 生命周期（P2：connManager 为 daemon 唯一 owner）──────────

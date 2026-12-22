@@ -57,6 +57,8 @@ interface PanelOptions {
   onAnnotateSend?: (text: string) => void;
   /** The bytes a preview draws; a spreadsheet, a document or a picture reads them this way. */
   loadBytes?: (path: string) => Promise<{ bytes: Uint8Array; size: number | null } | null>;
+  /** The system's own chooser, answering one absolute path (host, 2026-12-22). */
+  pickFile?: () => Promise<string | null>;
 }
 
 function renderPanel(options: PanelOptions = {}) {
@@ -95,6 +97,7 @@ function renderPanel(options: PanelOptions = {}) {
         saveFile={saveFile}
         statFile={statFile}
         loadBytes={options.loadBytes}
+        pickFile={options.pickFile}
         onAnnotateSend={options.onAnnotateSend}
       />
     </I18nProvider>,
@@ -1433,5 +1436,48 @@ describe("视频上的批注（宿主 2026-12-21）", () => {
     expect(text).toContain("/p/emrg/demo.mp4");
     expect(text).toContain("t=12.3s");
     expect(text).toContain("freeze here");
+  });
+});
+
+describe("EditorPanel opens a file no tree lists (host, 2026-12-22)", () => {
+  const PICKED = "/Users/argszero/.emrg/global/tasks.yml";
+
+  it("系统选择器给的绝对路径开成一个钉住的标签，面包屑从它的目录读起", async () => {
+    const pickFile = vi.fn(async () => PICKED);
+    const { loadFile } = renderPanel({ pickFile });
+    fireEvent.click(screen.getByTestId("editor-open-any"));
+    await waitFor(() => expect(screen.getAllByTestId("editor-tab")).toHaveLength(1));
+    const tab = screen.getByTestId("editor-tab");
+    expect(tab).toHaveAttribute("data-path", PICKED);
+    // 钉住：预览标签会被下一次点树里的文件顶掉，而这个文件是宿主亲手选的
+    expect(tab).toHaveAttribute("data-preview", "false");
+    expect(loadFile.mock.calls[0][0]).toBe(PICKED);
+    // 根是这个文件自己的目录，所以面包屑不把开头的 `/` 丢掉
+    expect(screen.getByTestId("editor-breadcrumb")).toHaveTextContent(PICKED);
+  });
+
+  it("选择器被关掉时什么都不开，也不说哪里出错", async () => {
+    const pickFile = vi.fn(async () => null);
+    renderPanel({ pickFile });
+    fireEvent.click(screen.getByTestId("editor-open-any"));
+    await waitFor(() => expect(pickFile).toHaveBeenCalled());
+    expect(screen.queryAllByTestId("editor-tab")).toHaveLength(0);
+    expect(screen.queryByTestId("editor-open-failed")).toBeNull();
+  });
+
+  it("选择器自己打不开时说一句，且不留半个标签", async () => {
+    const pickFile = vi.fn(async () => {
+      throw new Error("boom");
+    });
+    renderPanel({ pickFile });
+    fireEvent.click(screen.getByTestId("editor-open-any"));
+    const note = await screen.findByTestId("editor-open-failed");
+    expect(note.textContent).toContain("boom");
+    expect(screen.queryAllByTestId("editor-tab")).toHaveLength(0);
+  });
+
+  it("没有系统选择器通道时不画这个按钮", () => {
+    renderPanel();
+    expect(screen.queryByTestId("editor-open-any")).toBeNull();
   });
 });
