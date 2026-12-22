@@ -58,6 +58,28 @@ export type LoadDir = (
 ) => Promise<{ entries: TreeEntry[]; truncated: boolean } | null>;
 
 /**
+ * Which sentence a failed listing gets, from the daemon's own code.
+ *
+ * The code comes over the wire with the failure because the daemon's sentence is English,
+ * carries a path, and is the same string whatever went wrong. `null` means this build
+ * does not know the code and the daemon's own words stand rather than going blank.
+ */
+export function listFailureKey(code: string | null | undefined): string | null {
+  switch (code) {
+    case "path_not_absolute":
+      return "inspector.treeNotAbsolute";
+    case "not_found":
+      return "inspector.treeNotFound";
+    case "not_a_directory":
+      return "inspector.treeNotDirectory";
+    case "unreadable":
+      return "inspector.treeUnreadable";
+    default:
+      return null;
+  }
+}
+
+/**
  * A file row was clicked, with the absolute path and the root it hangs from (issue
  * #3068).
  *
@@ -302,12 +324,13 @@ export function FileTree({
           },
         }));
       } catch (e) {
+        const key = listFailureKey((e as { errorCode?: string | null } | null)?.errorCode);
         setDirs((d) => ({
           ...d,
           [dir]: {
             status: "error",
             entries: [],
-            error: e instanceof Error && e.message ? e.message : String(e),
+            error: key ? t(key) : e instanceof Error && e.message ? e.message : String(e),
             truncated: false,
           },
         }));

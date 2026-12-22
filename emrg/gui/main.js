@@ -1430,8 +1430,16 @@ function main() {
       const { sid, conn } = fileConnFor(origin);
       const payload = { path: p.trim(), ...(sid ? { session_id: sid } : {}) };
       const frame = await conn.sendCommandAndWait("list_files", payload, 10000);
-      if (frame.error) throw new Error(frame.error);
-      return { entries: frame.entries || [], truncated: !!frame.truncated };
+      // A failed listing is **data here, not a throw**, for the reason readFile's own note
+      // gives: `ipcRenderer.invoke` rebuilds an Error from its message alone, so a code
+      // attached to one does not survive — and the code is what lets the tree name the
+      // failure instead of reprinting this frame's text.
+      return {
+        entries: frame.entries || [],
+        truncated: !!frame.truncated,
+        error: frame.error || null,
+        errorCode: frame.error_code || null,
+      };
     });
 
     // issue #3026：右栏两个文件树的两个根。agent 根 = 该会话所属 agent 的工作目录；
@@ -1466,7 +1474,10 @@ function main() {
           };
           if (roots.agentRoot || roots.sessionRoot) remoteRoots.set(sessionId, roots);
           else remoteRoots.delete(sessionId);
-          return roots;
+          // The origin travels back with the roots. It is what the trees attach to every
+          // directory read and every file they open; without it a remote path is asked of
+          // this machine, where it does not exist.
+          return { ...roots, origin };
         } catch (e) {
           logger.warn(`[gui] session_roots failed sid=${sessionId}: ${e.message}`);
           return { agentRoot: null, sessionRoot: null, origin };

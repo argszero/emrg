@@ -908,7 +908,12 @@ export interface DaemonBridgeDeps {
      * name, dotfiles included, with a `truncated` flag and a readable error — so the
      * inspector's trees ask rather than walking anything themselves (issue #3026).
      */
-    listFiles?(p: { path: string; origin?: string | null }): Promise<{ entries?: unknown[]; truncated?: boolean }>;
+    listFiles?(p: { path: string; origin?: string | null }): Promise<{
+      entries?: unknown[];
+      truncated?: boolean;
+      error?: string | null;
+      errorCode?: string | null;
+    }>;
     /**
      * Read one file's text (preload.readFile；未接线时为 undefined）。
      *
@@ -950,6 +955,8 @@ export interface DaemonBridgeDeps {
       content: string;
       sessionId: string;
       cwd?: string;
+      /** Absent or `null` = this machine; `remote|<sid>` = the machine behind `<sid>`. */
+      origin?: string | null;
     }): Promise<{ mtime?: number | null; size?: number | null }>;
     /**
      * The two roots the inspector's trees hang from (preload.sessionRoots；未接线时为
@@ -958,7 +965,12 @@ export interface DaemonBridgeDeps {
      */
     sessionRoots?(p: {
       sessionId: string;
-    }): Promise<{ agentRoot?: string | null; sessionRoot?: string | null }>;
+    }): Promise<{
+      agentRoot?: string | null;
+      sessionRoot?: string | null;
+      /** `remote|<sid>` when the roots are another machine's; absent = this one. */
+      origin?: string | null;
+    }>;
   };
   transcript: TranscriptStore;
   t?: TranslateFn;
@@ -1162,6 +1174,7 @@ export interface DaemonBridge {
     path: string,
     content: string,
     sid: string,
+    origin?: string | null,
   ): Promise<{ mtime: number | null; size: number | null } | null>;
   /**
    * The two roots the inspector's trees hang from, for one session.
@@ -1171,7 +1184,12 @@ export interface DaemonBridge {
    * session's working directory either; the trees then ask for a session rather than
    * rooting at a guess.
    */
-  sessionRoots(sid: string | null): Promise<{ agentRoot: string | null; sessionRoot: string | null } | null>;
+  sessionRoots(sid: string | null): Promise<{
+    agentRoot: string | null;
+    sessionRoot: string | null;
+    /** The machine those roots live on: `null` here, `remote|<sid>` on another one. */
+    origin: string | null;
+  } | null>;
 }
 
 export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
@@ -2337,6 +2355,15 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
   ): Promise<{ entries: TreeEntry[]; truncated: boolean } | null> {
     if (!emrg.listFiles) return null;
     const answer = await emrg.listFiles(filePayload(p, origin));
+    // The channel hands a failed listing back as data — an `errorCode` on a thrown Error
+    // does not survive the IPC boundary. Throwing it again *here* keeps the tree's
+    // contract (a listing that failed throws) while carrying the code the tree turns into
+    // a sentence, exactly as `readFile` does below.
+    if (answer?.error) {
+      const failure = new Error(answer.error) as Error & { errorCode?: string | null };
+      failure.errorCode = answer.errorCode ?? null;
+      throw failure;
+    }
     return {
       entries: Array.isArray(answer?.entries) ? (answer.entries as TreeEntry[]) : [],
       truncated: !!answer?.truncated,
@@ -2451,9 +2478,10 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     p: string,
     content: string,
     sid: string,
+    origin?: string | null,
   ): Promise<{ mtime: number | null; size: number | null } | null> {
     if (!emrg.writeFile) return null;
-    const answer = await emrg.writeFile({ path: p, content, sessionId: sid });
+    const answer = await emrg.writeFile({ ...filePayload(p, origin), content, sessionId: sid });
     return {
       mtime: typeof answer?.mtime === "number" ? answer.mtime : null,
       size: typeof answer?.size === "number" ? answer.size : null,
@@ -2461,13 +2489,21 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
   }
 
   /** The two roots for one session; `null` = nothing was measured. */
-  async function sessionRoots(
-    sid: string | null,
-  ): Promise<{ agentRoot: string | null; sessionRoot: string | null } | null> {
+  async function sessionRoots(sid: string | null): Promise<{
+    agentRoot: string | null;
+    sessionRoot: string | null;
+    origin: string | null;
+  } | null> {
     if (!sid || !emrg.sessionRoots) return null;
     const answer = await emrg.sessionRoots({ sessionId: sid });
     const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
-    return { agentRoot: str(answer?.agentRoot), sessionRoot: str(answer?.sessionRoot) };
+    return {
+      agentRoot: str(answer?.agentRoot),
+      sessionRoot: str(answer?.sessionRoot),
+      // The machine, kept rather than dropped: a root read without its origin is a path
+      // asked of the wrong computer (host, 2026-12-19).
+      origin: str(answer?.origin),
+    };
   }
 
   function notePromptSubmitted(sid: string | null, text: string): void {

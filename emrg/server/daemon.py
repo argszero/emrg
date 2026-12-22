@@ -10305,12 +10305,18 @@ class EmrgServer:
         Returns {"type": "files_list", path, entries: [{name, path, type}],
         truncated?} — fields deliberately limited to name/type/path (no
         size/mtime: per-entry stat is expensive on 5000-entry directories).
+
+        A failure answers {"type": "files_list", error, error_code}. The code is what
+        lets a client say which failure this is in its own words instead of reprinting
+        this machine's sentence — `read_file` and `read_file_bytes` carry theirs for the
+        same reason.
         """
         raw = Path(path_str).expanduser()
         if not raw.is_absolute():
             await self._send(ws, {
                 "type": "files_list",
                 "error": "path must be absolute",
+                "error_code": "path_not_absolute",
             })
             return
         path = raw.resolve()
@@ -10319,12 +10325,14 @@ class EmrgServer:
                 await self._send(ws, {
                     "type": "files_list",
                     "error": f"path not found: {path}",
+                    "error_code": "not_found",
                 })
                 return
             if not path.is_dir():
                 await self._send(ws, {
                     "type": "files_list",
                     "error": f"not a directory: {path}",
+                    "error_code": "not_a_directory",
                 })
                 return
             entries = sorted(
@@ -10354,6 +10362,7 @@ class EmrgServer:
             await self._send(ws, {
                 "type": "files_list",
                 "error": f"cannot list directory: {exc}",
+                "error_code": "unreadable",
             })
 
     # 一整份文件的字节（PDF / xlsx / docx 预览用，宿主 2026-12-18）：base64 分片回去。

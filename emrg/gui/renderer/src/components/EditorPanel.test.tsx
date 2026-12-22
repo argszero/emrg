@@ -369,7 +369,7 @@ describe("EditorPanel as an editor (rant 2026-11-20T18:01:52)", () => {
     pressSave();
     await waitFor(() => expect(saveFile).toHaveBeenCalledTimes(1));
     // 写的是改完的全文、写回的是这个文件、会话 id 一起交上去
-    expect(saveFile).toHaveBeenCalledWith("/p/emrg/a.txt", "alpha\nbeta\ngammaX", "s1");
+    expect(saveFile).toHaveBeenCalledWith("/p/emrg/a.txt", "alpha\nbeta\ngammaX", "s1", null);
     await waitFor(() =>
       expect(screen.getByTestId("editor-tab")).toHaveAttribute("data-dirty", "false"),
     );
@@ -1479,5 +1479,20 @@ describe("EditorPanel opens a file no tree lists (host, 2026-12-22)", () => {
   it("没有系统选择器通道时不画这个按钮", () => {
     renderPanel();
     expect(screen.queryByTestId("editor-open-any")).toBeNull();
+  });
+});
+
+describe("EditorPanel carries the tab's machine (host, 2026-12-23)", () => {
+  it("标签带着 origin：读文件、问状态、写回去都问那一台机器", async () => {
+    const { ref, loadFile, statFile, saveFile } = renderPanel();
+    const origin = "remote|mbp|s1";
+    act(() => ref.current?.openFile({ path: "/p/emrg/a.txt", root: "/p/emrg", preview: false, origin }));
+    await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
+    expect(loadFile).toHaveBeenCalledWith("/p/emrg/a.txt", undefined, origin);
+    expect(statFile).toHaveBeenCalledWith("/p/emrg/a.txt", origin);
+    typeInto("X");
+    pressSave();
+    await waitFor(() => expect(saveFile).toHaveBeenCalledTimes(1));
+    expect(saveFile).toHaveBeenCalledWith("/p/emrg/a.txt", "alpha\nbeta\ngammaX", "s1", origin);
   });
 });

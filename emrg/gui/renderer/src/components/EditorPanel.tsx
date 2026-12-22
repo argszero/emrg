@@ -132,24 +132,39 @@ export interface ReadWindow {
   lineLimit?: number;
 }
 
-/** Read one file, or one page of it; `null` = this build cannot read files, or the read failed. */
-export type LoadFile = (path: string, window?: ReadWindow) => Promise<FileContent | null>;
+/**
+ * Read one file, or one page of it; `null` = this build cannot read files, or the read
+ * failed. The trailing argument is the machine the file lives on: `null` or absent is
+ * this computer, `remote|<sid>` is another one (host, 2026-12-19).
+ */
+export type LoadFile = (
+  path: string,
+  window?: ReadWindow,
+  origin?: string | null,
+) => Promise<FileContent | null>;
 
 /** Write one file; `null` = this build cannot write, and a refusal throws with its reason. */
 export type SaveFile = (
   path: string,
   content: string,
   sid: string,
+  origin?: string | null,
 ) => Promise<{ mtime: number | null; size: number | null } | null>;
 
 /** Ask whether a file moved on disk; `null` = this build has no probe. */
 export type StatFile = (
   path: string,
+  origin?: string | null,
 ) => Promise<{ exists: boolean; mtime: number | null; size: number | null } | null>;
 
 export interface EditorPanelHandle {
   /** Open a file in this panel: focus it, or open it as a preview / pinned tab. */
-  openFile(req: { path: string; root: string; preview: boolean }): void;
+  openFile(req: {
+    path: string;
+    root: string;
+    preview: boolean;
+    origin?: string | null;
+  }): void;
 }
 
 export interface EditorPanelProps {
@@ -447,6 +462,12 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   }, [pickFile, t]);
 
   const activeFile = state.tabs.find((tab) => tab.id === state.active) ?? null;
+  // Which machine a path's tab belongs to. Every read below asks it, so a file opened out of
+  // another machine's tree is read there rather than at a same-named path on this one.
+  const originOf = useCallback(
+    (path: string): string | null => state.tabs.find((tab) => tab.path === path)?.origin ?? null,
+    [state.tabs],
+  );
   const display = useMemo(() => prefs.current.get(sid), [sid, prefsTick]);
 
   /** The text this path's editor shows: the buffer if it has one, else the snapshot. */
@@ -664,7 +685,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       let stamp: DiskStamp = { mtime: null, size: null };
       if (statFile) {
         try {
-          const probed = await statFile(path);
+          const probed = await statFile(path, originOf(path));
           if (probed) stamp = { exists: probed.exists, mtime: probed.mtime, size: probed.size };
         } catch {
           /* an unmeasurable probe is not a change, and not a load failure either */
@@ -673,7 +694,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       setDocs((prev) => ({ ...prev, [path]: { content, stamp, reason, startLine } }));
       if (content) setBuffers((prev) => ({ ...prev, [path]: content.content }));
     },
-    [statFile],
+    [statFile, originOf],
   );
 
   // Read the active file once per path. The panel asks the daemon rather than reading
@@ -700,7 +721,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       let answer: FileContent | null = null;
       let reason: string | null = null;
       try {
-        answer = await loadFile(path);
+        answer = await loadFile(path, undefined, originOf(path));
       } catch (error) {
         // The reason is the whole point. This catch used to drop it into `null`, so a
         // file too large, a path that does not exist, a directory and a FIFO all drew the
@@ -714,7 +735,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     return () => {
       cancelled = true;
     };
-  }, [activeFile, loadFile, recordRead]);
+  }, [activeFile, loadFile, recordRead, originOf]);
 
   /** How many lines one path's buffer holds — the span a page covers. */
   const linesIn = useCallback((path: string): number => {
@@ -743,13 +764,13 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     if (!path || !loadFile) return;
     const from = (docsRef.current[path]?.startLine ?? 1) + linesIn(path);
     try {
-      const page = await loadFile(path, { startLine: from, lineLimit: PAGE_LINES });
+      const page = await loadFile(path, { startLine: from, lineLimit: PAGE_LINES }, originOf(path));
       await recordRead(path, page, null, from);
     } catch (error) {
       const reason = (error as { errorCode?: string | null } | null)?.errorCode ?? null;
       await recordRead(path, null, reason, from);
     }
-  }, [activeFile?.path, loadFile, recordRead, linesIn]);
+  }, [activeFile?.path, loadFile, recordRead, linesIn, originOf]);
 
   /**
    * Save one path.
@@ -768,7 +789,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
         return false;
       }
       try {
-        const written = await saveFile(path, text, sid);
+        const written = await saveFile(path, text, sid, originOf(path));
         setDocs((prev) => {
           const current = prev[path];
           if (!current?.content) return prev;
@@ -799,7 +820,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
         return false;
       }
     },
-    [saveFile, sid, t],
+    [saveFile, sid, t, originOf],
   );
 
   /**
@@ -814,7 +835,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       if (!statFile) return;
       let probed: DiskStamp | null = null;
       try {
-        const answer = await statFile(path);
+        const answer = await statFile(path, originOf(path));
         probed = answer
           ? { exists: answer.exists, mtime: answer.mtime, size: answer.size }
           : null;
@@ -834,7 +855,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       let reread: FileContent | null = null;
       const from = docsRef.current[path]?.startLine ?? 1;
       try {
-        reread = loadFile ? await loadFile(path, windowFor(path)) : null;
+        reread = loadFile ? await loadFile(path, windowFor(path), originOf(path)) : null;
       } catch {
         reread = null;
       }
@@ -844,7 +865,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       scrollByTab.current.set(path, top);
       editorApi.current?.setScrollTop(top);
     },
-    [statFile, loadFile, recordRead],
+    [statFile, loadFile, recordRead, originOf],
   );
 
   // Probe when a tab becomes active, and when the window regains focus — the two moments a
@@ -878,7 +899,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       let reread: FileContent | null = null;
       const from = docsRef.current[path]?.startLine ?? 1;
       try {
-        reread = loadFile ? await loadFile(path, windowFor(path)) : null;
+        reread = loadFile ? await loadFile(path, windowFor(path), originOf(path)) : null;
       } catch {
         reread = null;
       }
@@ -887,7 +908,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       editorApi.current?.setScrollTop(top);
       setConflict((prev) => (prev?.path === path ? null : prev));
     },
-    [loadFile, recordRead],
+    [loadFile, recordRead, originOf],
   );
 
   /**
@@ -1703,6 +1724,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
           <DocumentPreview
             path={activeFile.path}
             kind={previewKind}
+            origin={activeFile.origin}
             loadBytes={loadBytes}
             loadPdf={loadOfficePdf}
             annoOn={(previewKind === "sheet" || previewKind === "image" || previewKind === "video") && annoOn}
