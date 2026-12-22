@@ -545,6 +545,44 @@ def with_content_risk_hint(message: str) -> str:
     return message + CONTENT_RISK_HINT
 
 
+def usage_record(usage: dict | None) -> dict | None:
+    """The one shape a provider's ``usage`` object is stored in.
+
+    Both the streaming and the non-streaming call fill their record from here,
+    so the two paths cannot drift. The non-streaming call recorded no usage at
+    all, which is why 32 of 32 compact responses carried nothing and their
+    cache hit rate could not be read out of llm.jsonl (measured 2026-12-22).
+    """
+    if not usage:
+        return None
+    # reasoning_tokens may sit at the top level or nested under
+    # completion_tokens_details (rant 2026-08-18T09:43:23)
+    reasoning_tokens = (
+        usage.get("reasoning_tokens")
+        if usage.get("reasoning_tokens") is not None
+        else (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+    )
+    # cache_hit_tokens: DeepSeek native `prompt_cache_hit_tokens`
+    # (top level) or OpenAI-compatible `prompt_tokens_details.cached_tokens`
+    # (nested) — same dual-location pattern as reasoning_tokens
+    # (rant 2026-08-23T09:17:14, LLM usage cache hit/miss visibility).
+    # Omitted when the API does not report caching, so non-cache
+    # endpoints keep the exact same record shape (no new fields).
+    cache_hit_tokens = (
+        usage.get("prompt_cache_hit_tokens")
+        if usage.get("prompt_cache_hit_tokens") is not None
+        else (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+    )
+    out = {
+        "prompt_tokens": usage.get("prompt_tokens"),
+        "completion_tokens": usage.get("completion_tokens"),
+        "reasoning_tokens": reasoning_tokens,
+    }
+    if cache_hit_tokens is not None:
+        out["cache_hit_tokens"] = cache_hit_tokens
+    return out
+
+
 class LlmClient:
     """Async LLM client with tool calling and multi-turn streaming support."""
 
@@ -798,6 +836,14 @@ class LlmClient:
                         "empty content and no tool calls) — an empty string is "
                         "not a summary, a title or a reflection"
                     )
+                # The caller reads status, headers and payload off its own
+                # exchange dict; usage and finish_reason ride there too (host,
+                # 2026-12-22: 「先添加日志，记录完整」). Without this a compact —
+                # the one call that resends the whole history — recorded no
+                # token count at all.
+                if exchange is not None:
+                    exchange["usage"] = usage_record(data.get("usage"))
+                    exchange["finish_reason"] = choice.get("finish_reason")
                 return message
 
             text = resp.text[:500]
@@ -1080,36 +1126,7 @@ class LlmClient:
                             ]
 
                         # Capture usage from chunk (may appear in any chunk or only in final)
-                        usage = chunk.get("usage")
-                        # reasoning_tokens may sit at the top level or nested under
-                        # completion_tokens_details (rant 2026-08-18T09:43:23)
-                        reasoning_tokens = (
-                            usage.get("reasoning_tokens")
-                            if usage and usage.get("reasoning_tokens") is not None
-                            else (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
-                            if usage else None
-                        )
-                        # cache_hit_tokens: DeepSeek native `prompt_cache_hit_tokens`
-                        # (top level) or OpenAI-compatible `prompt_tokens_details.cached_tokens`
-                        # (nested) — same dual-location pattern as reasoning_tokens
-                        # (rant 2026-08-23T09:17:14, LLM usage cache hit/miss visibility).
-                        # Omitted when the API does not report caching, so non-cache
-                        # endpoints keep the exact same record shape (no new fields).
-                        cache_hit_tokens = (
-                            usage.get("prompt_cache_hit_tokens")
-                            if usage and usage.get("prompt_cache_hit_tokens") is not None
-                            else (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
-                            if usage else None
-                        )
-                        usage_out: dict | None = None
-                        if usage:
-                            usage_out = {
-                                "prompt_tokens": usage.get("prompt_tokens"),
-                                "completion_tokens": usage.get("completion_tokens"),
-                                "reasoning_tokens": reasoning_tokens,
-                            }
-                            if cache_hit_tokens is not None:
-                                usage_out["cache_hit_tokens"] = cache_hit_tokens
+                        usage_out = usage_record(chunk.get("usage"))
 
                         # The provider refused the model's own output (rant
                         # 2026-09-28T16:58:08), decided BEFORE the yield so no

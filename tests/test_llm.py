@@ -1420,6 +1420,40 @@ def test_chat_content_filter_finish_recovers_on_the_next_rung(monkeypatch, clien
     )
 
 
+def test_chat_records_usage_and_finish_reason_on_the_exchange(client):
+    """A non-streaming call records its own usage (host, 2026-12-22).
+
+    Before this, an exchange carried payload, status and headers only, so a
+    compact — the one call that resends the whole history — wrote no token
+    count at all and its cache hit rate could not be read out of llm.jsonl
+    (32 of 32 compact responses carried no usage).
+    """
+    import asyncio
+    body = {
+        "choices": [{"message": {"content": "recovered"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 20,
+                  "prompt_cache_hit_tokens": 70},
+    }
+    client._client = _FakeHttpClient([_FakeResponse(200, json.dumps(body).encode())])
+
+    exchange: dict = {}
+    asyncio.run(client.chat([{"role": "user", "content": "hi"}], exchange=exchange))
+
+    assert exchange["usage"] == {
+        "prompt_tokens": 100, "completion_tokens": 20, "reasoning_tokens": None,
+        "cache_hit_tokens": 70,
+    }
+    assert exchange["finish_reason"] == "stop"
+
+    # A provider that reports no usage leaves the field empty rather than
+    # minting a zero-shaped one (an absent reading is not a zero).
+    plain = {"choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}]}
+    client._client = _FakeHttpClient([_FakeResponse(200, json.dumps(plain).encode())])
+    exchange2: dict = {}
+    asyncio.run(client.chat([{"role": "user", "content": "hi"}], exchange=exchange2))
+    assert exchange2["usage"] is None
+
+
 def test_the_content_filter_error_is_not_the_credential_free_advice(monkeypatch, client):
     """The two refusals are different failures and must not share a hint.
 

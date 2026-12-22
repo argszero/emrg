@@ -8011,13 +8011,24 @@ class EmrgServer:
             "compact": True,
             "payload": (exchange or {}).get("payload", {}),
         })
-        session.append_llm({
+        response_record: dict = {
             "type": "response",
             "content": summary,
             "compact": True,
             "http_status": (exchange or {}).get("status", 0),
             "response_headers": (exchange or {}).get("headers", {}),
-        })
+        }
+        # A compact now records its own usage (host, 2026-12-22: 「先添加日志，记录
+        # 完整」). Before this, 32 of 32 compact responses carried neither
+        # prompt_tokens nor cache_hit_tokens, so what a compact cost and whether
+        # the provider served it from cache could not be read out of llm.jsonl.
+        usage = (exchange or {}).get("usage")
+        if usage is not None:
+            response_record["usage"] = usage
+        finish_reason = (exchange or {}).get("finish_reason")
+        if finish_reason is not None:
+            response_record["finish_reason"] = finish_reason
+        session.append_llm(response_record)
         return summary
 
     async def _compact_with_fallback(

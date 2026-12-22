@@ -1324,6 +1324,70 @@ def test_compact_sends_one_call_when_the_history_fits():
     assert calls == []
 
 
+def test_the_compact_response_record_carries_the_usage_its_call_reported():
+    """A compact writes the token count its own call reported (host, 2026-12-22).
+
+    Measured before this: 32 of 32 compact responses in llm.jsonl carried no
+    usage, so neither what a compact cost nor whether the provider served it
+    from cache could be read back — a compact is the one call that resends the
+    whole history.
+    """
+    server = _make_server()
+    logged: list[dict] = []
+
+    class _Session:
+        session_id = "s_test"
+
+        def append_llm(self, record):
+            logged.append(record)
+
+    async def _chat(messages, tools=None, exchange=None):
+        exchange["status"] = 200
+        exchange["headers"] = {}
+        exchange["payload"] = {"model": "m"}
+        exchange["usage"] = {"prompt_tokens": 1200, "completion_tokens": 300,
+                             "reasoning_tokens": None, "cache_hit_tokens": 0}
+        exchange["finish_reason"] = "stop"
+        return {"role": "assistant", "content": "summary"}
+
+    server.llm.chat = _chat
+    out = asyncio.run(server._do_compact(_Session(), _records_of_chars(2, 5)))
+
+    assert out == "summary"
+    request, response = logged
+    assert request["type"] == "request" and request["compact"] is True
+    assert response["type"] == "response" and response["compact"] is True
+    assert response["usage"]["prompt_tokens"] == 1200
+    assert response["usage"]["cache_hit_tokens"] == 0
+    assert response["finish_reason"] == "stop"
+
+
+def test_a_compact_record_carries_no_usage_key_when_the_call_reported_none():
+    """An absent reading is not a zero: with no usage the record has no such
+    key at all, exactly as the provider left it."""
+    server = _make_server()
+    logged: list[dict] = []
+
+    class _Session:
+        session_id = "s_test"
+
+        def append_llm(self, record):
+            logged.append(record)
+
+    async def _chat(messages, tools=None, exchange=None):
+        exchange["status"] = 200
+        exchange["headers"] = {}
+        exchange["payload"] = {}
+        return {"role": "assistant", "content": "summary"}
+
+    server.llm.chat = _chat
+    asyncio.run(server._do_compact(_Session(), _records_of_chars(2, 5)))
+
+    _, response = logged
+    assert "usage" not in response
+    assert "finish_reason" not in response
+
+
 def test_compact_splits_before_sending_a_history_over_budget():
     """The single call is never attempted when the estimate exceeds the budget:
     that attempt is the 17.96 GB prefill the incident paid for."""
