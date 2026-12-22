@@ -1388,6 +1388,101 @@ describe("聊天区滚动（issue #3024）", () => {
     void vp2;
   });
 
+  it("切回来时正文还没长出来（markdown 异步落地）：高度变了仍回到离开时那一处", () => {
+    installMetrics();
+    const callbacks: Array<() => void> = [];
+    class FakeResizeObserver {
+      constructor(cb: () => void) {
+        callbacks.push(cb);
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+
+    const store = createTranscriptStore({ t: (k) => k });
+    store.addUserMessage("一条读了一半的长回复", "s1");
+    const memory: Memory = { current: new Map() };
+    const first = render(view(store, "s1", memory));
+    const viewport = first.container.querySelector(".transcript-view") as HTMLElement;
+    metricsTo(4000, 0);
+    metrics.scrollTop = 2600;
+    act(() => {
+      viewport.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+      viewport.dispatchEvent(new Event("scroll"));
+    });
+    expect(memory.current.get("s1")).toEqual({ scrollTop: 2600, following: false });
+
+    first.unmount(); // 切到会话 B
+    callbacks.length = 0;
+
+    // 切回 s1：此刻每条回复还只是纯文本兜底，文档只有 1800 那么高 → 2600 先被夹到可滚上限
+    metricsTo(1800, 1800);
+    render(view(store, "s1", memory));
+    expect(metrics.scrollTop).toBe(1400);
+
+    // markdown 落地：内容长到最终高度，仍然一个 scroll 事件都没有
+    metricsTo(4000, 1400);
+    act(() => {
+      callbacks.forEach((cb) => cb());
+    });
+    expect(metrics.scrollTop).toBe(2600);
+    // 高度不再变：恢复结束，位置仍留在记录的那一处
+    act(() => {
+      callbacks.forEach((cb) => cb());
+    });
+    expect(metrics.scrollTop).toBe(2600);
+  });
+
+  it("恢复未结束时读者自己滚动：位置归读者，之后内容长高不再把他拉回记录的那一处", () => {
+    installMetrics();
+    const callbacks: Array<() => void> = [];
+    class FakeResizeObserver {
+      constructor(cb: () => void) {
+        callbacks.push(cb);
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+
+    const store = createTranscriptStore({ t: (k) => k });
+    store.addUserMessage("一条读了一半的长回复", "s1");
+    const memory: Memory = { current: new Map() };
+    const first = render(view(store, "s1", memory));
+    const viewport = first.container.querySelector(".transcript-view") as HTMLElement;
+    metricsTo(4000, 0);
+    metrics.scrollTop = 2600;
+    act(() => {
+      viewport.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+      viewport.dispatchEvent(new Event("scroll"));
+    });
+    first.unmount();
+    callbacks.length = 0;
+
+    metricsTo(1800, 1800);
+    const second = render(view(store, "s1", memory));
+    const vp2 = second.container.querySelector(".transcript-view") as HTMLElement;
+    expect(metrics.scrollTop).toBe(1400);
+
+    // 恢复还没结束（正文仍在长），读者自己滚到了 900
+    metrics.scrollTop = 900;
+    act(() => {
+      vp2.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+      vp2.dispatchEvent(new Event("scroll"));
+    });
+    expect(memory.current.get("s1")).toEqual({ scrollTop: 900, following: false });
+
+    // 内容长到最终高度、观察回调到来：不许把读者拉回 2600
+    metricsTo(4000, 900);
+    act(() => {
+      callbacks.forEach((cb) => cb());
+    });
+    expect(metrics.scrollTop).toBe(900);
+  });
+
   /**
    * 跟随只由读者自己的输入关掉（issue #3046）。
    *
