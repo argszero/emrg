@@ -10,9 +10,9 @@ tag with the tagged **tree**, and `scripts/check-release-published.py` reads the
 release whose artifact carried an old version passed every gate this repository runs.
 
 The cost has a name. `packaging/build-runtime.sh:141` writes the artifacts' `version.txt`
-from the **built tree**, and `emrg/server/upgrade.py::UpgradeManager.tick` compares that
-installed file with `target.lstrip("v")`: a release whose name and product disagree
-re-triggers the upgrade session on every tick, forever, and no later release repairs it.
+from the **built tree**, and that file is the version the installed product reports (the
+daemon reads `~/.emrg/install/version.txt` at startup): a release whose name and product
+disagree ships an install announcing another version than its tag.
 
 What was hand-run before this existed, and got wrong
 ----------------------------------------------------
@@ -250,12 +250,12 @@ def test_the_published_payload_shape_reads_zero(payload: Path) -> None:
     assert proc.stdout.count("-> matches") >= 4
 
 
-def test_from_tag_strips_the_v_the_way_the_upgrade_chain_does(payload: Path) -> None:
+def test_from_tag_strips_the_v(payload: Path) -> None:
     """`--from-tag v0.3.13` and `0.3.13` are the same question.
 
-    `UpgradeManager.tick` compares `version.txt` with `target.lstrip("v")`; if this guard
-    and that code disagreed about what a tag means, the guard would be measuring a release
-    nobody can install -- the reason `check-release-tag.py` states for the same choice.
+    `version.txt` spells the version bare (`0.3.13`) while the tag spells it `v0.3.13`; a
+    guard that compared the two spellings verbatim would call every release a mismatch --
+    the reason `check-release-tag.py` states for the same choice.
     """
     fill_payload(payload)
     tagged = run_tool("--from-tag", f"v{GOOD}", str(payload / "version.txt"))
@@ -301,7 +301,7 @@ def test_a_bundle_whose_two_version_fields_disagree_is_a_fault(payload: Path) ->
 
 
 def test_a_stale_runtime_archive_is_a_fault(tmp_path: Path) -> None:
-    """The Linux tarball's `version.txt` is the field `UpgradeManager.tick` reads."""
+    """The Linux tarball's `version.txt` is the version the installed product reports."""
     stale = write_tar_gz(tmp_path / "EMRG-0.3.13-linux-x86_64.tar.gz", STALE)
     proc = run_tool(GOOD, str(stale))
     assert proc.returncode == 1, proc.stdout + proc.stderr
