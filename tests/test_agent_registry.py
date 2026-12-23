@@ -9,6 +9,7 @@ because a task resolves its directory by name.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -285,3 +286,101 @@ def test_the_upgrade_session_registers_nothing(tmp_path):
     server._get_or_create_session("an-upgrade-run", work, register=False)
 
     assert server._agents.entries() == []
+
+
+# ── the agent's own id: a_YYMMDD_HHMM_xxxxxxxx, created once ────────────────
+
+AID = re.compile(r"^a_\d{6}_\d{4}_[0-9a-f]{8}$")
+
+
+def _legacy_register(tmp_path: Path) -> AgentRegistry:
+    """A register as a daemon without the aid column wrote it: rows and no ids."""
+    reg = _registry(tmp_path)
+    reg.path.parent.mkdir(parents=True, exist_ok=True)
+    reg.path.write_text(
+        "- path: /tmp/one\n  name: one\n  last_active: '2026-10-01T10:00:00'\n"
+        "- path: /tmp/two\n  name: two\n  last_active: '2026-10-01T10:00:00'\n",
+        encoding="utf-8",
+    )
+    return reg
+
+
+def test_a_registered_directory_gets_an_id_of_its_own(tmp_path):
+    reg = _registry(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+
+    row = reg.for_dir(str(work))
+
+    assert AID.match(row["aid"]), f"not an agent id: {row['aid']!r}"
+    assert reg.entries()[0]["aid"] == row["aid"]
+
+
+def test_two_agents_are_never_given_one_id(tmp_path):
+    reg = _registry(tmp_path)
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+
+    reg.for_dir(str(one))
+    reg.for_dir(str(two))
+
+    ids = [row["aid"] for row in reg.entries()]
+    assert len(set(ids)) == 2, f"two agents share an id: {ids}"
+
+
+def test_ensure_ids_gives_every_row_written_before_the_column_one(tmp_path):
+    reg = _legacy_register(tmp_path)
+
+    assigned = reg.ensure_ids()
+
+    rows = reg.entries()
+    assert len(assigned) == 2
+    assert [row["aid"] for row in rows] == assigned, (
+        "the file must carry the ids this call reported"
+    )
+    assert all(AID.match(aid) for aid in assigned)
+    assert len(set(assigned)) == 2
+
+
+def test_ensure_ids_writes_nothing_the_second_time(tmp_path):
+    reg = _legacy_register(tmp_path)
+    reg.ensure_ids()
+    before = reg.path.read_text(encoding="utf-8")
+
+    assert reg.ensure_ids() == []
+    assert reg.path.read_text(encoding="utf-8") == before
+
+
+def test_an_id_already_given_is_never_changed(tmp_path):
+    reg = _registry(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    aid = reg.for_dir(str(work))["aid"]
+
+    reg.for_dir(str(work))  # the refresh path
+    reg.upsert("work", str(work))  # the move path
+    reg.ensure_ids()
+
+    assert reg.entries()[0]["aid"] == aid
+
+
+def test_a_write_does_not_invent_a_null_id_for_a_row_that_has_none(tmp_path):
+    reg = _legacy_register(tmp_path)
+
+    reg.for_dir("/tmp/one")  # a write that rewrites the whole register
+
+    text = reg.path.read_text(encoding="utf-8")
+    assert "aid: null" not in text and "aid:" not in text, (
+        "a row read without an aid must not come back with one invented for it"
+    )
+    assert "aid" not in reg.entries()[0]
+
+
+def test_a_register_that_cannot_be_read_gets_no_ids(tmp_path):
+    reg = _registry(tmp_path)
+    reg.path.parent.mkdir(parents=True, exist_ok=True)
+    reg.path.mkdir()  # a directory where the register belongs
+
+    assert reg.ensure_ids() == []
+    assert not reg.path.is_file()
