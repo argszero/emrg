@@ -82,29 +82,6 @@ def declared_tiers(source: str, *, filename: str = "<source>") -> list[tuple[int
     return found
 
 
-def _upgrade_task_request_keywords() -> set[str]:
-    """The keyword names of the ``TaskRequest(...)`` built by ``_run_upgrade_session``.
-
-    Read off the AST rather than by calling the method: the method creates a
-    session and runs a tool loop, and the auto-upgrade chain is a permanent red
-    line (MANIFESTO 第四条附则三). Nothing is executed here, so there is nothing to
-    isolate.
-    """
-    tree = ast.parse((SERVER_DIR / "daemon.py").read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        # `AsyncFunctionDef` does not subclass `FunctionDef`, and the method is
-        # `async def` — matching only the sync class finds nothing and would raise
-        # the "not found" error below on a file that is perfectly fine.
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "_run_upgrade_session":
-            for inner in ast.walk(node):
-                if isinstance(inner, ast.Call) and getattr(inner.func, "id", None) == "TaskRequest":
-                    return {kw.arg for kw in inner.keywords}
-            raise AssertionError(
-                "_run_upgrade_session no longer builds a TaskRequest — this guard is stale"
-            )
-    raise AssertionError("_run_upgrade_session not found in emrg/server/daemon.py")
-
-
 # --------------------------------------------------------------------------
 # Guard 1 — no server module declares a tier as a literal
 # --------------------------------------------------------------------------
@@ -151,14 +128,6 @@ def test_no_server_module_declares_a_sandbox_tier_literal() -> None:
         "the sandbox tier must be resolved from configuration (tasks.yml → "
         "scheduler._resolve_sandbox) or taken from the protocol field, not "
         "written into server code:\n  " + "\n  ".join(offenders)
-    )
-
-
-def test_the_upgrade_session_declares_no_tier() -> None:
-    """The call site that failed: its request carries no ``sandbox`` argument."""
-    assert "sandbox" not in _upgrade_task_request_keywords(), (
-        "the upgrade session must declare no tier — it is the one consumer that "
-        "writes outside its own cwd (rant 2026-09-23T21:46:12)"
     )
 
 

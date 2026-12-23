@@ -95,7 +95,6 @@ from emrg.mcp import McpManager, McpConfig, load_mcp_config
 from emrg.mcp.config import save_mcp_config
 from emrg.server import content_risk_probe
 from emrg.server import remote_config as config_service
-from emrg.server.upgrade import SESSION_ID as UPGRADE_SESSION_ID
 from emrg.server.tool_schedule import BATCH_NUM_PARAM, plan_batches
 from emrg.server.tool_types import ToolResult
 from emrg.server.usage_ledger import UsageLedger
@@ -131,15 +130,10 @@ from emrg.session import (
 #: nor the message declared one — the host's ruling B (2026-09-30T09:29).
 #:
 #: Deliberately *not* ``policy.DEFAULT_MODE``, and it must never become it: that
-#: constant stays ``danger-full-access``, pinned by ``tests/test_bash_v2_policy.py``
-#: and by the upgrade session's own pins. Silence carries two meanings here, by
-#: design. For an agent session nobody asked to confine, the host ruled the
-#: fail-safe is confinement. For the one session that must write outside its own
-#: cwd — the auto-upgrade — silence resolving to ``policy.DEFAULT_MODE`` is a
-#: *deployment* decision its consumer declared (rant 2026-09-23T21:46:12;
-#: confining it instead cost 23 attempts / 132 minutes / zero bytes written), so
-#: this default is applied only where a client's turn begins and never inside
-#: the injection rule that every path shares.
+#: constant stays ``danger-full-access``, pinned by ``tests/test_bash_v2_policy.py``.
+#: For an agent session nobody asked to confine, the host ruled the fail-safe is
+#: confinement, so this default is applied only where a client's turn begins and
+#: never inside the injection rule that every path shares.
 SESSION_DEFAULT_SANDBOX_MODE = "workspace-write"
 
 
@@ -153,22 +147,12 @@ def resolve_client_tier(session, req_sandbox: str | None = None) -> str:
 
     Called where a client's turn *begins* — the one place that knows the turn is
     a client's — rather than inside ``_inject_tool_arguments``, which the
-    scheduler's task turns and the upgrade session also pass through and whose
-    tiers must stay their own (a scheduled task keeps its ``tasks.yml`` tier).
-
-    The upgrade session is the one consumer that must write outside its own cwd,
-    and it declares no tier so silence means unconfined. When a client starts a
-    turn in it (the GUI's 「会话升级到 vX」 button sends a client task into
-    ``emrg-upgrade``), the request carries the sender's default tier; resolving
-    that would confine the upgrade to a workspace its job writes outside of.
-    So a session with no stored tier that is the upgrade session gets the same
-    no-tier default the daemon-triggered path runs at (issue #3451).
+    scheduler's task turns also pass through and whose tiers must stay their own
+    (a scheduled task keeps its ``tasks.yml`` tier).
     """
     stored = getattr(session, "sandbox", None)
     if stored:
         return stored
-    if getattr(session, "session_id", None) == UPGRADE_SESSION_ID:
-        return DEFAULT_SANDBOX_MODE
     return req_sandbox or SESSION_DEFAULT_SANDBOX_MODE
 
 # ── 日志脱敏（rant 2026-08-06T10:21:26）────────────────────────────
@@ -2385,9 +2369,7 @@ class EmrgServer:
                     # task prompt per cycle into the evolution session's recall list and
                     # rewrite that whole file on every append to do it. The producer
                     # says which it is (issue #2369's veto), and the absence of that
-                    # word is a client — the only other producer is the upgrade
-                    # session, which builds a `TaskRequest` and calls the tool loop
-                    # directly rather than sending a message.
+                    # word is a client.
                     if data.get("input_history", True):
                         session.append_input_history(req.prompt)
                     # Rant 2026-08-20T18:18: Ask/Auto modes removed — every
@@ -2422,8 +2404,8 @@ class EmrgServer:
                     # The turn's tier is the **session's** (rant 2026-09-30T09:30:16):
                     # resolved here, where the turn begins as a client's, and carried
                     # on the request the loop reads — the injection rule
-                    # (`_inject_tool_arguments`) is shared with the scheduler's turns
-                    # and the upgrade session, whose tiers must stay their own.
+                    # (`_inject_tool_arguments`) is shared with the scheduler's turns,
+                    # whose tiers must stay their own.
                     req.sandbox = resolve_client_tier(session, req.sandbox)
                     # Rant 2026-08-24T10:48:50: tag this task's context with the
                     # session label so the emrgd.log [session] column attributes
@@ -5249,7 +5231,7 @@ class EmrgServer:
         # Rant 2026-09-02T10:36:26：权威 turn 生命周期广播——started_at 为任务
         # 实际开始执行时刻（队列等待之后）。TUI/GUI 据此对齐各自计时（排队请求
         # 不再从发送时刻起算）；覆盖所有 turn 来源：TUI/GUI 请求、演化任务
-        # （定时任务会话）、upgrade 会话（都经此 locked 包装执行）。
+        # （定时任务会话）（都经此 locked 包装执行）。
         started_at = time.time()
         self._session_turn_started[session_id] = started_at
         # A new turn speaks for itself: the previous turn's terminal frame (or
@@ -5261,8 +5243,7 @@ class EmrgServer:
             "started_at": started_at,
             # The tier this turn actually runs at (rant 2026-09-30T09:30:16),
             # resolved by the caller that started it: a client's turn from its
-            # session, a scheduled task's from its record, the upgrade session's
-            # from its declared silence. It rides this frame so a client can show
+            # session, a scheduled task's from its record. It rides this frame so a client can show
             # the truth without asking — and so a session nobody has set a tier on
             # still shows the tier its turns are running at, rather than nothing.
             "sandbox": req.sandbox,
@@ -9419,8 +9400,8 @@ class EmrgServer:
     ) -> dict:
         """Start one delivered turn, or queue it, and answer what was started.
 
-        The daemon runs this turn with **no client attached** — the ability the
-        upgrade session and a scheduled task already use — so a message reaches a
+        The daemon runs this turn with **no client attached** — the ability a
+        scheduled task already uses — so a message reaches a
         conversation nobody has open, and its answer stays in that conversation
         whichever way the sender leaves. The turn is a task rather than an inline
         await: the sender is owed an acknowledgement now, and its own turn must not

@@ -25,10 +25,9 @@ from emrg import config as emrg_config
 
 MANIFEST = Path(__file__).resolve().parents[1] / "emrg" / "gui" / "config-fields.json"
 
-#: The four sections ``[llm] [update] [sandbox] [client]``, and the dataclass that owns each.
+
 SECTIONS = {
     "llm": emrg_config.LlmConfig,
-    "update": emrg_config.UpdateConfig,
     "sandbox": emrg_config.SandboxConfig,
     "client": emrg_config.ClientConfig,
 }

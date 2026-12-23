@@ -578,6 +578,17 @@ EOF
     # Windows 路径转义（iscc 需要 Windows 路径，但在 bash/msys 下用当前路径）
     echo "    iscc version: $("$ISCC" /? 2>&1 | head -1)"
     "$ISCC" "$STAGE/emrg.iss" >/dev/null
+    # 宿主 2026-12-23：GUI 的「下载 → 升级到 vX」按序停掉进程树、把这份 payload 解压回
+    # {app}、再重启 GUI —— 不再起升级会话。zip 的内容就是上面 [Files] 那棵目录树
+    # （runtime + emrg-gui/EMRG），解压到 install 目录即一个新版本。
+    FILES_ZIP="$DIST/artifacts/EMRG-$VERSION-windows-x64-files.zip"
+    if command -v cygpath >/dev/null 2>&1; then
+      FILES_ZIP_WIN="$(cygpath -m "$FILES_ZIP")"
+    else
+      FILES_ZIP_WIN="$FILES_ZIP"
+    fi
+    powershell -NoProfile -Command "Compress-Archive -Force -Path '$STAGE_WIN/payload/*' -DestinationPath '$FILES_ZIP_WIN'"
+    test -s "$FILES_ZIP"
     rm -rf "$STAGE"
     ;;
 
