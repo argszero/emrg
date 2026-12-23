@@ -55,7 +55,6 @@ function setup(
     latestRelease?: Record<string, unknown> | null;
     onOpenSession?: (sid: string) => void;
     onInstallFailed?: (text: string | null) => void;
-    onUpgradeInSession?: (version: string) => void;
   } = {},
 ) {
   const { bridge, calls } = mockEmrg(over);
@@ -66,7 +65,6 @@ function setup(
         evolutionCount={props.evolutionCount}
         onOpenSession={props.onOpenSession}
         onInstallFailed={props.onInstallFailed}
-        onUpgradeInSession={props.onUpgradeInSession}
         latestRelease={
           props.latestRelease
             ? {
@@ -670,52 +668,57 @@ describe("SettingsPanel — version reading (issue #3212)", () => {
     );
     expect(screen.getByTestId("about-update").textContent).toContain("no such channel");
   });
-  it("offers an install button when a newer version is found, then a restart prompt once installed", async () => {
+  it("downloads first and only then offers the upgrade, which hands over to the update process (host, 2026-12-23)", async () => {
     const checkUpdate = vi
       .fn()
       .mockResolvedValue(reading({ tag: "v0.3.79", version: "0.3.79", isNewer: true }));
-    const installUpdate = vi.fn().mockResolvedValue({ ok: true, version: "0.3.79" });
-    const restartDaemon = vi.fn().mockResolvedValue({ ok: true });
-    setup({ checkUpdate, installUpdate, restartDaemon }, { version: "0.3.78" });
+    const installUpdate = vi.fn().mockResolvedValue({ ok: true, file: "/tmp/emrg/EMRG-0.3.79.pkg" });
+    const applyUpdate = vi.fn().mockResolvedValue({ ok: true });
+    let push: (st: unknown) => void = () => {};
+    const onUpdateInstall = vi.fn((cb: (st: unknown) => void) => {
+      push = cb;
+      return () => {};
+    });
+    const updateInstallState = vi.fn().mockResolvedValue(null);
+    setup(
+      { checkUpdate, installUpdate, applyUpdate, onUpdateInstall, updateInstallState },
+      { version: "0.3.78" },
+    );
     fireEvent.click(screen.getByTestId("settings-tab-about"));
 
     fireEvent.click(screen.getByTestId("settings-check-update"));
     await waitFor(() => expect(screen.getByTestId("settings-install-update")).toBeTruthy());
+    // 会话升级那颗按钮随自动升级一起没了：这一页只留宿主自己点的那两步。
+    expect(screen.queryByTestId("settings-upgrade-in-session")).toBeNull();
 
     fireEvent.click(screen.getByTestId("settings-install-update"));
     await waitFor(() =>
       expect(installUpdate).toHaveBeenCalledWith({ tag: "v0.3.79", version: "0.3.79" }),
     );
-    await waitFor(() => expect(screen.getByTestId("about-update-installed")).toBeTruthy());
-    expect(screen.getByTestId("about-update-installed").textContent).toContain("0.3.79");
+    // 下载完成之前没有第二步可点，也没有任何东西被替换。
+    expect(screen.queryByTestId("settings-apply-update")).toBeNull();
+    expect(applyUpdate).not.toHaveBeenCalled();
+
+    act(() => {
+      push({
+        tag: "v0.3.79",
+        version: "0.3.79",
+        phase: "ready",
+        percent: 100,
+        file: "/tmp/emrg/EMRG-0.3.79.pkg",
+        done: true,
+        ok: true,
+        log: ["downloaded and verified — ready to install"],
+      });
+    });
+
+    await waitFor(() => expect(screen.getByTestId("settings-apply-update")).toBeTruthy());
+    expect(screen.getByTestId("settings-apply-update").textContent).toContain("0.3.79");
+    expect(screen.getByTestId("about-update-ready").textContent).toContain("0.3.79");
     expect(screen.queryByTestId("settings-install-update")).toBeNull();
 
-    fireEvent.click(screen.getByTestId("settings-restart-after-install"));
-    expect(restartDaemon).toHaveBeenCalled();
-  });
-
-  it("offers two buttons: one upgrades in the emrg-upgrade session, one downloads (host, 2026-12-17)", async () => {
-    const checkUpdate = vi
-      .fn()
-      .mockResolvedValue(reading({ tag: "v0.4.6", version: "0.4.6", isNewer: true }));
-    const installUpdate = vi.fn().mockResolvedValue({ ok: true, version: "0.4.6" });
-    const onUpgradeInSession = vi.fn();
-    setup({ checkUpdate, installUpdate }, { version: "0.4.5", onUpgradeInSession });
-    fireEvent.click(screen.getByTestId("settings-tab-about"));
-
-    fireEvent.click(screen.getByTestId("settings-check-update"));
-    await waitFor(() => expect(screen.getByTestId("settings-install-update")).toBeTruthy());
-
-    // The session button names the version and does not download anything itself.
-    fireEvent.click(screen.getByTestId("settings-upgrade-in-session"));
-    expect(onUpgradeInSession).toHaveBeenCalledWith("0.4.6");
-    expect(installUpdate).not.toHaveBeenCalled();
-
-    // The download button downloads and stays on this page.
-    fireEvent.click(screen.getByTestId("settings-install-update"));
-    await waitFor(() =>
-      expect(installUpdate).toHaveBeenCalledWith({ tag: "v0.4.6", version: "0.4.6" }),
-    );
+    fireEvent.click(screen.getByTestId("settings-apply-update"));
+    await waitFor(() => expect(applyUpdate).toHaveBeenCalledTimes(1));
   });
 
   it("shows the download's progress bar and log as the main process reports them (host, 2026-12-17)", async () => {
@@ -816,7 +819,8 @@ describe("SettingsPanel — version reading (issue #3212)", () => {
         "no SHA-256 published",
       ),
     );
-    expect(screen.queryByTestId("about-update-installed")).toBeNull();
+    expect(screen.queryByTestId("about-update-ready")).toBeNull();
+    expect(screen.queryByTestId("settings-apply-update")).toBeNull();
     expect(screen.getByTestId("settings-install-update")).toBeTruthy();
   });
 
@@ -845,7 +849,6 @@ describe("SettingsPanel — config fields (issue #3221)", () => {
         modelDetails: [],
         fields: [
           { ipc: "maxTokens", section: "llm", field: "max_tokens", kind: "int", tab: "model", default: 8192, value: 8192 },
-          { ipc: "updateEnabled", section: "update", field: "enabled", kind: "bool", tab: "about", default: true, value: true },
           { ipc: "pwshPath", section: "sandbox", field: "pwsh_path", kind: "text", tab: "sandbox", default: "", value: "" },
         ],
       }),
@@ -864,10 +867,6 @@ describe("SettingsPanel — config fields (issue #3221)", () => {
     // 沙箱页原本一个控件都没有；pwsh_path 就落在这里
     fireEvent.click(screen.getByTestId("settings-tab-sandbox"));
     expect(screen.getByTestId("set-field-pwshPath")).toBeTruthy();
-    // 关于页：自动更新开关 + 那句"检查间隔不可配"
-    fireEvent.click(screen.getByTestId("settings-tab-about"));
-    expect((screen.getByTestId("set-field-updateEnabled") as HTMLInputElement).checked).toBe(true);
-    expect(screen.getByTestId("settings-update-interval-note").textContent).toContain("5 minutes");
   });
 
   it("shows the main process's refusal beside the control it names, and drops it when that value changes (issue #3221)", async () => {

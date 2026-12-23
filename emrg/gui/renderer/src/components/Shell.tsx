@@ -172,13 +172,12 @@ interface WorkspaceBridge {
   /** Host, 2026-12-17: 「会话升级」 — say which version the emrg-upgrade session must install. */
   sendMessage?(p: { sessionId: string | null; text: string; requestId?: string }): Promise<unknown>;
   /**
-   * Windows 一键升级（宿主 2026-12-15）：下载当前 release 的安装器、校验 SHA-256、
-   * 静默启动。返回 `ok:false` 时旧版本还在运行，界面可以显示原因。
+   * 宿主 2026-12-23：下载并核对这次 release（三个平台同一条路）。返回 `ok:false`
+   * 时旧版本还在跑，界面把原因说给宿主听。
    */
-  startWinUpgrade?(p: {
-    tag: string;
-    version?: string;
-  }): Promise<{ ok?: boolean; error?: string; already?: boolean; logPath?: string }>;
+  installUpdate?(p: { tag: string; version: string }): Promise<{ ok?: boolean; error?: string; already?: boolean }>;
+  /** 宿主 2026-12-23：把下载好的那一份交给独立进程（结束 EMRG、换文件、重新启动）。 */
+  applyUpdate?(): Promise<{ ok?: boolean; error?: string }>;
   /** /model 直切模型（rant 2026-09-01T20:22:00：对齐 TUI，preload.js 已暴露 emrg:setModel） */
   setModel?(p: { model: string }): Promise<unknown>;
   /** 历史按需加载（rant 2026-09-01T20:19:40：GUI 打开会话不显示历史——链路从未接线） */
@@ -1395,17 +1394,17 @@ export function Shell() {
     }
   }
 
-  /** Windows 一键升级（宿主 2026-12-15）：把要装的 tag 交给主进程——下载、校验、静默
-   *  安装、关旧启新都在它那边做；这里只把「没有开始」的原因留在横幅上。 */
+  /** 横幅上的「立即升级」（宿主 2026-12-15 / 12-23）：一次点击做完两步 —— 主进程下载并
+   *  核对 SHA-256，再把那一份交给独立进程换文件。这里只把「没有开始」的原因留在横幅上。 */
   async function handleWinUpgrade() {
     const w = appState.winUpdate;
     if (!w) return;
     const b = wsBridge();
-    if (!b?.startWinUpgrade) return;
+    if (!b?.installUpdate) return;
     setWinUpgradeError(null);
     setWinUpgradePhase("downloading");
     try {
-      const res = await b.startWinUpgrade({ tag: w.tag, version: w.version });
+      const res = await b.installUpdate({ tag: w.tag, version: w.version });
       if (res && res.ok === false) {
         if (res.already) {
           setWinUpgradePhase("launching");
@@ -1413,6 +1412,12 @@ export function Shell() {
         }
         setWinUpgradePhase("idle");
         setWinUpgradeError(res.error || t("app.unknownError"));
+        return;
+      }
+      const handed = await b.applyUpdate?.();
+      if (handed && handed.ok === false) {
+        setWinUpgradePhase("idle");
+        setWinUpgradeError(handed.error || t("app.unknownError"));
         return;
       }
       setWinUpgradePhase("launching");
@@ -1590,23 +1595,6 @@ export function Shell() {
                 onViewAgentSessions={(p) => void loadProjectSessions(p)}
                 onSelectAgentSession={(p, sid) => void selectProjectSession(p, sid)}
                 onOpenSession={(sid) => void selectSession(sid)}
-                onUpgradeInSession={(version) => {
-                  // Host, 2026-12-17: 「会话升级到 vX」 is two acts in one order — open the
-                  // emrg-upgrade session where the install is watched, then tell its agent
-                  // which version to install. The switch comes first: a message sent before
-                  // the session is open would land in whatever was on screen.
-                  void (async () => {
-                    await selectSession("emrg-upgrade");
-                    try {
-                      await wsBridge()?.sendMessage?.({
-                        sessionId: "emrg-upgrade",
-                        text: `升级到 v${version}`,
-                      });
-                    } catch (e) {
-                      setInstallNotice(String((e as Error)?.message ?? e));
-                    }
-                  })();
-                }}
                 onInstallFailed={setInstallNotice}
                 onAddAgent={() => void addProject()}
                 onDeleteAgent={(p) => void deleteAgent(p)}

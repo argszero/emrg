@@ -280,7 +280,6 @@ def main() -> None:
             run_server(
                 config.llm,
                 startup_error=startup_error,
-                update_config=config.update,
                 sandbox_config=config.sandbox,
                 mcp_config=mcp_config,
             )

@@ -40,11 +40,10 @@ const api = {
   // issue #3212：这台机器跑的是不是最新版。按钮按一次问一次；daemon 侧缓存住读数，
   // 所以连按几次不会连打几次 GitHub。
   checkUpdate: (payload) => ipcRenderer.invoke("emrg:checkUpdate", payload),
-  // Windows 一键升级（宿主 2026-12-15）：下载当前 release 的安装器、校验 SHA-256 后
-  // 静默安装；关闭旧版本和打开新版本由安装器完成。
-  startWinUpgrade: (payload) => ipcRenderer.invoke("emrg:startWinUpgrade", payload),
-  // 宿主 2026-12-16：设置页「安装」按钮 —— Windows 下载安装器、macOS 装 pkg，都先校验 SHA-256。
+  // 宿主 2026-12-23：点「下载」——把 release 的资产取下来并核对 SHA-256，停在「就绪」。
   installUpdate: (payload) => ipcRenderer.invoke("emrg:installUpdate", payload),
+  // 点「升级到 vX」——由独立进程结束 EMRG、换文件、重新启动（它不随本进程退出）。
+  applyUpdate: () => ipcRenderer.invoke("emrg:applyUpdate"),
   // Host, 2026-12-17: the download/install progress the main process holds, and its push.
   updateInstallState: () => ipcRenderer.invoke("emrg:updateInstallState"),
   onUpdateInstall: (listener) => {

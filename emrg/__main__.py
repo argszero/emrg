@@ -508,11 +508,10 @@ def _run_daemon() -> None:
     from emrg.server.daemon import run_server
 
     # The foreground daemon runs on the file it just read, section by section, so its
-    # registry, upgrade manager and MCP connections come from the same text as its `[llm]`.
+    # registry and MCP connections come from the same text as its `[llm]`.
     asyncio.run(
         run_server(
             config.llm,
-            update_config=config.update,
             sandbox_config=config.sandbox,
             mcp_config=config.mcp,
         )

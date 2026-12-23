@@ -11,9 +11,10 @@ it fetches, calls :meth:`ConfigApplier.apply_profile`, logs the changed keys, an
 `model` change through the same path `/model` uses (usage-anchor invalidation,
 `context_window` resolution, `model_set` broadcast).
 
-**Both sections are covered** — `[llm]` and `[update]` (issue #1356). Each is applied onto
-the live object its reader already holds: the `LlmConfig` the `LlmClient` reads per
-request, and the `UpdateConfig` the `UpgradeManager` reads once per tick.
+The section it covers is `[llm]`, applied onto the live object its reader already holds:
+the `LlmConfig` the `LlmClient` reads per request. `[update]` went with automatic upgrading
+(host 2026-12-23) — nothing polls a release feed, so nothing carries a reloadable upgrade
+setting.
 
 Three properties the design is built around:
 
@@ -51,7 +52,6 @@ from emrg.server import remote_config as config_service
 from emrg.config import (
     EmrgConfig,
     LlmConfig,
-    UpdateConfig,
     parse_config,
 )
 
@@ -85,28 +85,10 @@ _TYPES: dict[str, tuple[type, ...]] = {
     "context_refresh_interval_ms": (int,),
 }
 
-#: The `[update]` section (issue #1356), type-checked the same way. Derived from the
-#: dataclass like `reloadable_fields()` is, so a new field cannot be silently unreloadable.
-_UPDATE_TYPES: dict[str, tuple[type, ...]] = {
-    "enabled": (bool,),
-    "delay_minutes": (int,),
-}
-
-
 def reloadable_fields() -> tuple[str, ...]:
     """Every `LlmConfig` field this module applies, in declaration order."""
     names = tuple(f.name for f in dataclasses.fields(LlmConfig))
     return tuple(n for n in names if n not in EXCLUDED_FIELDS)
-
-
-def update_reloadable_fields() -> tuple[str, ...]:
-    """Every `UpdateConfig` field this module applies, in declaration order.
-
-    Not the upgrade *interval*: `upgrade.TICK_INTERVAL` is hard-coded at 5 minutes by host
-    decision (rant 2026-08-20T12:33:59) and is not a field of this dataclass, so it cannot
-    be mistaken for one here.
-    """
-    return tuple(f.name for f in dataclasses.fields(UpdateConfig))
 
 
 @dataclass
@@ -114,13 +96,12 @@ class ApplyOutcome:
     """What one applied profile decided. `applied`/`model` and `error` are exclusive."""
 
     applied: list[str] = field(default_factory=list)
-    update_applied: list[str] = field(default_factory=list)
     model: Optional[str] = None
     error: Optional[str] = None
 
     @property
     def changed(self) -> bool:
-        return bool(self.applied) or bool(self.update_applied) or self.model is not None
+        return bool(self.applied) or self.model is not None
 
 
 def _first_type_error(
@@ -151,20 +132,14 @@ def _first_type_error(
     return None
 
 
-def validate(cfg: LlmConfig, update: Optional[UpdateConfig] = None) -> Optional[str]:
+def validate(cfg: LlmConfig) -> Optional[str]:
     """Why this text may not be applied, or None when every field is well typed.
 
-    Run over the **whole** revision — every section this module owns — before any
-    assignment: the alternative (assign until something breaks) leaves a configuration
-    that is half the old profile and half the new one, which reads exactly like a
-    successful reload. The section boundary is the object boundary: `update` is None for a
-    applier that was not given an `UpdateConfig`, and that section is then neither
-    checked nor applied.
+    Run over the **whole** revision before any assignment: the alternative (assign until
+    something breaks) leaves a configuration that is half the old profile and half the new
+    one, which reads exactly like a successful reload.
     """
-    reason = _first_type_error(cfg, reloadable_fields(), _TYPES)
-    if reason is not None or update is None:
-        return reason
-    return _first_type_error(update, update_reloadable_fields(), _UPDATE_TYPES, "[update] ")
+    return _first_type_error(cfg, reloadable_fields(), _TYPES)
 
 
 class StartupConfigError(Exception):
@@ -261,17 +236,8 @@ class ConfigApplier:
     can drive apart.
     """
 
-    def __init__(
-        self,
-        live: LlmConfig,
-        live_update: Optional[UpdateConfig] = None,
-    ) -> None:
+    def __init__(self, live: LlmConfig) -> None:
         self.live = live
-        #: The `[update]` object the daemon's `UpgradeManager` holds (issue #1356).
-        #: Mutated **in place** for the same reason `live` is: the manager captured this
-        #: object at construction and reads it once per 5-minute tick. None means this
-        #: applier was not given the section and does not own it.
-        self.live_update = live_update
         #: Kept for the log line: a revision that changes nothing effective is still worth
         #: one line, because "I saved and nothing happened" is exactly what the host could
         #: not distinguish before.
@@ -293,7 +259,7 @@ class ConfigApplier:
             self.rejected_revisions += 1
             logger.warning("profile rev %s rejected: %s", rev, exc)
             return ApplyOutcome(error=f"{exc.__class__.__name__}: {exc}")
-        reason = validate(cfg.llm, cfg.update if self.live_update is not None else None)
+        reason = validate(cfg.llm)
         if reason is not None:
             self.rejected_revisions += 1
             logger.warning("profile rev %s rejected: %s", rev, reason)
@@ -308,15 +274,6 @@ class ConfigApplier:
             if getattr(self.live, name) != new:
                 setattr(self.live, name, new)
                 outcome.applied.append(name)
-        if self.live_update is not None:
-            # In place, so the `UpgradeManager` that holds this object reads the new values
-            # on its next tick without being reconstructed — the same property the `[llm]`
-            # half has, and the reason an apply needs no restart of anything.
-            for name in update_reloadable_fields():
-                new = getattr(cfg.update, name)
-                if getattr(self.live_update, name) != new:
-                    setattr(self.live_update, name, new)
-                    outcome.update_applied.append(name)
         if cfg.llm.model != self.live.model:
             # Reported, never assigned: the daemon runs the /model path (anchor
             # invalidation + context_window resolution + broadcast) and only then does
@@ -336,8 +293,6 @@ def describe(outcome: ApplyOutcome) -> str:
     parts = []
     if outcome.applied:
         parts.append("changed=" + ",".join(outcome.applied))
-    if outcome.update_applied:
-        parts.append("[update] changed=" + ",".join(outcome.update_applied))
     if outcome.model is not None:
         parts.append(f"model→{outcome.model} (via the /model path)")
     return "; ".join(parts) if parts else "no effective field differs"

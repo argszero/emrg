@@ -139,27 +139,6 @@
       "tab": "model"
     },
     {
-      "section": "update",
-      "field": "enabled",
-      "key": "enabled",
-      "ipc": "updateEnabled",
-      "control": "auto",
-      "kind": "bool",
-      "default": true,
-      "tab": "about"
-    },
-    {
-      "section": "update",
-      "field": "delay_minutes",
-      "key": "delay_minutes",
-      "ipc": "updateDelayMinutes",
-      "control": "auto",
-      "kind": "int",
-      "min": 0,
-      "default": 1440,
-      "tab": "about"
-    },
-    {
       "section": "sandbox",
       "field": "pwsh_path",
       "key": "pwsh_path",

@@ -34,7 +34,7 @@ const EXPECTED_INVOKE_METHODS = [
   "usageWindow",
   "checkUpdate",
   // Windows 一键升级（宿主 2026-12-15）：下载当前 release 的安装器、校验 SHA-256 后静默安装。
-  "startWinUpgrade",
+  "applyUpdate",
   // 宿主 2026-12-16：设置页的「安装」按钮（Windows 安装器 / macOS pkg）。
   "installUpdate",
   // 宿主 2026-12-17：下载安装的进度由主进程持有——界面切走再回来问一次就复原。

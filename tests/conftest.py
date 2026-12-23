@@ -1164,29 +1164,24 @@ def _guard_no_live_daemon_is_signalled(monkeypatch):
 @pytest.fixture(autouse=True)
 def _guard_upgrade_hermeticity(monkeypatch, tmp_path):
     """⛔ Red line (host 2026-08-21T10:35:57): tests must NEVER trigger the
-    real auto-upgrade chain — real GitHub releases request, real
-    ~/.emrg/install/version.txt read/write, real emrg-upgrade session write.
+    real auto-upgrade chain — a real GitHub releases request, a real read or write of the
+    installed version file, a real write into the ``emrg-upgrade`` session.
 
-    Empirical evidence: a long-running pytest session (PID 72994, 21h) really
-    executed the upgrade tick every 5 minutes — real releases API requests,
-    real install/version.txt reads, real emrg-upgrade session writes with the
-    downgrade prompt (delay=1440, target=v0.2.57) — continuing across daemon
-    restarts and even after `emrg stop` stopped all real processes (writes at
-    10:23:12 / 10:28:15 / 10:33:17 after the 10:22:56 stop).
+    Empirical evidence: a long-running pytest session (PID 72994, 21h) really executed the
+    upgrade tick every 5 minutes — real releases API requests, real version-file reads,
+    real emrg-upgrade session writes — continuing across daemon restarts and even after
+    `emrg stop` stopped all real processes.
 
-    This autouse fixture blocks every side-effect endpoint of the chain:
-      1. httpx.AsyncClient in emrg.server.upgrade → AssertionError on
-         instantiation (module-local: only the upgrade module's reference is
-         replaced, the global httpx module is untouched). Tests that
-         legitimately exercise tick() stub it per-test (e.g. test_upgrade.py's
-         fake client) by patching after this fixture.
-      2. upgrade.VERSION_FILE → per-test tmp path (the real
-         ~/.emrg/install/version.txt must never be read or written).
-      3. EmrgServer._get_or_create_session for SESSION_ID ("emrg-upgrade")
-         → AssertionError (no real emrg-upgrade session may be created or
-         written). Tests that exercise the session runner isolate the factory
-         (monkeypatch.setattr(server, "_get_or_create_session", fake)) after
-         this fixture, overriding it as usual.
+    Host 2026-12-23 the polling tick and the upgrade session are gone, so the chain has
+    one remaining entry: the release reading `UpgradeManager.check_latest` performs when a
+    client asks. Two guards still stand, because what they protect is not the deleted code:
+
+      1. ``httpx.AsyncClient`` in ``emrg.server.upgrade`` → AssertionError on
+         instantiation (module-local: only that module's reference is replaced, the global
+         httpx module is untouched). A test that exercises the reading stubs the client
+         after this fixture, as usual.
+      2. ``EmrgServer._get_or_create_session`` for the id ``emrg-upgrade`` → AssertionError:
+         a session the old chain wrote is still a session this suite must never write.
     """
     import emrg.server.daemon as daemon_mod
     import emrg.server.upgrade as up_mod
@@ -1197,27 +1192,19 @@ def _guard_upgrade_hermeticity(monkeypatch, tmp_path):
             def __init__(self, *args, **kwargs):
                 raise AssertionError(
                     "test triggered a REAL GitHub releases request through the "
-                    "auto-upgrade chain — ⛔ red-line violation (host "
+                    "update chain — ⛔ red-line violation (host "
                     "2026-08-21T10:35:57); stub emrg.server.upgrade.httpx."
                     "AsyncClient in your test"
                 )
 
     monkeypatch.setattr(up_mod, "httpx", _BlockedHttpx)
 
-    # 2. Version files — never the real ~/.emrg/install/*.txt. Both are read by
-    #    the retention policy below, so both are redirected: a test's verdict
-    #    must not depend on which versions this host happens to have installed.
-    monkeypatch.setattr(up_mod, "VERSION_FILE", tmp_path / "upgrade-version.txt")
-    monkeypatch.setattr(
-        up_mod, "PREVIOUS_VERSION_FILE", tmp_path / "upgrade-previous-version.txt"
-    )
-
-    # 3. Upgrade session — creating/writing the real emrg-upgrade session is a
+    # 2. Upgrade session — creating/writing the real emrg-upgrade session is a
     #    loud failure; tests that exercise the runner stub the factory after.
     _orig_get_or_create = daemon_mod.EmrgServer._get_or_create_session
 
     def _guarded_get_or_create(self, session_id, cwd, **kwargs):
-        if session_id == up_mod.SESSION_ID:
+        if session_id == "emrg-upgrade":
             raise AssertionError(
                 "test attempted to create the REAL emrg-upgrade session — ⛔ "
                 "red-line violation (host 2026-08-21T10:35:57); isolate the "
@@ -1232,13 +1219,6 @@ def _guard_upgrade_hermeticity(monkeypatch, tmp_path):
     monkeypatch.setattr(
         daemon_mod.EmrgServer, "_get_or_create_session", _guarded_get_or_create
     )
-
-    # 4. Snapshot retention — the upgrade tick prunes ~/.emrg/upgrade-backup
-    #    (issue #1389), and that directory holds the host's only rollback
-    #    snapshot: a test that ticked for real would delete it. Redirected at
-    #    the module constant, which the prune resolves at call time, so a test
-    #    that wants the sweep exercises it against its own tmp directory.
-    monkeypatch.setattr(up_mod, "BACKUP_DIR", tmp_path / "upgrade-backup")
 
 
 @pytest.fixture(autouse=True)

@@ -50,6 +50,7 @@
       "daemon_client.js",
       "attachment-save.js",
       "win-upgrade.js",
+      "updater.js",
       "remote-image.js",
       "path-origin.js",
       "nav-policy.js",

@@ -39,6 +39,15 @@ them immediately re-spawn it, so the stop "stops nothing" and the installer
 still hits locked files. With the daemon last, no client remains to bring
 it back, and verify() sees the true final state.
 
+``--tree <pid>`` mode (host 2026-12-23, the in-app update): the update script the GUI
+wrote is a child of the very GUI it has to end, so the ordinary steps alone would leave
+the update running while the tree it lives in dies. This mode ends the process tree rooted
+at ``<pid>`` first (deepest first, so a parent cannot respawn what was just killed),
+skipping this process and its ancestor chain — the script itself and the shell that
+launched it — and then runs the ordinary steps as the mop-up they already are. An
+older ``stop_all.py`` ignores the flag and stops every EMRG process anyway, which is what
+makes the first update after this change work: the installed copy predates the flag.
+
 ``--skip-gui`` mode (host rant 2026-08-21T12:44:34, GUI "restart to apply"):
 the GUI itself invokes this module as ``python -m emrg._stop_all --skip-gui``
 to tear down every TUI client + the daemon before relaunching itself. The
@@ -176,6 +185,137 @@ def scan_pids(ps_output: str, own_pid: int) -> list[int]:
         if match_cmdline(parts[1]):
             pids.append(pid)
     return pids
+
+
+# ── Process tree (host 2026-12-23) ──────────────────────────────
+
+def parse_ppid_table(text: str) -> list[tuple[int, int, str]]:
+    """Parse ``pid ppid command`` lines into ``(pid, ppid, cmdline)`` rows.
+
+    A row whose first two columns are not numbers is dropped rather than guessed at: this
+    table decides which processes get killed, and a mis-parsed row is a wrong process.
+    """
+    rows: list[tuple[int, int, str]] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 2)
+        if len(parts) < 2:
+            continue
+        try:
+            pid, ppid = int(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        rows.append((pid, ppid, parts[2] if len(parts) > 2 else ""))
+    return rows
+
+
+def _process_table() -> list[tuple[int, int, str]]:
+    """Every process this user can see, as ``(pid, ppid, cmdline)``.
+
+    POSIX asks ``ps`` for the parent column; Windows asks CIM, which is the only source
+    that answers a parent pid there. Whatever fails returns ``[]`` — the tree step is a
+    best-effort first pass, and the ordinary steps after it still stop every EMRG process
+    by name or command line.
+    """
+    if is_win():
+        ps_cmd = (
+            "Get-CimInstance Win32_Process | "
+            "ForEach-Object { Write-Output (\"{0}\t{1}\" -f "
+            "$_.ProcessId, $_.ParentProcessId) }"
+        )
+        try:
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
+                capture_output=True, text=True, timeout=15, **_no_window(),
+            ).stdout
+        except (OSError, subprocess.SubprocessError, TimeoutError):
+            return []
+        rows: list[tuple[int, int, str]] = []
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) != 2:
+                continue
+            try:
+                rows.append((int(parts[0].strip()), int(parts[1].strip()), ""))
+            except ValueError:
+                continue
+        return rows
+    try:
+        out = subprocess.run(
+            ["ps", "-axww", "-o", "pid=,ppid=,command="],
+            capture_output=True, text=True, timeout=10,
+            **_PATH_DECODE,
+            **_no_window(),
+        ).stdout
+    except (OSError, subprocess.SubprocessError, TimeoutError):
+        return []
+    return parse_ppid_table(out)
+
+
+def ancestor_chain(pid: int, parents: dict[int, int], limit: int = 64) -> set[int]:
+    """``pid`` and every ancestor of it — the processes a tree kill must never touch.
+
+    ``limit`` bounds the walk so a cycle in a malformed table cannot hang the stop.
+    """
+    chain = {pid}
+    cur = pid
+    for _ in range(limit):
+        cur = parents.get(cur, 0)
+        if not cur or cur in chain:
+            break
+        chain.add(cur)
+    return chain
+
+
+def descendants(root_pid: int, rows: list[tuple[int, int, str]]) -> list[tuple[int, int]]:
+    """``(pid, depth)`` for ``root_pid`` and every descendant, from the table alone."""
+    children: dict[int, list[int]] = {}
+    for pid, ppid, _cmd in rows:
+        children.setdefault(ppid, []).append(pid)
+    out: list[tuple[int, int]] = []
+    seen: set[int] = set()
+    stack = [(root_pid, 0)]
+    while stack:
+        pid, depth = stack.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        out.append((pid, depth))
+        for child in children.get(pid, []):
+            stack.append((child, depth + 1))
+    return out
+
+
+def stop_tree(
+    root_pid: int,
+    rows: list[tuple[int, int, str]] | None = None,
+    own_pid: int | None = None,
+) -> list[int]:
+    """Kill the tree rooted at ``root_pid`` deepest-first; return the pids killed.
+
+    The update script lives inside that tree — the GUI spawned the shell that spawned this
+    process — so ``own_pid`` and its whole ancestor chain are skipped. Skipping only the
+    chain, not the tree, is what makes the mode useful: the GUI itself is an ancestor and
+    is left to :func:`stop_gui`, while the GUI's other children (helpers, a python the
+    GUI started without ``-m emrg``) die here.
+    """
+    table = rows if rows is not None else _process_table()
+    parents = {pid: ppid for pid, ppid, _cmd in table}
+    exclude = ancestor_chain(own_pid if own_pid is not None else os.getpid(), parents)
+    ordered = sorted(descendants(root_pid, table), key=lambda item: -item[1])
+    killed: list[int] = []
+    for pid, _depth in ordered:
+        if pid in exclude:
+            continue
+        if is_win():
+            _kill_pid_windows(pid)
+        else:
+            _kill_pid_posix(pid)
+        killed.append(pid)
+    print(f"emrg stop: process tree of {root_pid}: killed {killed or 'nothing'}")
+    return killed
 
 
 # ── Liveness ────────────────────────────────────────────────────
@@ -1785,7 +1925,9 @@ def _caller_context() -> str:
     return f"caller pid {ppid} ({parent or 'unknown parent'}) | argv: {argv}"
 
 
-def _step_plan(skip_gui: bool = False) -> list[tuple[str, object]]:
+def _step_plan(
+    skip_gui: bool = False, tree_root: int | None = None,
+) -> list[tuple[str, object]]:
     """Ordered stop steps. Clients (GUI/TUI) FIRST, daemon LAST (rant
     2026-08-17T14:15:33): both clients auto-spawn the daemon when it
     disappears, so stopping the daemon first would let a live client
@@ -1811,6 +1953,10 @@ def _step_plan(skip_gui: bool = False) -> list[tuple[str, object]]:
         ]
     if skip_gui:
         steps = [s for s in steps if s[0] != "GUI"]
+    if tree_root is not None:
+        # First, before any named step: the tree this script lives in dies before the
+        # process that would respawn it does (host 2026-12-23).
+        steps = [("process tree", lambda: stop_tree(tree_root))] + steps
     return steps
 
 
@@ -1826,7 +1972,7 @@ def _is_lock_residual(r: str) -> bool:
     ))
 
 
-def stop_all(skip_gui: bool = False) -> int:
+def stop_all(skip_gui: bool = False, tree_root: int | None = None) -> int:
     """Run every stop step, then verify. Returns 0 (clean) or 1 (residuals).
 
     ``skip_gui=True`` (CLI ``--skip-gui``, rant 2026-08-21T12:44:34): the GUI
@@ -1876,7 +2022,7 @@ def stop_all(skip_gui: bool = False) -> int:
     _pp_warn = _pythonpath_install_warning(_pp)
     if _pp_warn:
         print(f"emrg stop: WARNING {_pp_warn}")
-    steps = _step_plan(skip_gui=skip_gui)
+    steps = _step_plan(skip_gui=skip_gui, tree_root=tree_root)
     for i, (name, fn) in enumerate(steps, 1):
         s = time.monotonic()
         try:
@@ -1970,8 +2116,16 @@ def main() -> None:
     # Rant 2026-08-21T12:44:34: --skip-gui — the GUI calls
     # ``python -m emrg._stop_all --skip-gui`` to tear down TUI + daemon
     # before relaunching itself; its own stop/verify checks are skipped.
-    skip_gui = "--skip-gui" in sys.argv[1:]
-    code = stop_all(skip_gui=skip_gui)
+    args = sys.argv[1:]
+    skip_gui = "--skip-gui" in args
+    # --tree <pid> (host 2026-12-23): the in-app update hands over the pid of the GUI it
+    # is about to end. A value that is not a pid is ignored rather than guessed at.
+    tree_root = None
+    if "--tree" in args:
+        i = args.index("--tree")
+        if i + 1 < len(args) and args[i + 1].strip().isdigit():
+            tree_root = int(args[i + 1])
+    code = stop_all(skip_gui=skip_gui, tree_root=tree_root)
     sys.exit(code)
 
 
