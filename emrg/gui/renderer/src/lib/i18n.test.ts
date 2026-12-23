@@ -250,11 +250,12 @@ describe("词典完整性守卫（防漂移）", () => {
   // 会话升级按钮、「安装后重启」几串文案一起没了：-9，下载/升级两步各加一句：+2），
   // 加上目录树读不到时的四句（`inspector.treeNotAbsolute/treeNotFound/treeNotDirectory/
   // treeUnreadable`，由 daemon 的 error_code 选一句：+4）→ 710 - 9 + 2 + 4 = 707。
-  it("zh/en 各 707 个 key 且完全对齐", () => {
+  // 宿主 2026-12-24 加「从源码编译」两颗按钮与一句进度：707 + 2 = 709。
+  it("zh/en 各 709 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(707);
-    expect(enKeys.length).toBe(707);
+    expect(zhKeys.length).toBe(709);
+    expect(enKeys.length).toBe(709);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);

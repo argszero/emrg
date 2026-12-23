@@ -721,6 +721,25 @@ describe("SettingsPanel — version reading (issue #3212)", () => {
     await waitFor(() => expect(applyUpdate).toHaveBeenCalledTimes(1));
   });
 
+  it("offers building the release from source beside the download (host, 2026-12-24)", async () => {
+    const checkUpdate = vi
+      .fn()
+      .mockResolvedValue(reading({ tag: "v0.4.38", version: "0.4.38", isNewer: true }));
+    const installUpdate = vi.fn().mockResolvedValue({ ok: true, file: "/tmp/emrg/EMRG-0.4.38.pkg" });
+    setup({ checkUpdate, installUpdate }, { version: "0.4.37" });
+    fireEvent.click(screen.getByTestId("settings-tab-about"));
+
+    fireEvent.click(screen.getByTestId("settings-check-update"));
+    await waitFor(() => expect(screen.getByTestId("settings-install-update-source")).toBeTruthy());
+    // The download button is still there: the source build is an option, not a replacement.
+    expect(screen.getByTestId("settings-install-update")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("settings-install-update-source"));
+    await waitFor(() =>
+      expect(installUpdate).toHaveBeenCalledWith({ tag: "v0.4.38", version: "0.4.38", source: true }),
+    );
+  });
+
   it("shows the download's progress bar and log as the main process reports them (host, 2026-12-17)", async () => {
     const checkUpdate = vi
       .fn()

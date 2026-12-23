@@ -194,7 +194,7 @@ interface EmrgBridge {
    * Host, 2026-12-23: download this release's asset and verify its SHA-256 — nothing is
    * replaced yet. `ok: false` means the download never completed, and `error` says why.
    */
-  installUpdate?(p: { tag: string; version: string }): Promise<{ ok?: boolean; error?: string; already?: boolean; file?: string } | null>;
+  installUpdate?(p: { tag: string; version: string; source?: boolean }): Promise<{ ok?: boolean; error?: string; already?: boolean; file?: string } | null>;
   /** Host, 2026-12-23: hand the verified download to a detached process that ends EMRG,
    *  puts the files in place and starts the GUI again. */
   applyUpdate?(): Promise<{ ok?: boolean; error?: string } | null>;
@@ -243,6 +243,7 @@ function VersionReading({
   installing = false,
   installError = null,
   onInstall,
+  onInstallSource,
   onApply,
   progress = null,
 }: {
@@ -252,6 +253,7 @@ function VersionReading({
   installing?: boolean;
   installError?: string | null;
   onInstall?: () => void;
+  onInstallSource?: () => void;
   onApply?: () => void;
   progress?: InstallProgress | null;
 }) {
@@ -316,6 +318,19 @@ function VersionReading({
             disabled={installing || checking || applying}
           >
             {t("settings.updateInstallBtn", { version: reading?.version ?? "" })}
+          </button>
+        ) : null}
+        {/* 宿主 2026-12-24：同一个 release，也可以不下载二进制 —— 先 git 源码、更新依赖、
+            本地编译成安装包。后半段（结束 EMRG、换文件、重启）与下载那条完全相同。 */}
+        {state === "newer" && onInstallSource && !ready ? (
+          <button
+            type="button"
+            className="btn"
+            data-testid="settings-install-update-source"
+            onClick={onInstallSource}
+            disabled={installing || checking || applying}
+          >
+            {t("settings.updateInstallSourceBtn", { version: reading?.version ?? "" })}
           </button>
         ) : null}
         {ready && onApply ? (
@@ -524,6 +539,7 @@ export function SettingsPanel({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   // 安装（宿主 2026-12-16）：查到新版本后的「安装」按钮，以及装完后的重启提示。
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [installingSource, setInstallingSource] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
   // Host, 2026-12-17: the download's progress, held by the main process — so switching
   // away from this page and coming back still shows the bar and the log it left behind.
@@ -1105,8 +1121,9 @@ export function SettingsPanel({
     }
   }
 
-  /** 装新版本（宿主 2026-12-16）：主进程下载、核对 SHA-256 并安装，装完只差一次重启。 */
-  async function handleInstallUpdate() {
+  /** 装新版本（宿主 2026-12-16）：主进程下载、核对 SHA-256 并安装，装完只差一次重启。
+   *  `source` 为真时走同一条流程的源码分支：克隆 tag、更新依赖、本地编译出安装包。 */
+  async function handleInstallUpdate(source = false) {
     const reading = pressReading ?? latestRelease;
     const b = bridge();
     setInstallError(null);
@@ -1116,13 +1133,18 @@ export function SettingsPanel({
       return;
     }
     setInstallingUpdate(true);
+    setInstallingSource(source);
     // Host, 2026-12-17: this button is the download path — the session button beside it is
     // the one that opens emrg-upgrade. A download that stayed on this page shows its own
     // progress (main remembers it, so leaving and coming back still finds it).
     setInstallProgress(null);
     onInstallFailed?.(null);
     try {
-      const res = await b.installUpdate({ tag: reading.tag, version: reading.version });
+      const res = await b.installUpdate(
+        source
+          ? { tag: reading.tag, version: reading.version, source: true }
+          : { tag: reading.tag, version: reading.version },
+      );
       if (!res || res.ok === false) {
         const reason = (res && res.error) || "unknown";
         setInstallError(reason);
@@ -1667,8 +1689,9 @@ export function SettingsPanel({
                 installing={installingUpdate}
                 installError={installError}
                 onInstall={() => void handleInstallUpdate()}
+                onInstallSource={() => void handleInstallUpdate(true)}
                 onApply={() => void handleApplyUpdate()}
-                progress={installProgress ?? (installingUpdate ? { log: [t("settings.updateInstalling", { version: (pressReading ?? latestRelease)?.version ?? "" })] } : null)}
+                progress={installProgress ?? (installingUpdate ? { log: [installingSource ? t("settings.updateBuildingSource", { version: (pressReading ?? latestRelease)?.version ?? "" }) : t("settings.updateInstalling", { version: (pressReading ?? latestRelease)?.version ?? "" })] } : null)}
               />
             </div>
             <div className="settings-group">

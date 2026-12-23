@@ -175,7 +175,7 @@ interface WorkspaceBridge {
    * 宿主 2026-12-23：下载并核对这次 release（三个平台同一条路）。返回 `ok:false`
    * 时旧版本还在跑，界面把原因说给宿主听。
    */
-  installUpdate?(p: { tag: string; version: string }): Promise<{ ok?: boolean; error?: string; already?: boolean }>;
+  installUpdate?(p: { tag: string; version: string; source?: boolean }): Promise<{ ok?: boolean; error?: string; already?: boolean }>;
   /** 宿主 2026-12-23：把下载好的那一份交给独立进程（结束 EMRG、换文件、重新启动）。 */
   applyUpdate?(): Promise<{ ok?: boolean; error?: string }>;
   /** /model 直切模型（rant 2026-09-01T20:22:00：对齐 TUI，preload.js 已暴露 emrg:setModel） */

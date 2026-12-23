@@ -20,6 +20,9 @@ const { generateSessionId, isSessionId, pickSessionCwd, installedPython, install
 // 启动那个脚本。
 const { releaseApiUrl, installerPath, sha256File } = require("./win-upgrade");
 const { pickUpdateAsset, applyUpdateScript, applySpawn } = require("./updater");
+// 宿主 2026-12-24：基于源码的升级 —— 不下载二进制，先 git 源码、更新依赖，再本地编译成
+// 安装包；后半段（结束 EMRG、换文件、重启）与下载路径共用同一个 `emrg:applyUpdate`。
+const { sourceBuildSupported, sourceBuildScript, parseArtifactLine } = require("./source-upgrade");
 // 附件落盘的名字与写盘（宿主 2026-12-04T10:05:35）：这个文件不被单测执行，所以判断住在
 // 那个纯模块里，这里只接 IPC。
 const { saveFromPath: saveAttachmentFromPath, saveFromBase64: saveAttachment } = require("./attachment-save");
@@ -1326,6 +1329,68 @@ function main() {
       }
     }
 
+    // 宿主 2026-12-24：基于源码的升级。过程与下面下载那条一致，只是产物的来处不同 ——
+    // 克隆 tag 对应的源码、更新依赖、本地编译出安装包，然后同样停在 `ready`，
+    // 由 `emrg:applyUpdate` 接手。构建脚本写在纯模块里（test/source-upgrade.test.js 钉顺序）。
+    async function buildUpdateFromSource(tag, version) {
+      if (winUpgradeLaunched) return { ok: false, already: true };
+      if (!sourceBuildSupported(process.platform)) {
+        return {
+          ok: false,
+          error: "Building from source is available on macOS and Linux only.",
+        };
+      }
+      winUpgradeLaunched = true;
+      const dir = path.join(os.tmpdir(), `emrg-upgrade-${tag}`);
+      startInstallProgress(tag, version);
+      try {
+        cleanupOldUpgradeDirs();
+        fs.mkdirSync(dir, { recursive: true });
+        const log = path.join(dir, "build.log");
+        const plan = sourceBuildScript({ tag, dir, log });
+        const scriptPath = path.join(dir, plan.name);
+        fs.writeFileSync(scriptPath, plan.text, { encoding: "utf8", mode: 0o755 });
+        installLog(`building ${tag} from source (git clone, dependencies, local compile)`);
+        const output = await new Promise((resolve, reject) => {
+          const child = spawn("/bin/bash", [scriptPath], { cwd: dir, env: process.env });
+          let buffer = "";
+          let all = "";
+          const take = (chunk) => {
+            all += chunk;
+            buffer += chunk;
+            const parts = buffer.split(/\r?\n/);
+            buffer = parts.pop() || "";
+            for (const line of parts) installLog(line);
+          };
+          child.stdout.on("data", (b) => take(b.toString("utf8")));
+          child.stderr.on("data", (b) => take(b.toString("utf8")));
+          child.once("error", reject);
+          child.once("close", (code) => {
+            if (buffer) installLog(buffer);
+            resolve({ code, all: all + buffer });
+          });
+        });
+        if (output.code !== 0) {
+          const said = output.all.split(/\r?\n/).filter((l) => l.trim()).pop() || "";
+          throw new Error(said || `the source build exited ${output.code}`);
+        }
+        const artifact = parseArtifactLine(output.all);
+        if (!artifact || !fs.existsSync(artifact)) {
+          throw new Error("the source build finished but produced no installer package");
+        }
+        logger.info(`[gui] built from source and ready: ${tag} (${path.basename(artifact)})`);
+        installLog("built from source — ready to install");
+        reportInstall({ phase: "ready", done: true, ok: true, percent: 100, file: artifact, asset: path.basename(artifact) });
+        return { ok: true, asset: path.basename(artifact), file: artifact };
+      } catch (e) {
+        winUpgradeLaunched = false;
+        logger.warn(`[gui] source build failed: ${e.message}`);
+        installLog(`failed: ${e.message}`);
+        reportInstall({ phase: "failed", done: true, ok: false, error: e.message });
+        return { ok: false, error: e.message };
+      }
+    }
+
     // 宿主 2026-12-23：下载完、核对过的那一份，由这个进程之外的一个脚本装上去。
     // 脚本按序做三件事：结束 EMRG 的整个进程树（更新脚本自己的祖先链除外）、把新文件
     // 放到该在的位置、重新启动 GUI。它 detached 出去，不随这个进程退出。
@@ -1382,6 +1447,7 @@ function main() {
       if (!/^v\d+[\w.+-]*$/.test(tag)) return { ok: false, error: "No release tag was given." };
       const version = typeof payload?.version === "string" ? payload.version : "";
       if (!SELF_UPDATE) return { ok: false, error: "This build cannot install an update by itself." };
+      if (payload?.source === true) return buildUpdateFromSource(tag, version);
       return downloadUpdate(tag, version);
     });
 
