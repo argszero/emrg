@@ -51,6 +51,7 @@
       "attachment-save.js",
       "win-upgrade.js",
       "updater.js",
+      "source-upgrade.js",
       "remote-image.js",
       "path-origin.js",
       "nav-policy.js",

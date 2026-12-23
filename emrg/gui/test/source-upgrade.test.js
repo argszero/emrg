@@ -1,0 +1,80 @@
+"use strict";
+/**
+ * source-upgrade.test.js — the pure half of the source-based upgrade (host 2026-12-24).
+ *
+ * The upgrade path is the same as the binary download's after the artifact exists; what
+ * this file pins is the build itself: the source is cloned before anything is built, the
+ * dependencies are refreshed before the build uses them, the marker line names the
+ * artifact, and a platform with no source build says so instead of pretending.
+ */
+const { test } = require("node:test");
+const assert = require("node:assert");
+
+const src = require("../source-upgrade.js");
+
+test("only macOS and Linux carry a local source build", () => {
+  assert.strictEqual(src.sourceBuildSupported("darwin"), true);
+  assert.strictEqual(src.sourceBuildSupported("linux"), true);
+  assert.strictEqual(src.sourceBuildSupported("win32"), false);
+  assert.strictEqual(src.sourceBuildSupported("freebsd"), false);
+});
+
+test("the build clones the tag, refreshes dependencies and only then builds", () => {
+  const plan = src.sourceBuildScript({
+    tag: "v0.4.37",
+    dir: "/tmp/emrg-upgrade-v0.4.37",
+    log: "/tmp/emrg-upgrade-v0.4.37/build.log",
+  });
+  assert.strictEqual(plan.name, "emrg-build-from-source.sh");
+  const text = plan.text;
+  const at = (needle) => {
+    const i = text.indexOf(needle);
+    assert.ok(i >= 0, `the script must contain: ${needle}`);
+    return i;
+  };
+  const clone = at("git clone --depth 1 --branch 'v0.4.37'");
+  const guiDeps = at("npm --prefix emrg/gui ci");
+  const rendererDeps = at("npm --prefix emrg/gui/renderer ci");
+  const runtime = at("bash packaging/build-runtime.sh");
+  const rendererBuild = at("npm --prefix emrg/gui/renderer run build");
+  const dist = at("npm --prefix emrg/gui run dist");
+  const installer = at("bash packaging/make-installer.sh");
+  const marker = at(src.ARTIFACT_MARKER);
+  assert.ok(clone < guiDeps, "dependencies are refreshed after the clone");
+  assert.ok(guiDeps < rendererDeps, "the GUI and the renderer are both refreshed");
+  assert.ok(rendererDeps < runtime, "the runtime builds on refreshed dependencies");
+  assert.ok(runtime < rendererBuild, "the renderer builds after the runtime");
+  assert.ok(rendererBuild < dist, "electron-builder packages the renderer that was just built");
+  assert.ok(dist < installer, "the installer wraps the built GUI");
+  assert.ok(installer < marker, "the artifact is named after the installer writes it");
+  assert.match(text, /set -u/, "an unset variable stops the build rather than passing empty");
+});
+
+test("the script names a missing build tool instead of failing obscurely", () => {
+  const text = src.sourceBuildScript({
+    tag: "v0.4.37",
+    dir: "/tmp/d",
+    log: "/tmp/d/build.log",
+  }).text;
+  for (const tool of ["git", "uv", "node", "npm"]) {
+    assert.ok(text.includes(`for tool in git uv node npm`) || text.includes(tool));
+  }
+  assert.match(text, /EMRG_NEEDS_TOOL=\$tool/, "a missing tool is reported by its name");
+  assert.match(text, /\$HOME\/\.local\/bin/, "the host's own tool directories are on PATH");
+  assert.match(text, /\$HOME\/\.asdf\/shims/, "asdf shims are on PATH");
+});
+
+test("the artifact path is read off the marker line only", () => {
+  const out = [
+    "[emrg] building the installer package",
+    "[emrg] source build finished",
+    `${src.ARTIFACT_MARKER}/tmp/x/src/dist/artifacts/EMRG-0.4.37-macos-arm64.pkg`,
+  ].join("\n");
+  assert.strictEqual(
+    src.parseArtifactLine(out),
+    "/tmp/x/src/dist/artifacts/EMRG-0.4.37-macos-arm64.pkg",
+  );
+  assert.strictEqual(src.parseArtifactLine("[emrg] source build finished\n"), null);
+  assert.strictEqual(src.parseArtifactLine(""), null);
+  assert.strictEqual(src.parseArtifactLine(`${src.ARTIFACT_MARKER}\n`), null);
+});
