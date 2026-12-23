@@ -1864,3 +1864,18 @@ describe("the cockpit's file-row wire (issue #3070)", () => {
     expect(screen.queryByTestId("editor-surface")).toBeNull();
   });
 });
+
+describe("a remote session's sidebar tree asks that machine (host, 2026-12-23)", () => {
+  it("根带回来的 origin 随每一次读目录一起交上去", async () => {
+    const m = mockEmrg();
+    const origin = "remote|mbp|s1";
+    const sessionRoot = "/Users/other/agent/.emrg/sessions/s1";
+    m.sessionRoots.mockResolvedValue({ agentRoot: "/Users/other/agent", sessionRoot, origin });
+    render(wrapper(<Shell />));
+    await waitFor(() => expect(m.onEvent).toHaveBeenCalledTimes(1));
+    m.emit(openSessionsFrame([{ sid: "s1", title: "Remote" }], "s1"));
+    await waitFor(() => expect(m.sessionRoots).toHaveBeenCalledWith({ sessionId: "s1" }));
+    // 会话目录那一组默认展开，所以它一拿到根就去读 —— 而读的不带 origin 就会问本机
+    await waitFor(() => expect(m.listFiles).toHaveBeenCalledWith({ path: sessionRoot, origin }));
+  });
+});

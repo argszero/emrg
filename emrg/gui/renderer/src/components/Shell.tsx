@@ -852,14 +852,19 @@ export function Shell() {
    * screen as transcript rows, with the duration the daemon measured, and a second list
    * of them here was a copy that could disagree with the one being watched.
    */
-  const [roots, setRoots] = useState<{ agentRoot: string | null; sessionRoot: string | null }>({
+  const [roots, setRoots] = useState<{
+    agentRoot: string | null;
+    sessionRoot: string | null;
+    origin: string | null;
+  }>({
     agentRoot: null,
     sessionRoot: null,
+    origin: null,
   });
   useEffect(() => {
     let live = true;
     if (!activeSid) {
-      setRoots({ agentRoot: null, sessionRoot: null });
+      setRoots({ agentRoot: null, sessionRoot: null, origin: null });
       return () => {
         live = false;
       };
@@ -875,25 +880,47 @@ export function Shell() {
         if (live && r) setRoots(r);
       })
       .catch(() => {
-        if (live) setRoots({ agentRoot: null, sessionRoot: null });
+        if (live) setRoots({ agentRoot: null, sessionRoot: null, origin: null });
       });
     return () => {
       live = false;
     };
   }, [bridge, activeSid]);
-  const loadDir = useCallback((p: string) => bridge.listDir(p), [bridge]);
-  const loadFile = useCallback((p: string) => bridge.readFile(p), [bridge]);
+  // Every file channel below takes the machine the file lives on and hands it to the
+  // bridge: `null` or absent is this computer, `remote|<sid>` is the one behind that
+  // connection. Dropping it here is what made a remote session's sidebar ask this
+  // machine for the other machine's directories — and its files — and get "path not
+  // found" for every one of them.
+  const loadDir = useCallback(
+    (p: string, origin?: string | null) => bridge.listDir(p, origin),
+    [bridge],
+  );
+  const loadFile = useCallback(
+    (p: string, window?: { startLine?: number; lineLimit?: number }, origin?: string | null) =>
+      bridge.readFile(p, window, origin),
+    [bridge],
+  );
   // Host, 2026-12-18: the document preview reads whole bytes (PDF / sheet / Office), not text pages.
-  const loadBytes = useCallback((p: string) => bridge.readFileBytes(p), [bridge]);
+  const loadBytes = useCallback(
+    (p: string, origin?: string | null) => bridge.readFileBytes(p, origin),
+    [bridge],
+  );
   // Host, 2026-12-18: Word / PowerPoint go through LibreOffice on the machine that owns the file.
-  const loadOfficePdf = useCallback((p: string) => bridge.convertOffice(p), [bridge]);
+  const loadOfficePdf = useCallback(
+    (p: string, origin?: string | null) => bridge.convertOffice(p, origin),
+    [bridge],
+  );
   // The editor's other two channels (issue #3095): what it needs to write a buffer back,
   // and to answer whether the file under an open tab moved on disk.
   const saveFile = useCallback(
-    (p: string, content: string, sid: string) => bridge.saveFile(p, content, sid),
+    (p: string, content: string, sid: string, origin?: string | null) =>
+      bridge.saveFile(p, content, sid, origin),
     [bridge],
   );
-  const statFile = useCallback((p: string) => bridge.statFile(p), [bridge]);
+  const statFile = useCallback(
+    (p: string, origin?: string | null) => bridge.statFile(p, origin),
+    [bridge],
+  );
   // Host, 2026-12-22: the editor's door to a file no tree lists. The chooser belongs to the
   // OS, asked through the main process, and what comes back is the same absolute path a
   // click in a tree hands over. Read once: the channel is on `window.emrg` from load on.
@@ -907,16 +934,31 @@ export function Shell() {
   // A column that is closed has no panel mounted, so it has no handle either: a file picked
   // in the session column would be handed to nothing. The request waits here for the one
   // render it takes the column to open, and opening it is what mounts the panel.
-  const pendingEditorOpen = useRef<{ path: string; root: string; preview: boolean } | null>(null);
-  const openFileInEditor = useCallback((req: { path: string; root: string; pin: boolean }) => {
-    const open = { path: req.path, root: req.root, preview: !req.pin };
-    if (editorRef.current) {
-      editorRef.current.openFile(open);
-      return;
-    }
-    pendingEditorOpen.current = open;
-    setRightOpen(true);
-  }, []);
+  const pendingEditorOpen = useRef<{
+    path: string;
+    root: string;
+    preview: boolean;
+    origin: string | null;
+  } | null>(null);
+  const openFileInEditor = useCallback(
+    (req: { path: string; root: string; pin: boolean; origin?: string | null }) => {
+      const open = {
+        path: req.path,
+        root: req.root,
+        preview: !req.pin,
+        // Without this the tab opens as a file of *this* machine even when the row was
+        // clicked in another machine's tree, and its first read comes back not found.
+        origin: req.origin ?? null,
+      };
+      if (editorRef.current) {
+        editorRef.current.openFile(open);
+        return;
+      }
+      pendingEditorOpen.current = open;
+      setRightOpen(true);
+    },
+    [],
+  );
   useEffect(() => {
     const pending = pendingEditorOpen.current;
     if (!rightOpen || !pending || !editorRef.current) return;
@@ -1550,6 +1592,7 @@ export function Shell() {
                 agentRoot={roots.agentRoot}
                 sessionRoot={roots.sessionRoot}
                 sessionRoots={activeSid ? (appState.sandboxRootsBySid[activeSid] ?? null) : null}
+                origin={roots.origin}
                 loadDir={loadDir}
                 onOpenFile={openFileInEditor}
               />

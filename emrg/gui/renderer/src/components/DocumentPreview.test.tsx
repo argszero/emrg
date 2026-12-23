@@ -48,7 +48,7 @@ describe("DocumentPreview", () => {
     );
     await waitFor(() => expect(screen.getByTestId("doc-docx")).toBeTruthy());
     expect(screen.getByTestId("doc-docx").getAttribute("data-size")).toBe(String(docx.length));
-    expect(loadBytes).toHaveBeenCalledWith("/docs/spec.docx");
+    expect(loadBytes).toHaveBeenCalledWith("/docs/spec.docx", null);
     expect(loadPdf).not.toHaveBeenCalled();
   });
 
@@ -60,7 +60,7 @@ describe("DocumentPreview", () => {
       wrap(<DocumentPreview path="/docs/slides.pptx" loadBytes={loadBytes} loadPdf={loadPdf} />),
     );
     await waitFor(() => expect(screen.getByTestId("doc-pdf")).toBeTruthy());
-    expect(loadPdf).toHaveBeenCalledWith("/docs/slides.pptx");
+    expect(loadPdf).toHaveBeenCalledWith("/docs/slides.pptx", null);
     expect(loadBytes).not.toHaveBeenCalled();
   });
 
@@ -88,7 +88,7 @@ describe("DocumentPreview", () => {
     render(wrap(<DocumentPreview path="/docs/paper.pdf" loadBytes={loadBytes} />));
     await waitFor(() => expect(screen.getByTestId("doc-pdf")).toBeTruthy());
     expect(screen.getByTestId("doc-pdf").getAttribute("data-size")).toBe(String(pdf.length));
-    expect(loadBytes).toHaveBeenCalledWith("/docs/paper.pdf");
+    expect(loadBytes).toHaveBeenCalledWith("/docs/paper.pdf", null);
   });
 
   it("parses a spreadsheet's bytes into a table", async () => {
@@ -109,7 +109,7 @@ describe("DocumentPreview", () => {
     render(wrap(<DocumentPreview path="/shots/a.png" loadBytes={loadBytes} />));
     await waitFor(() => expect(screen.getByTestId("doc-image")).toBeTruthy());
     expect(screen.getByTestId("doc-image-el").getAttribute("src")).toBe("blob:doc-preview-image");
-    expect(loadBytes).toHaveBeenCalledWith("/shots/a.png");
+    expect(loadBytes).toHaveBeenCalledWith("/shots/a.png", null);
   });
 
   it("a video lands in the media body with its controls, and annotation reaches it", async () => {

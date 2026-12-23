@@ -1172,7 +1172,7 @@ def _compact_records() -> list[dict]:
 
 
 def _spy_chunker(server, calls: list) -> None:
-    async def _chunked_compact(records):
+    async def _chunked_compact(session, records):
         calls.append("chunked")
         return "chunked summary"
     server._chunked_compact = _chunked_compact
@@ -1387,6 +1387,44 @@ def test_a_compact_record_carries_no_usage_key_when_the_call_reported_none():
     assert "usage" not in response
     assert "finish_reason" not in response
 
+
+def test_every_chunked_compact_request_is_recorded_with_its_usage(tmp_path):
+    """The chunker's requests are recorded too (measured 2026-12-22).
+
+    On master 10bfbbea a chunked compact over an over-budget history made 23
+    LLM requests and appended **0** records to llm.jsonl, while the single-call
+    path appended its 2 for one request — so the compaction that resends the
+    most history was the one with no cost and no cache-hit rate to read.
+    """
+    server = _make_server()
+    server.llm.config.context_window = 400
+    calls: list[int] = []
+
+    async def _chat(messages, tools=None, exchange=None):
+        calls.append(server._estimate_text(messages[0]["content"]))
+        if exchange is not None:
+            exchange["status"] = 200
+            exchange["headers"] = {}
+            exchange["payload"] = {"model": "m"}
+            exchange["usage"] = {"prompt_tokens": 120, "completion_tokens": 30,
+                                 "cache_hit_tokens": 64}
+            exchange["finish_reason"] = "stop"
+        return {"role": "assistant", "content": "segment summary"}
+
+    server.llm.chat = _chat
+    session = Session.create_with_id("chunked-usage", tmp_path)
+    asyncio.run(server._adaptive_chunk_summarize(session, _records_of_chars(20, 400), 0))
+
+    records = [json.loads(line) for line in
+               session._llm_path.read_text(encoding="utf-8").splitlines()]
+    requests = [r for r in records if r["type"] == "request"]
+    responses = [r for r in records if r["type"] == "response"]
+    assert len(calls) > 1  # the chunker really did chunk
+    assert len(requests) == len(responses) == len(calls)
+    assert all(r["compact"] is True for r in records)
+    assert all(r["usage"]["prompt_tokens"] == 120 for r in responses)
+    assert responses[0]["usage"]["cache_hit_tokens"] == 64
+    assert responses[0]["finish_reason"] == "stop"
 
 def test_the_compact_request_carries_the_conversation_the_round_sent():
     """A compact reuses the round's own prefix: the request is the message list
@@ -1766,7 +1804,7 @@ def test_chunk_cut_never_returns_an_empty_half():
     assert 0 < mid < len(records)
 
 
-def test_no_chunk_is_sent_over_the_budget():
+def test_no_chunk_is_sent_over_the_budget(tmp_path):
     """Every request the chunker makes fits the budget: the estimate cuts before
     sending, so no request depends on the provider refusing it."""
     server = _make_server()
@@ -1774,14 +1812,15 @@ def test_no_chunk_is_sent_over_the_budget():
     prompt = "Summarize this conversation segment:\n\n"
     sent: list[int] = []
 
-    async def _chat(messages, tools=None):
+    async def _chat(messages, tools=None, exchange=None):
         sent.append(server._estimate_text(messages[0]["content"]))
         return {"content": "segment summary"}
 
     server.llm.chat = _chat
     records = _records_of_chars(20, 400)
     total = server._estimate_text(server._records_to_text(records))
-    out = asyncio.run(server._adaptive_chunk_summarize(records, 0))
+    session = Session.create_with_id("chunk-budget", tmp_path)
+    out = asyncio.run(server._adaptive_chunk_summarize(session, records, 0))
     budget = server._compact_input_budget_tokens()
     assert out
     assert len(sent) > 1  # it did split
@@ -1865,7 +1904,7 @@ def _two_records() -> list[dict]:
     ]
 
 
-def _chunker_server(first_error: str):
+def _chunker_server(first_error: str, session):
     """A server whose chunker's **first** summarise call fails with
     `first_error` and whose later calls succeed, recording every prompt."""
     server = _make_server()
@@ -1881,32 +1920,36 @@ def _chunker_server(first_error: str):
     return server, prompts
 
 
-def test_the_chunker_splits_on_a_wording_only_the_classifier_knew():
+def test_the_chunker_splits_on_a_wording_only_the_classifier_knew(tmp_path):
     """`prompt is too long` is in the classifier's marker list and was **not**
     in the chunker's inline list — this is the drift the change removes: the
     same failure used to be chunkable at one gate and fatal one frame deeper.
     """
+    session = Session.create_with_id("chunker-split", tmp_path)
     server, prompts = _chunker_server(
-        "LLM request failed: 400 headers={} body=the prompt is too long for this model"
+        "LLM request failed: 400 headers={} body=the prompt is too long for this model",
+        session,
     )
-    out = asyncio.run(server._adaptive_chunk_summarize(_two_records(), 0))
+    out = asyncio.run(server._adaptive_chunk_summarize(session, _two_records(), 0))
     # The split happened: 1 refused call + the two halves (one record each)
     # + the merge = 4. Measured, not computed from the code's intent.
     assert len(prompts) == 4, prompts
     assert out  # a merged summary came back rather than an exception
 
 
-def test_the_chunker_never_splits_a_content_refusal():
+def test_the_chunker_never_splits_a_content_refusal(tmp_path):
     """Negative control, and the one that matters: a refusal must propagate
     even when its text also carries a length marker — otherwise the chunker
     re-sends the very text the filter rejected, into every depth of the
     recursion (the loop that locked a session out)."""
+    session = Session.create_with_id("chunker-refusal", tmp_path)
     server, prompts = _chunker_server(
         'LLM request failed: 400 headers={} body={"error":{"message":'
-        '"Content Exists Risk: the prompt is too long","type":"invalid_request_error"}}'
+        '"Content Exists Risk: the prompt is too long","type":"invalid_request_error"}}',
+        session,
     )
     with pytest.raises(RuntimeError) as excinfo:
-        asyncio.run(server._adaptive_chunk_summarize(_two_records(), 0))
+        asyncio.run(server._adaptive_chunk_summarize(session, _two_records(), 0))
     assert len(prompts) == 1, "the chunker re-sent a refused request"
     assert classify_llm_error(excinfo.value) == CONTENT_RISK
 

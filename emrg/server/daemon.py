@@ -8083,7 +8083,6 @@ class EmrgServer:
         if not summary.strip():
             summary = "Summary unavailable."
 
-        # Log compact LLM call
         session.append_llm({
             "type": "request",
             "model": self.llm.config.model,
@@ -8116,6 +8115,48 @@ class EmrgServer:
             response_record["finish_reason"] = finish_reason
         session.append_llm(response_record)
         return summary
+
+    async def _compact_chat(
+        self, session: Session, messages: list[dict], default_content: str = "",
+    ) -> str:
+        """Send one request of the chunked fallback, and record it.
+
+        The single-call compact records its own request and response inline
+        (:meth:`_do_compact`). Every request the chunker sends — one per segment
+        summary and one per merge — comes through here instead, because measured
+        2026-12-22 on master 10bfbbea they made 23 requests and appended 0
+        records, so the compaction whose bill is largest was the one that left
+        no trace. The response carries the usage and finish_reason the provider
+        reported; an absent reading leaves the key out rather than writing a
+        zero.
+        """
+        exchange: dict = {}
+        msg = await self.llm.chat(messages, tools=None, exchange=exchange)
+        content = msg.get("content", default_content)
+
+        session.append_llm({
+            "type": "request",
+            "model": self.llm.config.model,
+            "messages": messages,
+            "tools": None,
+            "compact": True,
+            "payload": (exchange or {}).get("payload", {}),
+        })
+        response_record: dict = {
+            "type": "response",
+            "content": content,
+            "compact": True,
+            "http_status": (exchange or {}).get("status", 0),
+            "response_headers": (exchange or {}).get("headers", {}),
+        }
+        usage = (exchange or {}).get("usage")
+        if usage is not None:
+            response_record["usage"] = usage
+        finish_reason = (exchange or {}).get("finish_reason")
+        if finish_reason is not None:
+            response_record["finish_reason"] = finish_reason
+        session.append_llm(response_record)
+        return content
 
     async def _compact_with_fallback(
         self, session: Session, records: list[dict], *, source: str,
@@ -8163,7 +8204,7 @@ class EmrgServer:
                 source, len(records), estimated, budget,
                 self.llm.config.context_window,
             )
-            return await self._chunked_compact(records)
+            return await self._chunked_compact(session, records)
         try:
             return await self._do_compact(
                 session, records, messages=messages, tools=tools,
@@ -8177,7 +8218,7 @@ class EmrgServer:
                 )
                 raise
             logger.warning("%s: normal compact too long, trying chunked: %s", source, e)
-            return await self._chunked_compact(records)
+            return await self._chunked_compact(session, records)
 
     async def _scrub_content_risk_record(
         self, session: Session, system_prompt: str,
@@ -8330,7 +8371,7 @@ class EmrgServer:
         return messages, compacted
 
     async def _chunked_compact(
-        self, records: list[dict], keep_recent: int = 5
+        self, session: Session, records: list[dict], keep_recent: int = 5
     ) -> str:
         """Adaptive chunked compact: split on LLM feedback, not estimates.
 
@@ -8344,7 +8385,7 @@ class EmrgServer:
             "chunked compact: %d records to summarize via adaptive splitting",
             len(to_compact),
         )
-        return await self._adaptive_chunk_summarize(to_compact, 0)
+        return await self._adaptive_chunk_summarize(session, to_compact, 0)
 
     @staticmethod
     def _split_records_by_tokens(records: list[dict]) -> int:
@@ -8379,7 +8420,9 @@ class EmrgServer:
                 return min(max(index + 1, 1), len(records) - 1)
         return len(records) - 1
 
-    async def _merge_two_summaries(self, first: str, second: str) -> str:
+    async def _merge_two_summaries(
+        self, session: Session, first: str, second: str
+    ) -> str:
         """Merge two segment summaries into one.
 
         A merger that fails falls back to the pair as it stands: a raw
@@ -8387,19 +8430,18 @@ class EmrgServer:
         """
         combined = f"{first}\n---\n{second}"
         try:
-            msg = await self.llm.chat([{
+            return await self._compact_chat(session, [{
                 "role": "user",
                 "content": (
                     "Merge these two conversation summaries into one "
                     f"coherent summary:\n\n{combined}"
                 ),
-            }], tools=None)
-            return msg.get("content", combined)
+            }], combined)
         except RuntimeError:
             return combined  # can't merge — return raw combined
 
     async def _adaptive_chunk_summarize(
-        self, records: list[dict], depth: int, max_depth: int = 8
+        self, session: Session, records: list[dict], depth: int, max_depth: int = 8
     ) -> str:
         """Summarize records, splitting *before* each request: on the size
         estimate first, then on a context-limit refusal the estimate missed.
@@ -8427,11 +8469,12 @@ class EmrgServer:
                 len(records), estimated, budget, mid, depth,
             )
             return await self._merge_two_summaries(
+                session,
                 await self._adaptive_chunk_summarize(
-                    records[:mid], depth + 1, max_depth,
+                    session, records[:mid], depth + 1, max_depth,
                 ),
                 await self._adaptive_chunk_summarize(
-                    records[mid:], depth + 1, max_depth,
+                    session, records[mid:], depth + 1, max_depth,
                 ),
             )
 
@@ -8446,15 +8489,14 @@ class EmrgServer:
                 estimated, budget, depth,
             )
             return await self._adaptive_chunk_summarize(
-                [record], depth + 1, max_depth,
+                session, [record], depth + 1, max_depth,
             )
 
         try:
-            msg = await self.llm.chat([{
+            return await self._compact_chat(session, [{
                 "role": "user",
                 "content": f"Summarize this conversation segment:\n\n{text}",
-            }], tools=None)
-            return msg.get("content", "")
+            }], "")
         except RuntimeError as e:
             if is_overlong_error(e) and depth < max_depth and len(records) > 1:
                 logger.warning(
@@ -8464,11 +8506,12 @@ class EmrgServer:
                 )
                 mid = self._split_records_by_tokens(records)
                 return await self._merge_two_summaries(
+                    session,
                     await self._adaptive_chunk_summarize(
-                        records[:mid], depth + 1, max_depth,
+                        session, records[:mid], depth + 1, max_depth,
                     ),
                     await self._adaptive_chunk_summarize(
-                        records[mid:], depth + 1, max_depth,
+                        session, records[mid:], depth + 1, max_depth,
                     ),
                 )
             raise
@@ -10158,12 +10201,18 @@ class EmrgServer:
         Returns {"type": "files_list", path, entries: [{name, path, type}],
         truncated?} — fields deliberately limited to name/type/path (no
         size/mtime: per-entry stat is expensive on 5000-entry directories).
+
+        A failure answers {"type": "files_list", error, error_code}. The code is what
+        lets a client say which failure this is in its own words instead of reprinting
+        this machine's sentence — `read_file` and `read_file_bytes` carry theirs for the
+        same reason.
         """
         raw = Path(path_str).expanduser()
         if not raw.is_absolute():
             await self._send(ws, {
                 "type": "files_list",
                 "error": "path must be absolute",
+                "error_code": "path_not_absolute",
             })
             return
         path = raw.resolve()
@@ -10172,12 +10221,14 @@ class EmrgServer:
                 await self._send(ws, {
                     "type": "files_list",
                     "error": f"path not found: {path}",
+                    "error_code": "not_found",
                 })
                 return
             if not path.is_dir():
                 await self._send(ws, {
                     "type": "files_list",
                     "error": f"not a directory: {path}",
+                    "error_code": "not_a_directory",
                 })
                 return
             entries = sorted(
@@ -10207,6 +10258,7 @@ class EmrgServer:
             await self._send(ws, {
                 "type": "files_list",
                 "error": f"cannot list directory: {exc}",
+                "error_code": "unreadable",
             })
 
     # 一整份文件的字节（PDF / xlsx / docx 预览用，宿主 2026-12-18）：base64 分片回去。
