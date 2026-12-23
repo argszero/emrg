@@ -720,3 +720,27 @@ test("create profile: a name the account does not hold is written, then switched
   ]);
   assert.deepStrictEqual(res, { ok: true, active: "zz-probe", created: true });
 });
+
+// ── 宿主 2026-12-23：远程会话的左栏三棵树满屏 path not found ──
+//
+// 根目录问对了机器，文件命令却没带上那台机器：`emrg:sessionRoots` 的远程成功分支丢掉了
+// `origin`，渲染层拿不到它，每一次 list_files 都被本机 daemon 拿另一台机器的路径去问自己。
+// 同时失败只有一句文本可读 —— 树把 `path not found: /Users/…` 原封不动印给宿主。
+test("宿主 2026-12-23: the roots answer names its machine and a failed listing carries a code", () => {
+  const src = read("main.js");
+
+  const roots = handlerArrow(src, "emrg:sessionRoots");
+  assert.match(
+    roots,
+    /return\s*\{\s*\.\.\.roots,\s*origin\s*\}/,
+    "远程根的成功答案要带上 origin：不带上，树就把另一台机器的路径问本机"
+  );
+
+  const list = handlerArrow(src, "emrg:listFiles");
+  assert.doesNotMatch(
+    list,
+    /throw new Error\(frame\.error\)/,
+    "失败不能再抛：ipcRenderer 只从 message 重建 Error，挂在它上面的错误码过不去"
+  );
+  assert.match(list, /errorCode:\s*frame\.error_code/, "失败当数据交回，并带上 daemon 的错误码");
+});

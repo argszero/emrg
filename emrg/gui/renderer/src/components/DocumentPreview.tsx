@@ -21,7 +21,7 @@ export interface DocumentBytes {
   size: number | null;
 }
 
-export type LoadBytes = (path: string) => Promise<DocumentBytes | null>;
+export type LoadBytes = (path: string, origin?: string | null) => Promise<DocumentBytes | null>;
 
 type State =
   | { status: "loading" }
@@ -33,6 +33,7 @@ type State =
 export function DocumentPreview({
   path,
   kind: givenKind,
+  origin = null,
   loadBytes,
   loadPdf,
   annoOn,
@@ -43,6 +44,8 @@ export function DocumentPreview({
 }: {
   path: string;
   kind?: PreviewKind;
+  /** The machine the file lives on: `null` = this one, `remote|<sid>` = another. */
+  origin?: string | null;
   loadBytes?: LoadBytes;
   /** Converts a Word / PowerPoint file to PDF on the machine that owns it (host, 2026-12-18). */
   loadPdf?: LoadBytes;
@@ -71,7 +74,7 @@ export function DocumentPreview({
       setState({ status: "loading" });
       void (async () => {
         try {
-          const answer = await loadPdf(path);
+          const answer = await loadPdf(path, origin);
           if (officeCancelled) return;
           if (!answer) {
             setState({ status: "office" });
@@ -100,7 +103,7 @@ export function DocumentPreview({
     setState({ status: "loading" });
     void (async () => {
       try {
-        const answer = await loadBytes(path);
+        const answer = await loadBytes(path, origin);
         if (cancelled) return;
         if (!answer) {
           setState({ status: "unavailable" });
@@ -115,7 +118,7 @@ export function DocumentPreview({
     return () => {
       cancelled = true;
     };
-  }, [path, kind, loadBytes, loadPdf]);
+  }, [path, kind, origin, loadBytes, loadPdf]);
 
   if (state.status === "loading") {
     return (

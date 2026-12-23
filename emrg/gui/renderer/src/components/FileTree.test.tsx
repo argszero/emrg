@@ -547,3 +547,27 @@ describe("刷新（issue #3226）", () => {
     expect(load).toHaveBeenLastCalledWith("/r/sub", null);
   });
 });
+
+it("daemon 给了错误码就印出那句话，不是原封不动的 path not found（宿主 2026-12-23）", async () => {
+  const failing = vi.fn(async () => {
+    const f = new Error("path not found: /r") as Error & { errorCode?: string | null };
+    f.errorCode = "not_found";
+    throw f;
+  });
+  renderTree(failing);
+  await waitFor(() =>
+    expect(screen.getByTestId("t-error")).toHaveTextContent("That directory does not exist"),
+  );
+  // 码换掉的是那一句，不是把错误吞掉：原始文案不留在屏幕上
+  expect(screen.getByTestId("t-error")).not.toHaveTextContent("path not found");
+});
+
+it("不认得的错误码仍印 daemon 自己的原话", async () => {
+  const failing = vi.fn(async () => {
+    const f = new Error("disk on fire") as Error & { errorCode?: string | null };
+    f.errorCode = "something_new";
+    throw f;
+  });
+  renderTree(failing);
+  await waitFor(() => expect(screen.getByTestId("t-error")).toHaveTextContent("disk on fire"));
+});

@@ -246,11 +246,13 @@ describe("词典完整性守卫（防漂移）", () => {
   // → 707 + 1 = 708。
   // 2026-12-22：编辑器里「打开任意文件…」的入口 `editor.openAny`，以及系统选择器自己
   // 打不开时的那句 `editor.openAnyFailed` —— 中英各加两条 → 708 + 2 = 710。
-  it("zh/en 各 710 个 key 且完全对齐", () => {
+  // 2026-12-23：目录树读不到时的四句（`inspector.treeNotAbsolute/treeNotFound/
+  // treeNotDirectory/treeUnreadable`），由 daemon 的 error_code 选一句 —— 710 + 4 = 714。
+  it("zh/en 各 714 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(710);
-    expect(enKeys.length).toBe(710);
+    expect(zhKeys.length).toBe(714);
+    expect(enKeys.length).toBe(714);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);
