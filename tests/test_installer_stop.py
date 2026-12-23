@@ -340,10 +340,6 @@ def test_make_installer_iss_writes_pyvenv_cfg():
     assert 'if [ -n "${WINDIR:-}" ]; then' in smoke
     assert "printf 'home = %s\\\\python-dist\\n'" in smoke
     assert 'PY_BIN="$HOME/.emrg/global/install/bin/python.exe"' in smoke
-    # upgrade_prompt.j2：本地等价安装也要写 bin\\pyvenv.cfg（绝对 home）
-    prompt = _read("emrg/server/prompts/upgrade_prompt.j2")
-    assert "bin/pyvenv.cfg" in prompt
-    assert "home = {{ install_dir }}\\bin\\python-dist" in prompt
 
 
 def test_make_installer_iss_old_python_health_check():

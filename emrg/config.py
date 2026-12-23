@@ -117,25 +117,6 @@ def resolve_model_vision(
 
 
 @dataclass
-class UpdateConfig:
-    """Auto-upgrade settings (rant 2026-08-20T12:33:59 — 自动升级重构).
-
-    enabled: master switch — when false, the daemon never checks for new
-        releases and never triggers an upgrade session.
-    delay_minutes: how long after a release is published before it becomes
-        eligible for upgrade (default 1440 = 1 day; the host can set 1 for
-        immediate). Granularity is minutes (host chose A). The check
-        interval is NOT configurable — hard-coded 5 minutes in upgrade.py.
-    Old fields check / ttl_hours / auto_download are removed (the
-    download-installer mechanism is fully replaced by the agent-driven
-    local equivalent install).
-    """
-
-    enabled: bool = True
-    delay_minutes: int = 1440
-
-
-@dataclass
 class SandboxConfig:
     """The ``[sandbox]`` section — which shell tool this instance mounts.
 
@@ -201,7 +182,6 @@ class EmrgConfig:
     """
 
     llm: LlmConfig = field(default_factory=LlmConfig)
-    update: UpdateConfig = field(default_factory=UpdateConfig)
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     client: ClientConfig = field(default_factory=ClientConfig)
     mcp: "McpConfig" = field(default_factory=_default_mcp)
@@ -400,7 +380,6 @@ def _refuse_non_regular(path: Path) -> None:
         load_config(path=…)          returns            IsADirectoryError      no return, 8 s
         load_config()                returns            IsADirectoryError      no return, 8 s
         load_sandbox_config()        returns            returns defaults       no return, 8 s
-        load_update_config()         returns            returns defaults       no return, 8 s
 
     The **directory** column is the reading that fixes the design: the kind one over
     already produces each site's answer, so the refusal adds no new answer. Every arm here
@@ -528,18 +507,12 @@ def parse_config(text: str) -> EmrgConfig:
         var_name = llm.api_key[2:-1]
         llm.api_key = os.environ.get(var_name, llm.api_key)
 
-    update_data = data.get("update", {})
-    update = UpdateConfig(
-        enabled=update_data.get("enabled", True),
-        delay_minutes=update_data.get("delay_minutes", 1440),
-    )
-
     # `[mcp]` is parsed here, by the module that owns its shape, so the daemon reads one
     # object per startup instead of opening a second source for the one section the four
     # above do not cover (design 2026-12-12 §01: the profile body is the configuration).
     from emrg.mcp.config import _mcp_from
 
-    return EmrgConfig(llm=llm, update=update, sandbox=_sandbox_from(data),
+    return EmrgConfig(llm=llm, sandbox=_sandbox_from(data),
                       client=_client_from(data), mcp=_mcp_from(data))
 
 
@@ -595,8 +568,8 @@ def load_sandbox_config() -> SandboxConfig:
     """Load only the ``[sandbox]`` section.
 
     The daemon constructs its tool registry from this. Missing config file or
-    missing section → the defaults (the ``pwsh_path`` chain decides), exactly as
-    :func:`load_update_config` tolerates both. There is no environment override:
+    missing section → the defaults (the ``pwsh_path`` chain decides), the way every
+    section loader here tolerates both. There is no environment override:
     the one that existed named a rollback P7 retired.
     """
     cfg = SandboxConfig()
@@ -608,26 +581,6 @@ def load_sandbox_config() -> SandboxConfig:
             data = {}
         cfg = _sandbox_from(data)
     return cfg
-
-
-def load_update_config() -> UpdateConfig:
-    """Load only the [update] section (rant 2026-08-10T07:12:12).
-
-    The daemon constructs the UpgradeManager from this helper. Missing config
-    file or missing section → defaults (enabled=True, delay_minutes=1440).
-    """
-    cfg_path = config_path()
-    if not cfg_path.exists():
-        return UpdateConfig()
-    try:
-        data = tomllib.loads(_read_config_text(cfg_path))
-    except _UNREADABLE_CONFIG:
-        return UpdateConfig()
-    update_data = data.get("update", {})
-    return UpdateConfig(
-        enabled=update_data.get("enabled", True),
-        delay_minutes=update_data.get("delay_minutes", 1440),
-    )
 
 
 

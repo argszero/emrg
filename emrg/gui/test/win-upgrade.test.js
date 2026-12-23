@@ -122,16 +122,18 @@ test("sha256File streams the real hash of a file", async () => {
   }
 });
 
-test("main.js wires the upgrade channel to the pure module and the installer handler", () => {
+test("main.js wires the update channels to the pure modules (host 2026-12-23: download, then apply)", () => {
   const main = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
   assert.match(main, /require\("\.\/win-upgrade"\)/);
-  assert.match(main, /ipcMain\.handle\("emrg:startWinUpgrade"/);
-  assert.match(main, /pickInstallerAsset\(/);
-  assert.match(main, /sha256File\(/);
-  assert.match(main, /installerArgs\(/);
-  assert.match(main, /sendToRenderer\("update_available"/);
-  // Host, 2026-12-16: the Settings install button on both platforms.
+  assert.match(main, /require\("\.\/updater"\)/);
   assert.match(main, /ipcMain\.handle\("emrg:installUpdate"/);
-  assert.match(main, /pickMacPkgAsset\(/);
-  assert.match(main, /"\/usr\/sbin\/installer"/);
+  assert.match(main, /ipcMain\.handle\("emrg:applyUpdate"/);
+  assert.match(main, /pickUpdateAsset\(/);
+  assert.match(main, /applyUpdateScript\(/);
+  assert.match(main, /applySpawn\(/);
+  assert.match(main, /sha256File\(/);
+  assert.match(main, /sendToRenderer\("update_available"/);
+  // 旧的「下载完立刻 call 安装器」那条路没有了：两个入口都没了。
+  assert.doesNotMatch(main, /ipcMain\.handle\("emrg:startWinUpgrade"/);
+  assert.doesNotMatch(main, /\.\/usr\/sbin\/installer/);
 });

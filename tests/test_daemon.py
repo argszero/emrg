@@ -4296,7 +4296,6 @@ def _make_shutdown_server(tmp_path) -> EmrgServer:
     server = _make_server()
     server._stop_reason = "cancel"
     server._skills_ttl_task = None
-    server._upgrade_tick_task = None
     server._port_keepalive_task = None
     server._scheduler = AsyncMock()  # stop_all + wait_all, no real handlers
     server._scheduler.stop_all = MagicMock()  # real API is sync
@@ -4349,7 +4348,8 @@ def test_shutdown_all_logs_reason_and_cleanup_steps(tmp_path, caplog):
     text = caplog.text
     assert "daemon stopping (reason=cancel, handlers=0) — cleaning up" in text
     assert "cancelled skills-ttl loop" in text
-    assert "cancelled upgrade-tick loop" in text
+    # The upgrade poll is gone (host 2026-12-23): there is no tick loop to cancel.
+    assert "upgrade-tick" not in text
     assert "cancelled port-keepalive loop" in text
     # The config hot-reload loop is gone with the file it watched (design 2026-12-12 §06):
     # the daemon reads its profile once at startup and again after a save, so there is no

@@ -246,13 +246,15 @@ describe("词典完整性守卫（防漂移）", () => {
   // → 707 + 1 = 708。
   // 2026-12-22：编辑器里「打开任意文件…」的入口 `editor.openAny`，以及系统选择器自己
   // 打不开时的那句 `editor.openAnyFailed` —— 中英各加两条 → 708 + 2 = 710。
-  // 2026-12-23：目录树读不到时的四句（`inspector.treeNotAbsolute/treeNotFound/
-  // treeNotDirectory/treeUnreadable`），由 daemon 的 error_code 选一句 —— 710 + 4 = 714。
-  it("zh/en 各 714 个 key 且完全对齐", () => {
+  // 2026-12-23：两处改动合流 —— 自动升级与会话升级删掉（「自动更新」那一段、两个设置字段、
+  // 会话升级按钮、「安装后重启」几串文案一起没了：-9，下载/升级两步各加一句：+2），
+  // 加上目录树读不到时的四句（`inspector.treeNotAbsolute/treeNotFound/treeNotDirectory/
+  // treeUnreadable`，由 daemon 的 error_code 选一句：+4）→ 710 - 9 + 2 + 4 = 707。
+  it("zh/en 各 707 个 key 且完全对齐", () => {
     const zhKeys = Object.keys(ZH_DICT);
     const enKeys = Object.keys(EN_DICT);
-    expect(zhKeys.length).toBe(714);
-    expect(enKeys.length).toBe(714);
+    expect(zhKeys.length).toBe(707);
+    expect(enKeys.length).toBe(707);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
     expect(Object.keys(DICTS)).toEqual(["zh", "en"]);

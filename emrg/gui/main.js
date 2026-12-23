@@ -15,9 +15,11 @@ const { spawn } = require("child_process");
 const crypto = require("crypto");
 const { parse: parseToml } = require("smol-toml");
 const { generateSessionId, isSessionId, pickSessionCwd, installedPython, installedPythonPath } = require("./daemon_client");
-// Windows 一键升级的纯判断（宿主 2026-12-15）：挑哪个资产、校验哪个摘要、给安装器哪些
-// 参数都住在这个模块里（test/win-upgrade.test.js 真执行它）；这里只做下载、校验、启动。
-const { releaseApiUrl, pickInstallerAsset, pickMacPkgAsset, installerArgs, installerPath, sha256File } = require("./win-upgrade");
+// 升级里不碰 Electron 的那一半（宿主 2026-12-15 / 12-23）：挑哪个资产、校验哪个摘要、
+// 替换脚本长什么样都住在纯模块里（test/updater.test.js 真执行它）；这里只做下载、校验、
+// 启动那个脚本。
+const { releaseApiUrl, installerPath, sha256File } = require("./win-upgrade");
+const { pickUpdateAsset, applyUpdateScript, applySpawn } = require("./updater");
 // 附件落盘的名字与写盘（宿主 2026-12-04T10:05:35）：这个文件不被单测执行，所以判断住在
 // 那个纯模块里，这里只接 IPC。
 const { saveFromPath: saveAttachmentFromPath, saveFromBase64: saveAttachment } = require("./attachment-save");
@@ -236,11 +238,11 @@ function main() {
   let lastReleaseCheckAt = 0;
   let winUpgradeLaunched = false;
   const RELEASE_CHECK_MS = 300_000;
-  // 这台机器上的界面能不能自己把新版本装上（宿主 2026-12-15）：只有 Windows 安装版能。
-  // 源码模式没有可覆盖的安装目录，别的平台没有这一个安装器，两者都不该弹点得动的按钮。
-  const SELF_UPDATE = process.platform === "win32" && app.isPackaged;
-  // macOS 安装版同样能自己装：release 里有 pkg，装进当前用户 home（宿主 2026-12-16）。
-  const MAC_SELF_INSTALL = process.platform === "darwin" && app.isPackaged;
+  // 这台机器上的界面能不能自己把新版本装上（宿主 2026-12-23）：三个平台的安装版都能 ——
+  // Windows 解压安装树 zip、macOS 跑 pkg、Linux 换掉正在运行的 AppImage。源码模式没有可
+  // 覆盖的安装目录，不该弹点得动的按钮。
+  const SELF_UPDATE = app.isPackaged
+    && (process.platform === "win32" || process.platform === "darwin" || process.platform === "linux");
   const HEARTBEAT_MS = 15_000;
   // P4（rant 15:07:19）：跨项目打开的会话状态——sid → {projectName, projectPath,
   // lastActive}。写盘防抖 1s（打开/关闭/切换时更新，镜像 rant 设计）。
@@ -1283,132 +1285,106 @@ function main() {
       return reportInstall({ percent: Math.max(0, Math.min(100, Math.round((got / total) * 100))) });
     }
 
-    // Windows 一键升级（宿主 2026-12-15）：界面把「要装哪个 tag」交给这里，剩下的全在
-    // 主进程——取 release、挑安装器、下载、核对 SHA-256、静默启动，然后自己退出。旧
-    // 版本由安装器的 PrepareToInstall（stop_all.py）关掉，新版本由 [Run] 拉起来。
-    // 失败一律作为数据返回：下载不动、摘要不符、release 里没有 Windows 安装器都是
-    // 「升级没有开始」，旧版本还在跑，界面据此把原因说给宿主听。
-    async function runWinUpgrade(tag, version) {
+    // 宿主 2026-12-23：三个平台一条流程。点「下载」把 release 的资产取下来、核对
+    // SHA-256，停在「就绪」；点「升级到 vX」才由独立进程动手（`emrg:applyUpdate`）。
+    // 下载器自己不是替换者：它一退出，安装目录里的文件锁才松得开。
+    async function downloadUpdate(tag, version) {
       if (winUpgradeLaunched) return { ok: false, already: true };
       winUpgradeLaunched = true;
       const dir = path.join(os.tmpdir(), `emrg-upgrade-${tag}`);
-      const logPath = path.join(dir, "install.log");
       startInstallProgress(tag, version);
       try {
         cleanupOldUpgradeDirs();
         fs.mkdirSync(dir, { recursive: true });
         installLog(`fetching the release of ${tag}`);
         const release = await httpsGetJson(releaseApiUrl(tag));
-        const asset = pickInstallerAsset(release, version);
-        if (!asset) throw new Error(`Release ${tag} has no Windows installer.`);
+        const asset = pickUpdateAsset(release, version, process.platform, process.arch);
+        if (!asset) throw new Error(`Release ${tag} carries no update for this platform.`);
         if (!asset.url) throw new Error(`Release ${tag} gives no download link for ${asset.name}.`);
         if (!asset.sha256) {
           throw new Error(`Release ${tag} publishes no SHA-256 for ${asset.name}; the download cannot be trusted.`);
         }
-        const installer = installerPath(dir, asset.name);
+        const file = installerPath(dir, asset.name);
         installLog(`downloading ${asset.name}`);
-        await downloadToFile(asset.url, installer, 300000, 0, installProgressPercent);
+        await downloadToFile(asset.url, file, 300000, 0, installProgressPercent);
         installLog("checking the SHA-256 of the download");
-        const got = await sha256File(installer);
+        const got = await sha256File(file);
         if (got !== asset.sha256) {
-          try { fs.rmSync(installer, { force: true }); } catch { /* ignore */ }
-          throw new Error("The downloaded installer did not match the published SHA-256.");
+          try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
+          throw new Error("The downloaded update did not match the published SHA-256.");
         }
+        logger.info(`[gui] update downloaded and verified: ${tag} (${asset.name})`);
+        installLog("downloaded and verified — ready to install");
+        reportInstall({ phase: "ready", done: true, ok: true, percent: 100, file, asset: asset.name });
+        return { ok: true, asset: asset.name, file };
+      } catch (e) {
+        winUpgradeLaunched = false;
+        logger.warn(`[gui] update download failed: ${e.message}`);
+        installLog(`failed: ${e.message}`);
+        reportInstall({ phase: "failed", done: true, ok: false, error: e.message });
+        return { ok: false, error: e.message };
+      }
+    }
+
+    // 宿主 2026-12-23：下载完、核对过的那一份，由这个进程之外的一个脚本装上去。
+    // 脚本按序做三件事：结束 EMRG 的整个进程树（更新脚本自己的祖先链除外）、把新文件
+    // 放到该在的位置、重新启动 GUI。它 detached 出去，不随这个进程退出。
+    ipcMain.handle("emrg:applyUpdate", async () => {
+      const p = installProgress;
+      if (!p || p.phase !== "ready" || !p.file) {
+        return { ok: false, error: "No downloaded update is ready to install." };
+      }
+      const appImage = process.env.APPIMAGE || "";
+      if (process.platform === "linux" && !appImage) {
+        return { ok: false, error: "This build does not know which AppImage file it was started from." };
+      }
+      try {
+        const dir = path.dirname(p.file);
+        const plan = applyUpdateScript({
+          platform: process.platform,
+          install: path.join(os.homedir(), ".emrg", "global", "install"),
+          file: p.file,
+          pid: process.pid,
+          tmp: dir,
+          log: path.join(dir, "install.log"),
+          appImage,
+          home: os.homedir(),
+        });
+        const scriptPath = path.join(dir, plan.name);
+        fs.writeFileSync(scriptPath, plan.text, { encoding: "utf8", mode: 0o755 });
+        fs.chmodSync(scriptPath, 0o755);
+        const how = applySpawn(process.platform, scriptPath);
         await new Promise((resolve, reject) => {
-          const child = spawn(installer, installerArgs(logPath), { detached: true, stdio: "ignore" });
+          const child = spawn(how.command, how.args, {
+            detached: true, stdio: "ignore", ...how.options,
+          });
           child.once("error", reject);
           child.once("spawn", () => { child.unref(); resolve(); });
         });
-        logger.info(`[gui] win upgrade started: ${tag}, installer log ${logPath}`);
-        installLog(`installer started, log at ${logPath}`);
-        reportInstall({ phase: "done", done: true, ok: true, percent: 100 });
-        // 安装器第一步就是 stop_all.py 关掉 GUI。本进程自己先退出，让文件锁松开，
+        logger.info(`[gui] update handoff: ${p.tag} -> ${scriptPath}`);
+        installLog(`handed over to ${plan.name}`);
+        reportInstall({ phase: "applying" });
+        // 替换脚本第一步就是结束 EMRG 的进程树。这个进程先自己退出，让文件锁松开，
         // 也让宿主看到的是一次干净的关闭而不是被杀。
         setTimeout(() => { app.exit(0); }, 500);
-        return { ok: true, logPath };
+        return { ok: true, script: scriptPath };
       } catch (e) {
-        winUpgradeLaunched = false;
-        logger.warn(`[gui] win upgrade failed: ${e.message}`);
-        installLog(`failed: ${e.message}`);
+        logger.warn(`[gui] update handoff failed: ${e.message}`);
+        installLog(`failed to start the update: ${e.message}`);
         reportInstall({ phase: "failed", done: true, ok: false, error: e.message });
         return { ok: false, error: e.message };
       }
-    }
-
-    ipcMain.handle("emrg:startWinUpgrade", async (_e, payload) => {
-      if (!SELF_UPDATE) return { ok: false, error: "This build cannot install an update by itself." };
-      const tag = typeof payload?.tag === "string" ? payload.tag.trim() : "";
-      if (!/^v\d+[\w.+-]*$/.test(tag)) return { ok: false, error: "No release tag was given." };
-      return runWinUpgrade(tag, typeof payload?.version === "string" ? payload.version : "");
     });
 
-    // 宿主 2026-12-16：设置页的「安装」按钮。macOS 上走的是同一件事最轻的一段 ——
-    // 取 release 的 macos pkg、核对 SHA-256，再用 installer 装进当前用户 home（pkg 本身
-    // 就是 currentUserHome 域：payload 落到 ~/.emrg/global/install，postinstall 把
-    // EMRG.app 放进 ~/Applications）。装完磁盘上的版本已经比正在跑的进程新，收尾是一次
-    // 重启（emrg:restartDaemon 那条链）。
-    async function runMacUpgrade(tag, version) {
-      const dir = path.join(os.tmpdir(), `emrg-upgrade-${tag}`);
-      startInstallProgress(tag, version);
-      try {
-        cleanupOldUpgradeDirs();
-        fs.mkdirSync(dir, { recursive: true });
-        installLog(`fetching the release of ${tag}`);
-        const release = await httpsGetJson(releaseApiUrl(tag));
-        const asset = pickMacPkgAsset(release, version);
-        if (!asset) throw new Error(`Release ${tag} has no macOS installer.`);
-        if (!asset.url) throw new Error(`Release ${tag} gives no download link for ${asset.name}.`);
-        if (!asset.sha256) {
-          throw new Error(`Release ${tag} publishes no SHA-256 for ${asset.name}; the download cannot be trusted.`);
-        }
-        const pkg = installerPath(dir, asset.name);
-        installLog(`downloading ${asset.name}`);
-        await downloadToFile(asset.url, pkg, 300000, 0, installProgressPercent);
-        installLog("checking the SHA-256 of the download");
-        const got = await sha256File(pkg);
-        if (got !== asset.sha256) {
-          try { fs.rmSync(pkg, { force: true }); } catch { /* ignore */ }
-          throw new Error("The downloaded installer did not match the published SHA-256.");
-        }
-        const out = await new Promise((resolve) => {
-          const child = spawn(
-            "/usr/sbin/installer",
-            ["-pkg", pkg, "-target", "CurrentUserHomeDirectory"],
-            { stdio: ["ignore", "pipe", "pipe"] },
-          );
-          let text = "";
-          child.stdout.on("data", (d) => { text += String(d); });
-          child.stderr.on("data", (d) => { text += String(d); });
-          child.once("error", (e) => resolve({ code: -1, text: e.message }));
-          child.once("close", (code) => resolve({ code, text }));
-        });
-        if (out.code !== 0) {
-          throw new Error(out.text.trim().slice(-400) || `installer exited ${out.code}`);
-        }
-        logger.info(`[gui] mac upgrade installed: ${tag} (${asset.name})`);
-        installLog("installed — restart EMRG to run the new version");
-        reportInstall({ phase: "done", done: true, ok: true, percent: 100 });
-        return { ok: true, version, installer: asset.name };
-      } catch (e) {
-        logger.warn(`[gui] mac upgrade failed: ${e.message}`);
-        installLog(`failed: ${e.message}`);
-        reportInstall({ phase: "failed", done: true, ok: false, error: e.message });
-        return { ok: false, error: e.message };
-      }
-    }
-
-    // 宿主 2026-12-16：一条通道给两个平台 —— Windows 交给下载好的安装器，macOS 用 pkg。
-    // 两者都先核对 GitHub 发布的 SHA-256；返回 ok:false 就是「还没开始」，界面照实说。
+    // 宿主 2026-12-23：点「下载」的那一下 —— 只下载、核对，不替换任何文件。
     ipcMain.handle("emrg:installUpdate", async (_e, payload) => {
       const tag = typeof payload?.tag === "string" ? payload.tag.trim() : "";
       if (!/^v\d+[\w.+-]*$/.test(tag)) return { ok: false, error: "No release tag was given." };
       const version = typeof payload?.version === "string" ? payload.version : "";
-      if (SELF_UPDATE) return runWinUpgrade(tag, version);
-      if (MAC_SELF_INSTALL) return runMacUpgrade(tag, version);
-      return { ok: false, error: "This build cannot install an update by itself." };
+      if (!SELF_UPDATE) return { ok: false, error: "This build cannot install an update by itself." };
+      return downloadUpdate(tag, version);
     });
 
-    // 宿主 2026-12-17：界面切走再回来时，安装进度（进度条 + 日志）从主进程这一份复原。
     ipcMain.handle("emrg:updateInstallState", async () => installProgress);
 
     /**

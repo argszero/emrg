@@ -46,11 +46,6 @@ export interface SettingsPanelProps {
    * means "an install is starting, clear the old banner".
    */
   onInstallFailed?: (text: string | null) => void;
-  /**
-   * Host, 2026-12-17: 「会话升级到 vX」 — the shell switches to the emrg-upgrade session and
-   * sends it the version to install. This panel only says which version was asked for.
-   */
-  onUpgradeInSession?: (version: string) => void;
 }
 
 /** What the main process reports about a running download/install (进度条 + 日志). */
@@ -58,6 +53,10 @@ export interface InstallProgress {
   tag?: string;
   version?: string;
   phase?: string;
+  /** 下载好的那一份在磁盘上的位置（phase 走到 "ready" 之后才有）。 */
+  file?: string | null;
+  /** 下载的是 release 里的哪个资产。 */
+  asset?: string | null;
   percent?: number | null;
   log?: string[];
   done?: boolean;
@@ -192,10 +191,13 @@ interface EmrgBridge {
    */
   checkUpdate?(): Promise<UpdateCheckReading | null>;
   /**
-   * Host, 2026-12-16: install the newer version (Windows silent installer, macOS pkg).
-   * `ok: false` means the install never started, and `error` says why.
+   * Host, 2026-12-23: download this release's asset and verify its SHA-256 — nothing is
+   * replaced yet. `ok: false` means the download never completed, and `error` says why.
    */
-  installUpdate?(p: { tag: string; version: string }): Promise<{ ok?: boolean; error?: string; already?: boolean; version?: string; installer?: string } | null>;
+  installUpdate?(p: { tag: string; version: string }): Promise<{ ok?: boolean; error?: string; already?: boolean; file?: string } | null>;
+  /** Host, 2026-12-23: hand the verified download to a detached process that ends EMRG,
+   *  puts the files in place and starts the GUI again. */
+  applyUpdate?(): Promise<{ ok?: boolean; error?: string } | null>;
   /** Host, 2026-12-17: the download's progress as the main process holds it (restores on return). */
   updateInstallState?(): Promise<InstallProgress | null>;
   onUpdateInstall?(cb: (state: InstallProgress) => void): (() => void) | void;
@@ -240,11 +242,8 @@ function VersionReading({
   onCheck,
   installing = false,
   installError = null,
-  installedVersion = null,
   onInstall,
-  onRestart,
-  restarting = false,
-  onSessionUpgrade,
+  onApply,
   progress = null,
 }: {
   reading: UpdateCheckReading | null;
@@ -252,14 +251,14 @@ function VersionReading({
   onCheck: () => void;
   installing?: boolean;
   installError?: string | null;
-  installedVersion?: string | null;
   onInstall?: () => void;
-  onRestart?: () => void;
-  restarting?: boolean;
-  onSessionUpgrade?: () => void;
+  onApply?: () => void;
   progress?: InstallProgress | null;
 }) {
   const { t } = useI18n();
+  // 宿主 2026-12-23：两步 —— 下完核对过的那一份停在 "ready"，这才出现「升级到」按钮。
+  const ready = progress?.phase === "ready";
+  const applying = progress?.phase === "applying";
   const state = checking
     ? "checking"
     : !reading
@@ -303,44 +302,39 @@ function VersionReading({
           className="btn"
           data-testid="settings-check-update"
           onClick={onCheck}
-          disabled={checking || installing}
+          disabled={checking || installing || applying}
         >
           {checking ? t("settings.updateChecking") : t("settings.updateCheckBtn")}
         </button>
-        {state === "newer" && onSessionUpgrade && !installedVersion ? (
-          <button
-            type="button"
-            className="btn"
-            data-testid="settings-upgrade-in-session"
-            onClick={onSessionUpgrade}
-            disabled={installing || checking}
-          >
-            {t("settings.updateSessionBtn", { version: reading?.version ?? "" })}
-          </button>
-        ) : null}
-        {state === "newer" && onInstall && !installedVersion ? (
+        {/* 宿主 2026-12-23：先「下载」，再「升级到」——中间那一步是宿主自己的时间。 */}
+        {state === "newer" && onInstall && !ready ? (
           <button
             type="button"
             className="btn btn-primary"
             data-testid="settings-install-update"
             onClick={onInstall}
-            disabled={installing || checking}
+            disabled={installing || checking || applying}
           >
             {t("settings.updateInstallBtn", { version: reading?.version ?? "" })}
           </button>
         ) : null}
-        {state === "newer" && installedVersion && onRestart ? (
+        {ready && onApply ? (
           <button
             type="button"
             className="btn btn-primary"
-            data-testid="settings-restart-after-install"
-            onClick={onRestart}
-            disabled={restarting}
+            data-testid="settings-apply-update"
+            onClick={onApply}
+            disabled={applying}
           >
-            {t("settings.updateRestartBtn")}
+            {t("settings.updateApplyBtn", { version: progress?.version || (reading?.version ?? "") })}
           </button>
         ) : null}
       </div>
+      {ready ? (
+        <div className="hint" data-testid="about-update-ready" style={{ marginTop: 6 }}>
+          {t("settings.updateReadyHint", { version: progress?.version || (reading?.version ?? "") })}
+        </div>
+      ) : null}
       {progress && (progress.log?.length ?? 0) > 0 ? (
         <div className="hint" style={{ marginTop: 6 }}>
           <progress
@@ -356,11 +350,6 @@ function VersionReading({
               {line}
             </div>
           ))}
-        </div>
-      ) : null}
-      {state === "newer" && installedVersion ? (
-        <div className="hint" data-testid="about-update-installed" style={{ marginTop: 6 }}>
-          {t("settings.updateInstalledRestart", { version: installedVersion })}
         </div>
       ) : null}
       {installError ? (
@@ -492,7 +481,6 @@ export function SettingsPanel({
   evolutionCount = null,
   onOpenSession,
   onInstallFailed,
-  onUpgradeInSession,
 }: SettingsPanelProps) {
   const { t } = useI18n();
   const [tab, setTab] = useState<SettingsTab>("model");
@@ -537,7 +525,6 @@ export function SettingsPanel({
   // 安装（宿主 2026-12-16）：查到新版本后的「安装」按钮，以及装完后的重启提示。
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
-  const [installedVersion, setInstalledVersion] = useState<string | null>(null);
   // Host, 2026-12-17: the download's progress, held by the main process — so switching
   // away from this page and coming back still shows the bar and the log it left behind.
   const [installProgress, setInstallProgress] = useState<InstallProgress | null>(null);
@@ -1144,13 +1131,37 @@ export function SettingsPanel({
         onInstallFailed?.(t("settings.updateInstallFailed", { reason }));
         return;
       }
-      setInstalledVersion(res.version || reading.version);
+      // 走到这里只说明「下载好了、核对过了」——替换文件的按钮由 progress 的 ready 相位
+      // 带出来，不在这里决定。
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
       setInstallError(reason);
       onInstallFailed?.(t("settings.updateInstallFailed", { reason }));
     } finally {
       setInstallingUpdate(false);
+    }
+  }
+
+  /** 把下载好的那一份交出去（宿主 2026-12-23）：由独立进程结束 EMRG、换文件、重新启动。
+   *  这个进程随后自己退出，所以成功时这里不会再收到什么，页面留在「正在交接」。 */
+  async function handleApplyUpdate() {
+    const b = bridge();
+    setInstallError(null);
+    if (!b?.applyUpdate) {
+      setInstallError(t("settings.updateFailedNoChannel"));
+      return;
+    }
+    try {
+      const res = await b.applyUpdate();
+      if (res && res.ok === false) {
+        const reason = res.error || "unknown";
+        setInstallError(reason);
+        onInstallFailed?.(t("settings.updateInstallFailed", { reason }));
+      }
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      setInstallError(reason);
+      onInstallFailed?.(t("settings.updateInstallFailed", { reason }));
     }
   }
 
@@ -1565,20 +1576,6 @@ export function SettingsPanel({
           </div>
         )}
 
-        {/* ── 自动更新（issue #3221）：决定会不会自己装、装之前等多久 ── */}
-        {tab === "about" && (
-          <div className="panel-tab-body" data-settings-body="update" data-testid="settings-body-update">
-            <div className="settings-group">
-              <div className="settings-group-title">{t("settings.groupUpdate")}</div>
-              {renderFields("about")}
-              <div className="hint" data-testid="settings-update-interval-note">
-                {t("settings.updateIntervalNote")}
-              </div>
-            </div>
-          </div>
-        )}
-
-
         {/* ── 外观 ── */}
         {tab === "appearance" && (
           <div className="panel-tab-body" data-settings-body="appearance" data-testid="settings-body-appearance">
@@ -1669,16 +1666,9 @@ export function SettingsPanel({
                 onCheck={() => void handleCheckUpdate()}
                 installing={installingUpdate}
                 installError={installError}
-                installedVersion={installedVersion}
                 onInstall={() => void handleInstallUpdate()}
-                onRestart={() => void handleRestartDaemon()}
-                restarting={restarting}
+                onApply={() => void handleApplyUpdate()}
                 progress={installProgress ?? (installingUpdate ? { log: [t("settings.updateInstalling", { version: (pressReading ?? latestRelease)?.version ?? "" })] } : null)}
-                onSessionUpgrade={
-                  onUpgradeInSession
-                    ? () => onUpgradeInSession((pressReading ?? latestRelease)?.version ?? "")
-                    : undefined
-                }
               />
             </div>
             <div className="settings-group">

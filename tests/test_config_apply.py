@@ -29,7 +29,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from emrg.config import LlmConfig, UpdateConfig, parse_config
+
+from emrg.config import LlmConfig, parse_config
 from emrg.server import config_apply as ca
 from emrg.server import remote_config as rc
 from emrg.server.config_apply import ConfigApplier, describe
@@ -64,10 +65,6 @@ def _live(text: str = BASE) -> LlmConfig:
     return parse_config(text).llm
 
 
-def _live_update(text: str = BASE) -> UpdateConfig:
-    return parse_config(text).update
-
-
 # ── the decision half ────────────────────────────────────────────────
 
 
@@ -79,10 +76,6 @@ def test_the_type_table_covers_every_reloadable_field():
     object is exactly the defect the whole-revision check exists to prevent.
     """
     assert set(ca._TYPES) == set(ca.reloadable_fields())
-
-
-def test_the_update_type_table_covers_every_field():
-    assert set(ca._UPDATE_TYPES) == set(ca.update_reloadable_fields())
 
 
 def test_every_live_field_is_reloadable_by_default():
@@ -187,49 +180,15 @@ def test_a_model_change_is_reported_not_assigned():
     assert applier.live.model == "model-a", "the daemon assigns the model, on its own path"
 
 
-def test_an_update_section_edit_is_applied_in_place():
-    applier = ConfigApplier(_live(), live_update=_live_update())
-
-    outcome = applier.apply_profile(
-        13, BASE + "\n[update]\nenabled = false\ndelay_minutes = 30\n"
-    )
-
-    assert outcome.error is None
-    assert outcome.update_applied == ["enabled", "delay_minutes"]
-    assert outcome.applied == []
-    assert applier.live_update.enabled is False
-    assert applier.live_update.delay_minutes == 30
-
-
-def test_a_wrongly_typed_update_field_names_its_section():
-    applier = ConfigApplier(_live(), live_update=_live_update())
-
-    outcome = applier.apply_profile(14, BASE + '\n[update]\ndelay_minutes = "a day"\n')
-
-    assert outcome.error == "[update] delay_minutes is str, expected int"
-    assert applier.live_update.delay_minutes == 1440
-
-
-def test_an_applier_without_the_update_object_does_not_own_that_section():
-    """No `live_update` means the section is neither checked nor applied — stated, not implied."""
+def test_describe_names_what_moved():
     applier = ConfigApplier(_live())
 
-    outcome = applier.apply_profile(15, BASE + '\n[update]\ndelay_minutes = "a day"\n')
-
-    assert outcome.error is None
-    assert outcome.update_applied == []
-
-
-def test_describe_names_what_moved():
-    applier = ConfigApplier(_live(), live_update=_live_update())
-
     outcome = applier.apply_profile(
-        16, BASE.replace("max_tokens = 100", "max_tokens = 900") + "\n[update]\ndelay_minutes = 60\n"
+        16, BASE.replace("max_tokens = 100", "max_tokens = 900")
     )
 
     line = describe(outcome)
     assert "changed=max_tokens" in line
-    assert "[update] changed=delay_minutes" in line
 
 
 def test_a_rejected_profile_is_described_as_a_rejection():
@@ -432,13 +391,12 @@ def test_an_unreachable_service_is_logged_once(monkeypatch, caplog):
     assert "unreachable" in (server._config_service_error or "")
 
 
-def test_the_daemons_own_applier_owns_both_sections():
-    """The construction that ships, not one a fixture built: dropping `live_update=` here
-    would leave the `[update]` section applied in appearance only."""
+def test_the_daemons_own_applier_owns_the_live_llm_config():
+    """The construction that ships, not one a fixture built: the applier's subject is the
+    very object the daemon's LLM reads, or an applied edit would land on a copy."""
     server = _server()
 
     assert server._config_applier.live is server.llm.config
-    assert server._config_applier.live_update is server._update_config
 
 
 def test_a_healthy_apply_clears_the_recorded_failure(monkeypatch):

@@ -66,9 +66,10 @@ function mockEmrg() {
   // Host, 2026-12-16: machine id → name, for the sidebar's remote session label.
   const listMachines = vi.fn().mockResolvedValue({ machines: [], linked: true, error: null });
   const restartDaemon = vi.fn().mockResolvedValue({ ok: true });
-  // Windows 一键升级（宿主 2026-12-15）：界面把要装的 tag 交给 main，下载/校验/安装都在
-  // 那一边；init 里 can_self_update 为真的是那台能自更新的 Windows 安装版。
-  const startWinUpgrade = vi.fn().mockResolvedValue({ ok: true, logPath: "C:\\Temp\\install.log" });
+  // 升级（宿主 2026-12-15 / 12-23）：界面把要装的 tag 交给 main，下载与校验在那一边，
+  // 替换交给独立进程；init 里 can_self_update 为真的是能自更新的安装版。
+  const installUpdate = vi.fn().mockResolvedValue({ ok: true, file: "/tmp/emrg/EMRG.exe" });
+  const applyUpdate = vi.fn().mockResolvedValue({ ok: true });
   const init = vi.fn().mockResolvedValue({ can_self_update: true });
   const setModel = vi.fn().mockResolvedValue({ ok: true });
   const setSandbox = vi.fn().mockResolvedValue({ ok: true });
@@ -110,7 +111,8 @@ function mockEmrg() {
     sendRant,
     listMachines,
     restartDaemon,
-    startWinUpgrade,
+    installUpdate,
+    applyUpdate,
     setModel,
     setSandbox,
     setSandboxRoots,
@@ -145,7 +147,8 @@ function mockEmrg() {
     sendRant,
     listMachines,
     restartDaemon,
-    startWinUpgrade,
+    installUpdate,
+    applyUpdate,
     setModel,
     setSandbox,
     setSandboxRoots,
@@ -1241,10 +1244,10 @@ describe("Shell (Batch 5 slice 3 chat wiring)", () => {
     const banner = await screen.findByTestId("win-update-banner");
     expect(banner).toHaveTextContent("v0.3.122");
     // main 说「升级没有开始」时，旧版本还在跑：原因必须出现在横幅上。
-    m.startWinUpgrade.mockResolvedValueOnce({ ok: false, error: "no SHA-256 published" });
+    m.installUpdate.mockResolvedValueOnce({ ok: false, error: "no SHA-256 published" });
     fireEvent.click(screen.getByTestId("win-update-start"));
     await waitFor(() =>
-      expect(m.startWinUpgrade).toHaveBeenCalledWith({ tag: "v0.3.122", version: "0.3.122" }),
+      expect(m.installUpdate).toHaveBeenCalledWith({ tag: "v0.3.122", version: "0.3.122" }),
     );
     await waitFor(() =>
       expect(screen.getByTestId("win-update-banner-msg")).toHaveTextContent("no SHA-256 published"),

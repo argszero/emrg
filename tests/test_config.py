@@ -342,7 +342,7 @@ def test_load_config_refuses_a_fifo_subject(tmp_path, monkeypatch):
 def test_the_section_loaders_degrade_on_a_directory_subject(tmp_path, monkeypatch):
     """The readers whose contract is a default keep it: they degrade, never raise.
 
-    `load_sandbox_config` and `load_update_config` both read through
+    `load_sandbox_config` reads through
     `except (OSError, TOMLDecodeError)` and their docstrings promise defaults for a file
     they cannot read. `NotARegularFile` **is** an `OSError`, so the refusal lands in the
     handler already written there — the answer a directory already gets, one kind over.
@@ -354,7 +354,6 @@ def test_the_section_loaders_degrade_on_a_directory_subject(tmp_path, monkeypatc
     monkeypatch.setattr(cfg_mod, "config_path", lambda: cfg_path)
 
     assert within(DEADLINE_SECONDS, cfg_mod.load_sandbox_config) == cfg_mod.SandboxConfig()
-    assert within(DEADLINE_SECONDS, cfg_mod.load_update_config) == cfg_mod.UpdateConfig()
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="a FIFO needs os.mkfifo (POSIX)")
@@ -370,7 +369,6 @@ def test_the_section_loaders_degrade_on_a_fifo_subject(tmp_path, monkeypatch):
     monkeypatch.setattr(cfg_mod, "config_path", lambda: cfg_path)
 
     assert within(DEADLINE_SECONDS, cfg_mod.load_sandbox_config) == cfg_mod.SandboxConfig()
-    assert within(DEADLINE_SECONDS, cfg_mod.load_update_config) == cfg_mod.UpdateConfig()
 
 
 def test_the_section_loaders_degrade_on_an_undecodable_subject(tmp_path, monkeypatch):
@@ -388,17 +386,15 @@ def test_the_section_loaders_degrade_on_an_undecodable_subject(tmp_path, monkeyp
     """
     cfg_path = tmp_path / ".emrg" / "global" / "config.toml"
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    document = b'[sandbox]\npwsh_path = "/opt/pwsh"\n[update]\nenabled = false\n'
+    document = b'[sandbox]\npwsh_path = "/opt/pwsh"\n'
 
     cfg_path.write_bytes(document + b"# \xff\xfe\n")
     monkeypatch.setattr(cfg_mod, "config_path", lambda: cfg_path)
 
     assert within(DEADLINE_SECONDS, cfg_mod.load_sandbox_config) == cfg_mod.SandboxConfig()
-    assert within(DEADLINE_SECONDS, cfg_mod.load_update_config) == cfg_mod.UpdateConfig()
 
     cfg_path.write_bytes(document)
     assert cfg_mod.load_sandbox_config().pwsh_path == "/opt/pwsh"
-    assert cfg_mod.load_update_config().enabled is False
 
 
 def test_no_read_text_reaches_the_config_unasked():

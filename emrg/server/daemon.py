@@ -42,12 +42,10 @@ from emrg._win import win32_no_window_kwargs
 from emrg.config import (
     LlmConfig,
     SandboxConfig,
-    UpdateConfig,
     config_dir,
     logs_dir,
     find_model_entry,
     load_sandbox_config,
-    load_update_config,
     register_for_reading,
     resolve_model_vision,
 )
@@ -97,7 +95,6 @@ from emrg.mcp import McpManager, McpConfig, load_mcp_config
 from emrg.mcp.config import save_mcp_config
 from emrg.server import content_risk_probe
 from emrg.server import remote_config as config_service
-from emrg.server.upgrade import SESSION_ID as UPGRADE_SESSION_ID
 from emrg.server.tool_schedule import BATCH_NUM_PARAM, plan_batches
 from emrg.server.tool_types import ToolResult
 from emrg.server.usage_ledger import UsageLedger
@@ -133,15 +130,10 @@ from emrg.session import (
 #: nor the message declared one — the host's ruling B (2026-09-30T09:29).
 #:
 #: Deliberately *not* ``policy.DEFAULT_MODE``, and it must never become it: that
-#: constant stays ``danger-full-access``, pinned by ``tests/test_bash_v2_policy.py``
-#: and by the upgrade session's own pins. Silence carries two meanings here, by
-#: design. For an agent session nobody asked to confine, the host ruled the
-#: fail-safe is confinement. For the one session that must write outside its own
-#: cwd — the auto-upgrade — silence resolving to ``policy.DEFAULT_MODE`` is a
-#: *deployment* decision its consumer declared (rant 2026-09-23T21:46:12;
-#: confining it instead cost 23 attempts / 132 minutes / zero bytes written), so
-#: this default is applied only where a client's turn begins and never inside
-#: the injection rule that every path shares.
+#: constant stays ``danger-full-access``, pinned by ``tests/test_bash_v2_policy.py``.
+#: For an agent session nobody asked to confine, the host ruled the fail-safe is
+#: confinement, so this default is applied only where a client's turn begins and
+#: never inside the injection rule that every path shares.
 SESSION_DEFAULT_SANDBOX_MODE = "workspace-write"
 
 
@@ -155,22 +147,12 @@ def resolve_client_tier(session, req_sandbox: str | None = None) -> str:
 
     Called where a client's turn *begins* — the one place that knows the turn is
     a client's — rather than inside ``_inject_tool_arguments``, which the
-    scheduler's task turns and the upgrade session also pass through and whose
-    tiers must stay their own (a scheduled task keeps its ``tasks.yml`` tier).
-
-    The upgrade session is the one consumer that must write outside its own cwd,
-    and it declares no tier so silence means unconfined. When a client starts a
-    turn in it (the GUI's 「会话升级到 vX」 button sends a client task into
-    ``emrg-upgrade``), the request carries the sender's default tier; resolving
-    that would confine the upgrade to a workspace its job writes outside of.
-    So a session with no stored tier that is the upgrade session gets the same
-    no-tier default the daemon-triggered path runs at (issue #3451).
+    scheduler's task turns also pass through and whose tiers must stay their own
+    (a scheduled task keeps its ``tasks.yml`` tier).
     """
     stored = getattr(session, "sandbox", None)
     if stored:
         return stored
-    if getattr(session, "session_id", None) == UPGRADE_SESSION_ID:
-        return DEFAULT_SANDBOX_MODE
     return req_sandbox or SESSION_DEFAULT_SANDBOX_MODE
 
 # ── 日志脱敏（rant 2026-08-06T10:21:26）────────────────────────────
@@ -1371,7 +1353,6 @@ class EmrgServer:
         self, llm_config: LlmConfig, runtime_dir: Path | None = None,
         mcp_config: McpConfig | None = None,
         startup_error: StartupConfigError | None = None,
-        update_config: UpdateConfig | None = None,
         sandbox_config: SandboxConfig | None = None,
     ) -> None:
         # ``runtime_dir`` is the caller's own data root, for a server that must not
@@ -1401,17 +1382,13 @@ class EmrgServer:
         self.start_time = datetime.now()
         self.evolutions: list[EvolutionLog] = []
         self.llm = LlmClient(llm_config)
-        # The `[update]` object the UpgradeManager's tick loop runs on (issue
-        # #1356). Constructed **here**, not inside `_upgrade_tick_loop`, so the
-        # reloader below and the manager share one object: a reload assigns to
-        # it in place and the next tick reads the new values, with no
-        # reconstruction and no restart. A server handed the section keeps the object
-        # the profile parsed, so the startup path and the reloader own one `[update]`;
-        # `load_update_config()` is left for a server built without one (every unit
-        # test), which reads only that section and falls back to defaults.
-        self._update_config = (
-            update_config if update_config is not None else load_update_config()
-        )
+        # The newest published release, read only when the host asks (host
+        # 2026-12-23: nothing upgrades itself). Built here rather than inside a
+        # background loop, because there is no such loop any more — `pong` and the
+        # 「检查更新」 button are the only two readers, and both arrive from a client.
+        from emrg.server.upgrade import UpgradeManager
+
+        self._upgrade_manager = UpgradeManager()
         # Which bash tool this instance runs (design D10). Read once here: the
         # registry below is built once and read-only afterwards, so the switch is
         # a startup value rather than a hot-reloaded one — its default is the old
@@ -1433,7 +1410,7 @@ class EmrgServer:
         # The decision half of applying a profile (design 2026-12-12 §06). Constructed
         # here so a server that never serves — a unit test driving one apply — holds the
         # same object a live one does.
-        self._config_applier = ConfigApplier(llm_config, live_update=self._update_config)
+        self._config_applier = ConfigApplier(llm_config)
         # The key file, and the only seam a test replaces: `tests/conftest.py` pins it
         # away from the host's, so no test reads host state or opens a socket.
         self._config_service_auth = config_service.read_auth
@@ -1721,15 +1698,6 @@ class EmrgServer:
         # host-modified skill copies.
         self._skills_ttl_task = asyncio.create_task(self._skills_ttl_loop())
 
-        # Auto-upgrade trigger (rant 2026-08-20T12:33:59 — 自动升级重构):
-        # every 5 minutes the UpgradeManager checks GitHub releases, delay-
-        # filters, compares with install/version.txt and — when a newer
-        # eligible tag exists — starts an agent session ("emrg-upgrade")
-        # that performs the local equivalent install. All logic lives in
-        # emrg/server/upgrade.py; the daemon only runs the tick loop and
-        # provides the session-runner callback.
-        self._upgrade_tick_task = asyncio.create_task(self._upgrade_tick_loop())
-
         # Issue #1086/#1114: planted-fire staleness alarm (low-frequency, 6h).
         # Watches the per-exchange marker AND the completed-round file; logs
         # planted-fire-stale when no round completed within
@@ -1827,10 +1795,9 @@ class EmrgServer:
         )
 
         steps: list[tuple[str, bool]] = []
-        # 1. Background task loops (skills TTL, upgrade tick, port keepalive)
+        # 1. Background task loops (skills TTL, port keepalive)
         for task, name in (
             (self._skills_ttl_task, "skills-ttl loop"),
-            (self._upgrade_tick_task, "upgrade-tick loop"),
             (self._port_keepalive_task, "port-keepalive loop"),
             (self._relay_task, "relay link"),
         ):
@@ -2094,107 +2061,6 @@ class EmrgServer:
             elif result.get("errors"):
                 logger.warning("skills update errors: %s", result["errors"])
             await asyncio.sleep(_UPDATE_TTL_SECONDS)
-
-    async def _upgrade_tick_loop(self) -> None:
-        """Auto-upgrade trigger (rant 2026-08-20T12:33:59 — 自动升级重构).
-
-        Constructs the UpgradeManager once, then ticks every 5 minutes
-        (TICK_INTERVAL is hard-coded, not configurable). The manager checks
-        releases → delay-filter → compare with install/version.txt → start
-        an agent session when a newer eligible tag exists. All judgment
-        (dependencies / backup / GUI / retry) is the agent's, template-
-        driven; the program's only state is the in-flight re-entry flag.
-        Failures are silent — the next tick retries naturally.
-
-        The FIRST tick runs only after TICK_INTERVAL (5 min): the daemon
-        must never hammer the GitHub API at startup (test harnesses boot
-        many servers; each immediate tick would fire a real network request
-        and destabilize timing).
-        """
-        from emrg.server.upgrade import TICK_INTERVAL, UpgradeManager
-
-        # `self._update_config` is the object the config hot-reload path assigns
-        # to in place (issue #1356), so an `[update]` edit reaches the next tick
-        # without this loop being rebuilt. The manager holds the same object for
-        # the whole life of the daemon.
-        self._upgrade_manager = UpgradeManager(
-            self._update_config, self._run_upgrade_session
-        )
-        while True:
-            await asyncio.sleep(TICK_INTERVAL)
-            try:
-                await self._upgrade_manager.tick()
-            except Exception:
-                logger.debug("upgrade tick failed (retry next tick)", exc_info=True)
-
-    async def _run_upgrade_session(self, session_id: str, cwd: str, prompt: str) -> None:
-        """Public session-runner used by UpgradeManager (and a candidate entry
-        point for the scheduler's task capability — same ability, two entries,
-        host decision 2026-08-20T12:33:59).
-
-        Reuses the existing session queueing semantics: when the session is
-        busy the request is queued (pending) and executed when free. Runs
-        headless — _run_tool_loop only uses _broadcast, no real ws client is
-        needed, so no UI is involved. The upgrade session id is fixed
-        (emrg-upgrade) for traceability.
-        """
-        req = TaskRequest(
-            id=f"upgrade-{int(time.time())}",
-            session_id=session_id,
-            cwd=cwd,
-            prompt=prompt,
-            timestamp="",
-            # NO tier is declared here, deliberately (rant 2026-09-23T21:46:12).
-            #
-            # The comment that used to stand here ("Upgrade writes install/ and
-            # source/ inside its own work dir") was false: the install tree, the
-            # upgrade backup and the ~/Applications copy are *siblings* of the
-            # work dir, not children of it. `workspace-write` therefore granted
-            # none of the three, and the upgrade session spun with zero output —
-            # 23 attempts, 132 minutes, byte-identical failures (see
-            # emrg/sandbox/roots.py::writable_roots for the granted set).
-            #
-            # A tier is a deployment choice its consumer declares; this is the
-            # one session that must write outside its own cwd, so it declares
-            # none — the documented state that resolves to
-            # `policy.DEFAULT_MODE`. Writing a mode name here instead would let
-            # a Python literal stand in for a deployment decision, which is the
-            # defect. `tests/test_upgrade_session_tier.py` pins both halves.
-        )
-        if self._session_busy.get(session_id):
-            # Queue per existing semantics (host decision A: busy → pending,
-            # execute when free). A queued-but-never-drained upgrade is
-            # re-triggered by the next tick (version.txt unchanged).
-            self._session_pending.setdefault(session_id, []).append((req, True))
-            return
-        # `register=False`: this session's directory is the installation's own upgrade
-        # work area (`UPGRADE_WORK_DIR`), not a directory a host opened, and a register
-        # row for it would claim the installation's bookkeeping is a workspace.
-        session = self._get_or_create_session(session_id, Path(cwd), register=False)
-        self._session_busy[session_id] = True
-        cancel_event = asyncio.Event()
-        # Publish the turn's cancel **event** under its session, exactly as the read
-        # loop does for a client's or a scheduled task's turn (rant 2026-09-27T18:41:52
-        # requirement 5): this is the one caller that never goes through that loop, and
-        # it registered nothing, so a client's Esc for `emrg-upgrade` resolved to the
-        # *asking client's own* connection locals and stopped nothing. With the event
-        # published, the cancel path sets it and the loop leaves at its next checkpoint
-        # (`cancel_event.is_set()`), ending the turn the way any cancelled turn ends.
-        #
-        # Only the event, deliberately — **not** `_session_turn_task`. The cancel path
-        # reads the two together: `cancel_task = self._session_turn_task.get(sid) or
-        # _tool_task`, then `cancel_task.cancel()`. This session's loop is awaited
-        # inline by the upgrade tick, so the only task it could publish here is the
-        # tick's own — and cancelling that would take `_upgrade_tick_loop` down with it,
-        # which silently ends auto-upgrade for the life of the daemon. A turn that
-        # cannot be reached by a handle is a turn the client stops by event alone; the
-        # wrapper's `finally` retracts the entry by identity, so this needs no teardown.
-        self._session_cancel[session_id] = cancel_event
-        try:
-            await self._run_tool_loop_locked(req, None, session, cancel_event, allow_tools=True)
-        except Exception:
-            logger.debug("upgrade session failed (retry next tick)", exc_info=True)
-            self._session_busy[session_id] = False
 
     def _current_installed_version(self) -> str:
         """Currently installed EMRG version from ~/.emrg/install/version.txt.
@@ -2503,9 +2369,7 @@ class EmrgServer:
                     # task prompt per cycle into the evolution session's recall list and
                     # rewrite that whole file on every append to do it. The producer
                     # says which it is (issue #2369's veto), and the absence of that
-                    # word is a client — the only other producer is the upgrade
-                    # session, which builds a `TaskRequest` and calls the tool loop
-                    # directly rather than sending a message.
+                    # word is a client.
                     if data.get("input_history", True):
                         session.append_input_history(req.prompt)
                     # Rant 2026-08-20T18:18: Ask/Auto modes removed — every
@@ -2540,8 +2404,8 @@ class EmrgServer:
                     # The turn's tier is the **session's** (rant 2026-09-30T09:30:16):
                     # resolved here, where the turn begins as a client's, and carried
                     # on the request the loop reads — the injection rule
-                    # (`_inject_tool_arguments`) is shared with the scheduler's turns
-                    # and the upgrade session, whose tiers must stay their own.
+                    # (`_inject_tool_arguments`) is shared with the scheduler's turns,
+                    # whose tiers must stay their own.
                     req.sandbox = resolve_client_tier(session, req.sandbox)
                     # Rant 2026-08-24T10:48:50: tag this task's context with the
                     # session label so the emrgd.log [session] column attributes
@@ -5367,7 +5231,7 @@ class EmrgServer:
         # Rant 2026-09-02T10:36:26：权威 turn 生命周期广播——started_at 为任务
         # 实际开始执行时刻（队列等待之后）。TUI/GUI 据此对齐各自计时（排队请求
         # 不再从发送时刻起算）；覆盖所有 turn 来源：TUI/GUI 请求、演化任务
-        # （定时任务会话）、upgrade 会话（都经此 locked 包装执行）。
+        # （定时任务会话）（都经此 locked 包装执行）。
         started_at = time.time()
         self._session_turn_started[session_id] = started_at
         # A new turn speaks for itself: the previous turn's terminal frame (or
@@ -5379,8 +5243,7 @@ class EmrgServer:
             "started_at": started_at,
             # The tier this turn actually runs at (rant 2026-09-30T09:30:16),
             # resolved by the caller that started it: a client's turn from its
-            # session, a scheduled task's from its record, the upgrade session's
-            # from its declared silence. It rides this frame so a client can show
+            # session, a scheduled task's from its record. It rides this frame so a client can show
             # the truth without asking — and so a session nobody has set a tier on
             # still shows the tier its turns are running at, rather than nothing.
             "sandbox": req.sandbox,
@@ -9580,8 +9443,8 @@ class EmrgServer:
     ) -> dict:
         """Start one delivered turn, or queue it, and answer what was started.
 
-        The daemon runs this turn with **no client attached** — the ability the
-        upgrade session and a scheduled task already use — so a message reaches a
+        The daemon runs this turn with **no client attached** — the ability a
+        scheduled task already uses — so a message reaches a
         conversation nobody has open, and its answer stays in that conversation
         whichever way the sender leaves. The turn is a task rather than an inline
         await: the sender is owed an acknowledgement now, and its own turn must not
@@ -10305,8 +10168,7 @@ class EmrgServer:
         tick loop, so before that loop starts there is no manager at all — which reads as
         "not asked", not as a failure to answer.
         """
-        manager = getattr(self, "_upgrade_manager", None)
-        reading = manager.last_reading() if manager is not None else None
+        reading = self._upgrade_manager.last_reading()
         if not reading:
             return None
         # The stored facts stay the manager's; the judgement is this process's, because
@@ -10328,18 +10190,9 @@ class EmrgServer:
         `_run_version`, the same number the About page shows — so that the answer and the
         version printed next to it are about one thing rather than two.
         """
-        manager = getattr(self, "_upgrade_manager", None)
-        if manager is None:
-            await self._send(ws, {
-                "type": "check_update",
-                "ok": False,
-                "error": "the upgrade manager has not started in this daemon",
-                "compare_version": self._run_version,
-            })
-            return
         await self._send(ws, {
             "type": "check_update",
-            **await manager.check_latest(self._run_version, force=force),
+            **await self._upgrade_manager.check_latest(self._run_version, force=force),
         })
 
     async def _handle_list_files(self, path_str: str, ws) -> None:
@@ -11953,7 +11806,6 @@ async def run_server(
     llm_config: LlmConfig,
     startup_error: StartupConfigError | None = None,
     *,
-    update_config: UpdateConfig | None = None,
     sandbox_config: SandboxConfig | None = None,
     mcp_config: McpConfig | None = None,
 ) -> DaemonExit:
@@ -11976,7 +11828,6 @@ async def run_server(
     server = EmrgServer(
         llm_config,
         startup_error=startup_error,
-        update_config=update_config,
         sandbox_config=sandbox_config,
         mcp_config=mcp_config,
     )

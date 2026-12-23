@@ -62,8 +62,6 @@ export interface WorkspaceViewProps {
   onOpenSession?: (sid: string) => void;
   /** Host, 2026-12-17: why an install did not start (Shell's own banner shows it). */
   onInstallFailed?: (text: string | null) => void;
-  /** Host, 2026-12-17: 「会话升级到 vX」 — open emrg-upgrade and tell it the version. */
-  onUpgradeInSession?: (version: string) => void;
   /** The daemon's last on-demand release reading (issue #3212); null = not asked. */
   latestRelease?: UpdateCheckReading | null;
   evolutionCount?: number | null;
@@ -107,7 +105,6 @@ export function WorkspaceView({
   evolutionCount,
   onOpenSession,
   onInstallFailed,
-  onUpgradeInSession,
   onSelectAgentSession,
   onViewAgentSessions,
   onAddAgent,
@@ -376,7 +373,6 @@ export function WorkspaceView({
           evolutionCount={evolutionCount}
           onOpenSession={onOpenSession}
           onInstallFailed={onInstallFailed}
-          onUpgradeInSession={onUpgradeInSession}
         />
       )}
     </div>
