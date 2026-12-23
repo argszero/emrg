@@ -39,9 +39,10 @@ from __future__ import annotations
 
 import json
 import logging
+import secrets
 import time
-import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, Optional
 from urllib.parse import quote
@@ -111,9 +112,10 @@ DEFAULT_PROFILE = "default"
 class AuthRecord:
     """The key file's content: who is logged in, and which machine this is.
 
-    ``machine_id`` is generated once, at the first login on this machine, and then kept
-    across logins so the selection made here survives a logout. ``login`` is carried for
-    the screen only: it is what the interface can say before the service has answered.
+    ``machine_id`` is generated once, at the first login on this machine
+    (``m_YYMMDD_HHMM_xxxxxxxx``), and then kept across logins so the selection made here
+    survives a logout. ``login`` is carried for the screen only: it is what the interface
+    can say before the service has answered.
     """
 
     token: str
@@ -1328,6 +1330,17 @@ def command_login_start(*, client: Optional[httpx.Client] = None) -> dict[str, A
     return {"ok": True, **code}
 
 
+def generate_machine_id() -> str:
+    """A fresh ``m_YYMMDD_HHMM_xxxxxxxx``.
+
+    The same shape a session id (``emrg/session.py:111``) and an agent id
+    (``emrg/server/agents.py:113``) have, under this kind's own prefix so the three never
+    read as one kind of name. Four random bytes behind the minute it was minted.
+    """
+    prefix = f"m_{datetime.now().strftime('%y%m%d_%H%M')}_"
+    return prefix + secrets.token_hex(4)
+
+
 def _machine_id_for_login() -> str:
     """The id this machine keeps, or a fresh one.
 
@@ -1341,7 +1354,7 @@ def _machine_id_for_login() -> str:
         existing = None
     if existing is not None and existing.machine_id:
         return existing.machine_id
-    return str(uuid.uuid4())
+    return generate_machine_id()
 
 
 def command_login_poll(

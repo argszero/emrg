@@ -1024,6 +1024,21 @@ def test_login_poll_writes_the_key_file_and_answers_who_logged_in():
     assert written.machine_id, "a login gives this machine the id its selection is keyed by"
 
 
+def test_a_first_login_gives_this_machine_an_id_of_the_m_rule():
+    """``m_YYMMDD_HHMM_xxxxxxxx`` — the shape a session id and an agent id share."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/device/token"):
+            return httpx.Response(200, json={"token": "tok-9", "login": "argszero"})
+        return httpx.Response(200, json=config_reply())
+
+    rc.command_login_poll("dc", client=client_for(handler))
+
+    machine_id = rc.read_auth().machine_id
+    assert re.match(r"^m_\d{6}_\d{4}_[0-9a-f]{8}$", machine_id), (
+        f"not a machine id: {machine_id!r}"
+    )
+
+
 def test_a_second_login_keeps_this_machines_id():
     """Reusing it is what makes a logout a logout rather than a new machine."""
     rc.write_auth(auth(machine_id="machine-1"))
