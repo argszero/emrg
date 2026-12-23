@@ -1685,6 +1685,13 @@ class EmrgServer:
         self._scheduler = TaskScheduler(self.identity)
         self._scheduler.load_and_start()
 
+        # Agents registered before the id column existed get one here, once: an upgrade
+        # needs no host action and no separate migration step (see `ensure_ids`).
+        try:
+            self._agents.ensure_ids()
+        except Exception:
+            logger.warning("agent id backfill failed", exc_info=True)
+
         # Global cross-agent session index (rant 2026-08-13T16:42:22):
         # backfill the index from every on-disk session (registered agents +
         # unregistered ones under ~/.emrg) so sessions created before this

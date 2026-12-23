@@ -4186,6 +4186,43 @@ def test_serve_proceeds_when_fixed_port_free(tmp_path):
     assert not (tmp_path / "emrgd.pid").exists(), "no pid file may be written (rant 2026-08-21T16:45:06)"
 
 
+def test_serve_gives_the_register_its_missing_ids(tmp_path):
+    """An upgrade costs the host nothing: serve() backfills the aid column at startup.
+
+    The register here is what an older daemon wrote — a row and no id. The websockets
+    serve returns at once (so the boot steps after the bind run), the scheduler is a
+    stand-in, and the step right after the backfill raises so the rest of the boot does
+    not start.
+    """
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    server = _make_server()
+    reg_path = tmp_path / "agents.yml"
+    reg_path.write_text(
+        "- path: /tmp/legacy\n  name: legacy\n  last_active: '2026-10-01T10:00:00'\n",
+        encoding="utf-8",
+    )
+    server._agents_log = reg_path
+
+    with patch("emrg.server.daemon._create_fixed_port_socket", return_value=MagicMock()), \
+         patch("emrg.server.daemon.config_dir", return_value=tmp_path), \
+         patch("emrg.server.daemon.serve", new_callable=AsyncMock, return_value=MagicMock()), \
+         patch("emrg.server.daemon.TaskScheduler", return_value=MagicMock()), \
+         patch.object(EmrgServer, "_rebuild_sessions_index",
+                      side_effect=RuntimeError("stop right after the backfill")):
+        try:
+            asyncio.run(server.serve())
+        except RuntimeError as e:
+            assert "stop right after the backfill" in str(e), f"unexpected abort: {e}"
+
+    rows = server._agents.entries()
+    assert [r["name"] for r in rows] == ["legacy"]
+    assert str(rows[0].get("aid", "")).startswith("a_"), (
+        f"serve() left a row written before the aid column without one: {rows[0]}"
+    )
+
+
 def test_serve_timewait_retry_recovers_bind(tmp_path):
     """EADDRINUSE with NO live listener = TIME_WAIT remnant (Windows
     SO_EXCLUSIVEADDRUSE) → serve() retries the bind and recovers."""

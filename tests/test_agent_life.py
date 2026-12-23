@@ -174,7 +174,7 @@ def test_an_unjudged_row_keeps_the_shape_it_always_had(tmp_path: Path) -> None:
     registry.set_life("emrg", _items(12), "still here")
     rows = registry.entries()
     seek = next(r for r in rows if r["name"] == "seek")
-    assert set(seek) == {"path", "name", "last_active"}, (
+    assert set(seek) == {"path", "name", "last_active", "aid"}, (
         f"the life fields were projected onto an unjudged row: {sorted(seek)}"
     )
     written = AgentRegistry(path).entries()

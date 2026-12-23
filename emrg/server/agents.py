@@ -5,6 +5,7 @@
     - path: /Users/argszero/work/emrg   # verbatim str(session.cwd)
       name: emrg                        # the alias a task points at; globally unique
       last_active: 2026-10-23T14:20:00.123456
+      aid: a_261023_1420_9f3c1a04       # the agent's own id, created once, never reused
 
 This module is the only code that **writes** that file, and it is pure logic — it
 imports neither the daemon nor any server state — so its rules are testable on their
@@ -27,6 +28,14 @@ looks a directory up *by name*, so two rows sharing one would silently point a t
 whichever was written last. The suffix is allocated when the row is created, against
 the names present at that moment; it is not part of the row's identity, and removing a
 row frees its name.
+
+**Every row carries an id of its own: ``aid``.** ``a_YYMMDD_HHMM_xxxxxxxx`` — the shape
+a session id has (``emrg/session.py:111``) under its own prefix — generated when the
+row is created and never changed after: not when a dead row's name is taken over, not
+when the path moves. Rows written before the column existed get one from
+``ensure_ids``, which the daemon calls once at startup, so an upgrade needs no host
+action and no second migration step. A register that could not be read is left
+untouched, as with every writer here.
 
 **A name is reserved only while its directory is there.** A basename held by a row whose
 ``path`` is gone does not push the next arrival onto ``-2``: that name is taken over,
@@ -69,6 +78,7 @@ from __future__ import annotations
 
 import logging
 import os
+import secrets
 from datetime import datetime
 from pathlib import Path
 
@@ -86,6 +96,11 @@ logger = logging.getLogger(__name__)
 # scheduled, which the task scheduler took over (`tasks.yml` owns scheduling now).
 _ROW_FIELDS = ("path", "name", "last_active")
 
+#: The one field that is an identity rather than a description: ``aid``, the agent's own
+#: id. Optional in the projection like the life fields, so a row read before it has one
+#: is not rewritten as ``aid: null`` by a later write — ``ensure_ids`` fills it.
+_ID_FIELDS = ("aid",)
+
 #: The life fields, read with the row and written only by the judge's tool.
 #:
 #: They are a separate tuple for one reason: a row that has never been judged must
@@ -93,6 +108,22 @@ _ROW_FIELDS = ("path", "name", "last_active")
 #: absent ones is what lets a reader ask ``row.get("life")`` without every existing
 #: row growing four null keys the first time anything rewrites the register.
 _LIFE_FIELDS = ("life", "life_at", "life_delta", "life_reason", "life_items")
+
+
+def generate_agent_id(taken: set[str]) -> str:
+    """A fresh ``a_YYMMDD_HHMM_xxxxxxxx`` no agent in ``taken`` already carries.
+
+    The same shape a session id has (``emrg/session.py:111``), under its own prefix so
+    the two never read as one kind of name. Four random bytes per candidate behind the
+    minute it was minted; ``taken`` is every aid the register has just read, which on
+    this machine is every agent there is.
+    """
+    prefix = f"a_{datetime.now().strftime('%y%m%d_%H%M')}_"
+    for _ in range(100):
+        candidate = prefix + secrets.token_hex(4)
+        if candidate not in taken:
+            return candidate
+    return prefix + secrets.token_hex(4)
 
 
 def _unique_name(base_name: str, taken: set[str]) -> str:
@@ -167,8 +198,8 @@ class AgentRegistry:
         for entry in data:
             if not isinstance(entry, dict) or not entry.get("path"):
                 continue
-            row = {k: entry.get(k) for k in _ROW_FIELDS + _LIFE_FIELDS}
-            for key in _LIFE_FIELDS:
+            row = {k: entry.get(k) for k in _ROW_FIELDS + _ID_FIELDS + _LIFE_FIELDS}
+            for key in _ID_FIELDS + _LIFE_FIELDS:
                 if row[key] is None:
                     del row[key]
             row["path"] = str(row["path"])
@@ -201,6 +232,37 @@ class AgentRegistry:
             self.path,
             prefix=".agents_",
         )
+
+    def ensure_ids(self) -> list[str]:
+        """Give every row that has no ``aid`` one, and report the ids assigned.
+
+        The upgrade path: a register written before the column existed gets its ids the
+        first time the new daemon boots — no host action, no separate migration step. A
+        row that already carries one is left alone, so an id never changes and a second
+        call writes nothing and answers ``[]``.
+
+        A register that could not be read answers ``[]`` and is left untouched, as every
+        writer here: rows this call never saw are not rewritten.
+        """
+        rows = self._read()
+        if rows is None:
+            return []
+        taken = {row["aid"] for row in rows if row.get("aid")}
+        assigned: list[str] = []
+        for row in rows:
+            if row.get("aid"):
+                continue
+            aid = generate_agent_id(taken)
+            taken.add(aid)
+            row["aid"] = aid
+            assigned.append(aid)
+        if assigned:
+            self._write(rows)
+            logger.info(
+                "register: gave %d row(s) without an aid one (%s)",
+                len(assigned), ", ".join(assigned),
+            )
+        return assigned
 
     def rewrite_paths(self, mapper) -> list[str]:
         """Rewrite every row's directory through ``mapper``, and report the names that moved.
@@ -287,7 +349,9 @@ class AgentRegistry:
         # is gone (a living holder would have been in `living`), so that row is the one
         # the name is taken from.
         rows = [row for row in rows if row.get("name") != name]
-        row = {"path": base, "name": name, "last_active": now}
+        taken = {row["aid"] for row in rows if row.get("aid")}
+        row = {"path": base, "name": name, "last_active": now,
+               "aid": generate_agent_id(taken)}
         rows.append(row)
         self._write(rows)
         logger.info("agent registered: %s as %s", base, name)
@@ -315,7 +379,9 @@ class AgentRegistry:
         target = str(path)
         row = next((r for r in rows if r.get("name") == name), None)
         if row is None:
-            row = {"path": target, "name": name, "last_active": now}
+            taken = {r["aid"] for r in rows if r.get("aid")}
+            row = {"path": target, "name": name, "last_active": now,
+                   "aid": generate_agent_id(taken)}
             rows.append(row)
         else:
             row["path"] = target
