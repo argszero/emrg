@@ -17,6 +17,7 @@ No daemon and no session: every call names a `tmp_path` directory.
 from __future__ import annotations
 
 import json
+import os
 import stat
 
 import pytest
@@ -129,7 +130,10 @@ def test_a_rewrite_is_one_atomic_replace_at_0o644(tmp_path, monkeypatch):
     assert target == path
     assert kwargs.get("mode") == INBOX_MODE == 0o644
     assert data.count("\n") == 2, f"both rows must be in the rewritten file: {data!r}"
-    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    # Windows has no POSIX permission bits: stat reports 0o666 for any writable file, so
+    # the mode the write asked for is the portable claim there.
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o644
     assert [p.name for p in tmp_path.iterdir()] == ["inbox.jsonl"], (
         "the temp file a rewrite wrote through was left behind"
     )
