@@ -42,6 +42,22 @@ if [ -z "$PY_ROOT" ] || [ ! -d "$PY_ROOT" ]; then
   exit 1
 fi
 # R45：整目录复制（只复制 bin/python3.13 会缺 lib/libpython3.13.dylib）
+# 2026-12-24（宿主本机）：uv 管理的 standalone python 是共享缓存 —— 别处一次
+# `pip install` 就能把它的 bin/python3.13 换成指向另一个 venv 的 console 脚本
+# （实测：那一行 shebang 指着一个已被删掉的 venv，构建停在
+# `bad interpreter: No such file or directory` 的 exit 1，看不出是谁的锅）。
+# 复制前先让它自己跑一句；跑不起来就 --reinstall 取一份干净的，再定位一次目录。
+PY_PROBE="$(ls "$PY_ROOT"/bin/python3.13 "$PY_ROOT"/bin/python3.13.exe \
+                 "$PY_ROOT"/python3.13.exe "$PY_ROOT"/python.exe 2>/dev/null | head -1 || true)"
+if [ -z "$PY_PROBE" ] || ! "$PY_PROBE" -c 'import sys' >/dev/null 2>&1; then
+  echo "==> standalone python under $PY_ROOT does not run — reinstalling"
+  uv python install --reinstall "$PY_VER" >/dev/null
+  PY_ROOT="$(ls -d "$PY_DIR"/cpython-3.13.9-* 2>/dev/null | head -1 || true)"
+  if [ -z "$PY_ROOT" ] || [ ! -d "$PY_ROOT" ]; then
+    echo "error: standalone python still not under $PY_DIR after --reinstall" >&2
+    exit 1
+  fi
+fi
 cp -R "$PY_ROOT/." "$DIST/bin/python-dist/"
 
 # ── 2. bin/python 软链/复制（R82：相对软链；python-dist 与软链同在 bin/ 下）──
