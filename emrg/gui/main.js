@@ -22,7 +22,7 @@ const { releaseApiUrl, installerPath, sha256File } = require("./win-upgrade");
 const { pickUpdateAsset, applyUpdateScript, applySpawn } = require("./updater");
 // 宿主 2026-12-24：基于源码的升级 —— 不下载二进制，先 git 源码、更新依赖，再本地编译成
 // 安装包；后半段（结束 EMRG、换文件、重启）与下载路径共用同一个 `emrg:applyUpdate`。
-const { sourceBuildSupported, sourceBuildScript, parseArtifactLine } = require("./source-upgrade");
+const { sourceBuildSupported, sourceBuildScript, sourceBuildSpawn, parseArtifactLine } = require("./source-upgrade");
 // 附件落盘的名字与写盘（宿主 2026-12-04T10:05:35）：这个文件不被单测执行，所以判断住在
 // 那个纯模块里，这里只接 IPC。
 const { saveFromPath: saveAttachmentFromPath, saveFromBase64: saveAttachment } = require("./attachment-save");
@@ -1337,7 +1337,7 @@ function main() {
       if (!sourceBuildSupported(process.platform)) {
         return {
           ok: false,
-          error: "Building from source is available on macOS and Linux only.",
+          error: "Building from source is not available on this platform.",
         };
       }
       winUpgradeLaunched = true;
@@ -1347,12 +1347,13 @@ function main() {
         cleanupOldUpgradeDirs();
         fs.mkdirSync(dir, { recursive: true });
         const log = path.join(dir, "build.log");
-        const plan = sourceBuildScript({ tag, dir, log });
+        const plan = sourceBuildScript({ tag, dir, log, platform: process.platform });
         const scriptPath = path.join(dir, plan.name);
         fs.writeFileSync(scriptPath, plan.text, { encoding: "utf8", mode: 0o755 });
         installLog(`building ${tag} from source (git clone, dependencies, local compile)`);
+        const how = sourceBuildSpawn(process.platform, scriptPath);
         const output = await new Promise((resolve, reject) => {
-          const child = spawn("/bin/bash", [scriptPath], { cwd: dir, env: process.env });
+          const child = spawn(how.command, how.args, { cwd: dir, env: process.env });
           let buffer = "";
           let all = "";
           const take = (chunk) => {

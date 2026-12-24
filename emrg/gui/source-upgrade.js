@@ -8,16 +8,18 @@
  * the tagged source is cloned, its dependencies are refreshed, and the installer package
  * is compiled on this machine.
  *
- * Only macOS and Linux have a script here — the Windows installer is built by Inno Setup
- * (`iscc`), which this flow does not carry — and `sourceBuildSupported` is the question
- * `main.js` asks before it writes one.
+ * Every desktop platform is supported with its own shell and its own artifact:
+ *   macOS / Linux → `emrg-build-from-source.sh` (bash) → the .pkg / .AppImage
+ *   Windows       → `emrg-build-from-source.ps1` (PowerShell) → the -files.zip install tree
+ * The Windows archive is what `emrg:applyUpdate` already unpacks (Expand-Archive), so
+ * the Windows build needs no Inno Setup (`iscc`).
  */
 
 const REPO_URL = "https://github.com/argszero/emrg.git";
 
 /** Whether a local source build exists for this platform. */
 function sourceBuildSupported(platform) {
-  return platform === "darwin" || platform === "linux";
+  return platform === "darwin" || platform === "linux" || platform === "win32";
 }
 
 /** The directory the source checkout and its build products live in. */
@@ -45,6 +47,69 @@ function parseArtifactLine(output) {
   return null;
 }
 
+/** Quote one PowerShell literal (single-quoted, a quote doubles). */
+function psq(s) {
+  return "'" + String(s).split("'").join("''") + "'";
+}
+
+/**
+ * The PowerShell script that builds the Windows update archive on this machine.
+ *
+ * Same order as the bash script (asserted in `test/source-upgrade.test.js`): clone →
+ * dependencies → runtime → icon assets → renderer → electron-builder → pack the install
+ * tree → print the marker. Every step is PowerShell or a Windows-native program
+ * (node/npm, uv, python, Compress-Archive); nothing here needs bash.
+ *
+ * @returns {{name: string, text: string}} the file to write and what goes in it
+ */
+function sourceBuildScriptWindows({ tag, dir }) {
+  const fail = (cmd) => [cmd, "if ($LASTEXITCODE -ne 0) { exit 1 }"];
+  const ps = (file) => [
+    `powershell -NoProfile -ExecutionPolicy Bypass -File ${file}`,
+    "if ($LASTEXITCODE -ne 0) { exit 1 }",
+  ];
+  const lines = [
+    "$ErrorActionPreference = 'Stop'",
+    // The host may have these anywhere — per-user installs, npm's global prefix, cargo.
+    '$env:PATH = "$env:USERPROFILE\\.local\\bin;$env:APPDATA\\npm;$env:USERPROFILE\\.cargo\\bin;$env:PATH"',
+    "foreach ($tool in @('git','uv','node','npm')) {",
+    "  if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {",
+    '    Write-Output "EMRG_NEEDS_TOOL=$tool: building from source needs $tool on PATH, and it was not found."',
+    "    exit 3",
+    "  }",
+    "}",
+    `New-Item -ItemType Directory -Path ${psq(dir)} -Force | Out-Null`,
+    `Set-Location ${psq(dir)}`,
+    "if (Test-Path src) { Remove-Item src -Recurse -Force }",
+    `Write-Output "[emrg] cloning ${REPO_URL} at ${tag}"`,
+    `git clone --depth 1 --branch ${psq(tag)} ${psq(REPO_URL)} src`,
+    "if ($LASTEXITCODE -ne 0) { exit 1 }",
+    "Set-Location src",
+    'Write-Output "[emrg] refreshing dependencies (emrg/gui)"',
+    ...fail("npm --prefix emrg/gui ci"),
+    'Write-Output "[emrg] refreshing dependencies (emrg/gui/renderer)"',
+    ...fail("npm --prefix emrg/gui/renderer ci"),
+    'Write-Output "[emrg] building the runtime (standalone python, pip deps, source)"',
+    ...ps("packaging\\build-runtime.ps1"),
+    'Write-Output "[emrg] generating icon assets"',
+    ...ps("packaging\\gen-assets.ps1"),
+    'Write-Output "[emrg] building the renderer"',
+    ...fail("npm --prefix emrg/gui/renderer run build"),
+    'Write-Output "[emrg] running electron-builder"',
+    ...fail("npm --prefix emrg/gui run dist"),
+    'Write-Output "[emrg] packing the install tree"',
+    ...ps("packaging\\pack-install-tree.ps1"),
+    "$zip = Get-ChildItem -Path (Join-Path $PWD 'dist\\artifacts') -Filter 'EMRG-*-windows-x64-files.zip' -ErrorAction SilentlyContinue | Select-Object -First 1",
+    "if (-not $zip) {",
+    '  Write-Output "EMRG_NEEDS_TOOL=none: the build finished but produced no installer package under dist/artifacts"',
+    "  exit 4",
+    "}",
+    `Write-Output ("${ARTIFACT_MARKER}" + $zip.FullName)`,
+    'Write-Output "[emrg] source build finished"',
+  ];
+  return { name: "emrg-build-from-source.ps1", text: lines.join("\r\n") + "\r\n" };
+}
+
 /**
  * The script that clones the tagged source, refreshes its dependencies and builds the
  * installer package on this machine.
@@ -58,7 +123,8 @@ function parseArtifactLine(output) {
  *
  * @returns {{name: string, text: string}} the file to write and what goes in it
  */
-function sourceBuildScript({ tag, dir, log }) {
+function sourceBuildScript({ tag, dir, log, platform = process.platform }) {
+  if (platform === "win32") return sourceBuildScriptWindows({ tag, dir });
   const q = (s) => "'" + String(s).split("'").join("'\\''") + "'";
   const lines = [
     "#!/bin/bash",
@@ -95,7 +161,7 @@ function sourceBuildScript({ tag, dir, log }) {
     'echo "[emrg] running electron-builder"',
     "npm --prefix emrg/gui run dist || exit 1",
     'echo "[emrg] building the installer package"',
-    `bash packaging/make-installer.sh ${q(process.platform === "darwin" ? "darwin" : "linux")} || exit 1`,
+    `bash packaging/make-installer.sh ${q(platform === "darwin" ? "darwin" : "linux")} || exit 1`,
     `ARTIFACT="$(ls dist/artifacts/EMRG-*.pkg dist/artifacts/EMRG-*.AppImage 2>/dev/null | head -1)"`,
     'if [ -z "$ARTIFACT" ]; then',
     '  echo "EMRG_NEEDS_TOOL=none: the build finished but produced no installer package under dist/artifacts"',
@@ -107,11 +173,24 @@ function sourceBuildScript({ tag, dir, log }) {
   return { name: "emrg-build-from-source.sh", text: lines.join("\n") + "\n" };
 }
 
+/** How `main.js` starts the build script on this platform. */
+function sourceBuildSpawn(platform, scriptPath) {
+  if (platform === "win32") {
+    return {
+      command: "powershell.exe",
+      args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
+    };
+  }
+  return { command: "/bin/bash", args: [scriptPath] };
+}
+
 module.exports = {
   REPO_URL,
   ARTIFACT_MARKER,
   sourceBuildSupported,
   sourceBuildDir,
   sourceBuildScript,
+  sourceBuildSpawn,
   parseArtifactLine,
+  psq,
 };
