@@ -11,10 +11,11 @@ version passes all of them.
 
 That is not hypothetical. `build-release.yml:57-62` records the mechanism: the artifacts'
 `version.txt` comes from the **built tree** (`packaging/build-runtime.sh:141`), not from
-the tag, and `emrg/server/upgrade.py::UpgradeManager.tick` compares that installed
-`version.txt` with `target.lstrip("v")`. A release whose name and whose `version.txt`
-disagree re-triggers the upgrade session on every tick, forever, and no later release
-repairs it. `check-release-tag.py` closes the *tag vs tree* half; this closes *tree vs
+the tag, and that file is the version the installed product reports -- the daemon reads
+`~/.emrg/install/version.txt` at startup (`emrg/server/daemon.py:2073`) and the installers
+take the package version from the runtime's `version.txt`. A release whose name and whose
+`version.txt` disagree therefore ships an install that announces a version other than its
+tag. `check-release-tag.py` closes the *tag vs tree* half; this closes *tree vs
 product*.
 
 Why hand-running it is the defect rather than a chore. The v0.3.12 and v0.3.13 releases
@@ -45,7 +46,7 @@ question, and a second reader of the same files would be a second thing to keep 
 
 Subjects it reads:
 
-  * a `version.txt` -- the field `UpgradeManager.tick` compares against the tag;
+  * a `version.txt` -- the version the installed product reports, which the tag must name;
   * an `.asar` -- the app's own `package.json`, selected by the package **name**
     (`emrg/gui/package.json`'s `name`, read rather than hardcoded) because an asar holds
     eight of them and the others are dependencies' versions;
@@ -166,8 +167,7 @@ def parse_version(text: str) -> str | None:
     """The bare version a declaration holds, or None when it does not look like one.
 
     A leading `v` is accepted and dropped: the tag spells `v0.3.13`, `version.txt` spells
-    `0.3.13`, and `UpgradeManager.tick` reconciles them with `target.lstrip("v")`. This
-    reader uses the same reconciliation rather than inventing its own.
+    `0.3.13`, so the comparison has to take both spellings of one version as the same.
     """
     m = _VERSION_RE.match(text)
     return m.group(1) if m else None
@@ -509,7 +509,7 @@ def main(argv=None):
     ap.add_argument(
         "--from-tag",
         action="store_true",
-        help="the first argument is a tag name (v0.3.13); strip the v the way UpgradeManager.tick does",
+        help="the first argument is a tag name (v0.3.13); strip its v before comparing",
     )
     args = ap.parse_args(argv)
 
@@ -540,7 +540,7 @@ def main(argv=None):
     if any_fault:
         print(
             f"FAULT: an artifact declares a version other than {expected} -- the release name and "
-            f"the product disagree, which is the pair UpgradeManager.tick compares every tick. "
+            f"the version the installed product reports disagree. "
             f"Rebuild the artifact from the tree that declares {expected}."
         )
         return 1

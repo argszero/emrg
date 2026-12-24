@@ -4,9 +4,9 @@ Measured defect (issue #1652, 2026-09-27): the release pipeline takes a release'
 *name* from the tag and its artifacts' `version.txt` from the built tree
 (`packaging/build-runtime.sh` prints `emrg.__version__`), and nothing compared the
 two. A tag cut on the wrong commit therefore publishes a release whose halves
-disagree, and every host that installs it re-triggers the upgrade session every
-tick — `UpgradeManager.tick` compares `version.txt` with `target.lstrip("v")` —
-while the GitHub side of the release looks entirely correct.
+disagree — the install reports a version other than its tag names, since the
+daemon reads `~/.emrg/install/version.txt` at startup — while the GitHub side of
+the release looks entirely correct.
 
 The pins below are deliberately of three kinds, because each is blind where the
 others see (the shape `tests/test_release_tag_form.py` uses for the annotated-tag
@@ -15,9 +15,10 @@ rule):
 * the **verdict**, executed in both states under `tmp_path` — a mismatch must be
   refused *and* both sides named, and an unreadable declaration must never read as
   agreement;
-* the **reading's identity** — the guard must strip the `v` the way the chain
-  strips it (`lstrip`, not one prefix), because a guard that disagrees with the
-  chain about what a tag means would measure a release nobody can install;
+* the **reading's identity** — the guard drops the tag's leading `v` before it
+  compares against the version `version.txt` spells bare (`lstrip`, not one
+  prefix), because a guard that read the tag's spelling as the version would
+  call every release a mismatch;
 * the **wiring and the premise** — the workflow must ask *before* any platform
   builds, and `version.txt` must still come from the tree, which is the claim the
   whole comparison rests on.
@@ -144,14 +145,15 @@ def test_the_declaration_must_be_anchored_so_prose_is_not_read_as_one(
     assert "1.2.3" in out and "9.9.9" not in out, out
 
 
-# ── The reading's identity: the chain's own expression ────────────────────────
+# ── The reading's identity: the tag's v prefix against a bare version.txt ───── ────────────────────────
 
 
-def test_the_guard_strips_the_v_the_way_the_upgrade_chain_does(tmp_path: Path) -> None:
+def test_the_guard_strips_the_v(tmp_path: Path) -> None:
     """`lstrip("v")`, not `removeprefix("v")` — the two differ on `vv1.2.3`.
 
-    The chain reads `target.lstrip("v")`, so the guard must too; a guard that used
-    the single-prefix spelling would refuse a tag a host can install.
+    `version.txt` spells the version bare, so the guard drops the tag's leading
+    `v` before comparing; `removeprefix` would drop one prefix and leave the
+    second, calling a tag whose bare version does match the tree a mismatch.
     """
     code, out = _run("vv1.2.3", _declaring(tmp_path, "1.2.3"))
     assert code == 0, out

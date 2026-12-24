@@ -61,9 +61,9 @@ After bumping, the release flow is (see Agent.md "Releasing"):
 
 Step 3 is not a formality: the pipeline takes the release's *name* from the tag and
 the artifacts' ``version.txt`` from this tree, so a tag cut on the wrong commit
-publishes a release whose two halves disagree, and every host that installs it
-re-triggers the upgrade session every tick (issue #1652). ``verify-tag`` runs the
-same guard before any platform builds.
+publishes a release whose two halves disagree, and every host that installs it is
+told it runs another version than its release names (issue #1652). ``verify-tag`` runs
+the same guard before any platform builds.
 
 Note: always run the test suite with ``uv run --no-sync`` after a bump so
 ``uv`` does not regenerate ``uv.lock`` against a mirror.

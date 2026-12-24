@@ -13,10 +13,9 @@ That step is where the measured incidents live. v0.2.7 cut nine red Build Releas
 while the Test workflow stayed green, because the tag is the **only** trigger of
 `build-release.yml` -- so a tag pushed without a run reports nothing anywhere. v0.3.1
 published a release that stayed a **draft** with one asset missing (`other side closed`
-after 8 of 9 uploads): a draft is invisible to `releases/latest`, so the auto-upgrade
-chain cannot see it, and the upgrade session is retriggered every tick forever. The run
-was red, but "red" did not say what to fix, and confirming the recovery was another
-hand-run of `gh release view`.
+after 8 of 9 uploads): a draft is invisible to `releases/latest`, so the update check a
+host runs from the settings page cannot see it. The run was red, but "red" did not say
+what to fix, and confirming the recovery was another hand-run of `gh release view`.
 
 What this reads:
 

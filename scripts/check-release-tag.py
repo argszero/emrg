@@ -23,16 +23,16 @@ So `git tag -a v0.4.0` cut on a tree that says `0.3.3` builds, signs, notarizes
 and publishes a release *called* `v0.4.0` whose `version.txt` says `0.3.3`, and
 the GitHub side looks entirely correct (published, not draft, not prerelease,
 asset set matching the build). The cost lands on every host that installs it:
-`emrg/server/upgrade.py::UpgradeManager.tick` compares the installed `version.txt`
-with `target.lstrip("v")`, so the upgrade session is re-triggered every tick
-forever, and no later release repairs it -- the comparison fails again the moment
-the new version installs. That is the shape issue #1598 measured by hand (23
-attempts, 132 minutes, byte-identical failures); the backoff #1600 added slows
-such a loop (30 min base, 6 h ceiling) but never ends one.
+`emrg/server/upgrade.py` no longer polls, so the disagreement is not a loop any
+more: what a wrong tag leaves behind is an install whose `version.txt` announces
+the tree's version while the release is named otherwise -- the daemon reads
+`~/.emrg/install/version.txt` at startup (`emrg/server/daemon.py:2073`) and
+reports that version, and the installers take the package version from the
+runtime's `version.txt`. Nothing corrects the record afterwards.
 
-The reading is deliberately the chain's own expression, `tag.lstrip("v")`: if the
-guard and `UpgradeManager.tick` disagreed about what a tag means, the guard would
-be measuring a release nobody can install.
+The reading drops the tag's `v` prefix, `tag.lstrip("v")`, because `version.txt`
+spells the version bare: comparing the two spellings verbatim would call every
+release a mismatch.
 
 What this answers, and what it does not. The tag against the tree's *declared*
 version. That all eight version declarations agree with each other is a different
@@ -110,17 +110,17 @@ def check(tag: str, root: Path) -> int:
         )
         return 2
     print(f"declared: {declared} ({VERSION_SOURCE})")
-    # The chain's own expression (`UpgradeManager.tick`), not a normalisation
-    # invented here: the guard must measure the comparison a host will make.
+    # `version.txt` spells the version bare, so the tag's `v` prefix is dropped
+    # before the two are compared.
     named = tag.lstrip("v")
     if named != declared:
         print(
             f"MISMATCH: tag {tag} names version {named!r}, the tree declares "
             f"{declared!r} -- the release would publish artifacts whose version.txt "
-            f"says {declared} under a release named {tag}, and every host that "
-            f"installs it re-triggers the upgrade session every tick (the chain "
-            f"compares version.txt with the tag). Re-tag the commit that declares "
-            f"{named}, or bump this tree to {named} before tagging."
+            f"says {declared} under a release named {tag}, so every host that "
+            f"installs it is told it runs {declared} while its release is {named}. "
+            f"Re-tag the commit that declares {named}, or bump this tree to {named} "
+            f"before tagging."
         )
         return 1
     print(f"OK: tag {tag} names the version this tree declares ({declared})")

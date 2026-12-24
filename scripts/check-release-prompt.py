@@ -4,9 +4,9 @@
 The release chain asks the version question three times and, until this tool, the
 *content* question nowhere. `check-release-artifact-version.py` reads each product's own
 version declaration, and its docstring records why that mattered: a product built from an
-older tree passes every source-side check and re-triggers the upgrade session forever.
-This tool asks the same question about the other thing a product carries -- the text its
-agent runs on.
+older tree passes every source-side check and still ships an install announcing that older
+version. This tool asks the same question about the other thing a product carries -- the
+text its agent runs on.
 
 That gap was named by a release request verbatim: *assert against the artifact, not the
 source*. A release cycle can satisfy every source-side guard while the installer it hands
