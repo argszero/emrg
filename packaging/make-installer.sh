@@ -56,7 +56,11 @@ case "$PLATFORM" in
     # 对 payload 内除 EMRG.app（electron-builder 已签）外的所有 Mach-O 签名。
     # --options runtime = hardened runtime（缺它会触发第三类错误）；实测 OK。
     if [ "$(uname -s)" = "Darwin" ] && command -v codesign >/dev/null; then
-      SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | grep 'Developer ID Application' | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+      # 2026-12-24（宿主本机）：set -euo pipefail 下 grep 一个都没找到就是 1，
+      # 管道整体非零 —— 脚本无声中止在「==> macOS pkg」，与下面 `if [ -n "$SIGN_ID" ]`
+      # 的空值分支根本到不了。`|| true` 让「没有 Developer ID Application 身份」
+      # 走到那条分支（打一行 !! 并继续 pkgbuild/productbuild —— 那两步不签名也能出 pkg）。
+      SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | grep 'Developer ID Application' | head -1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
       if [ -n "$SIGN_ID" ]; then
         echo "==> codesign runtime binaries（公证要求：Developer ID + timestamp + hardened runtime）"
         # 收集 payload 内所有 Mach-O（.so / 无扩展名可执行 / Python 解释器）
