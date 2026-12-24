@@ -1501,6 +1501,7 @@ async def interactive(init_auto_evolve: bool = False, console=None):
         nonlocal current_usage
         nonlocal _last_center, _elapsed_task, conn
         nonlocal _request_start, turn_running
+        nonlocal _inbox, _inbox_announced
         # /task-session: the daemon's verdict on a task's session decides whether
         # the client moves into that task's agent at all (rant 2026-09-17T18:36:08).
         nonlocal cwd, agent_name, _task_list_intent, _task_open_pending

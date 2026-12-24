@@ -350,7 +350,11 @@ def test_the_key_file_holds_no_address(tmp_path):
     target = tmp_path / "auth.json"
     rc.write_auth(auth(), path=target)
 
-    assert set(json.loads(target.read_text(encoding="utf-8"))) == {"token", "machine_id", "login"}
+    # `user_id` is the account key the address is built from (host design
+    # 2026-12-24); the service's own address is still nowhere in the file.
+    assert set(json.loads(target.read_text(encoding="utf-8"))) == {
+        "token", "machine_id", "login", "user_id",
+    }
 
 
 def test_a_missing_key_file_is_not_an_error(tmp_path):

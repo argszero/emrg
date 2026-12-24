@@ -2683,7 +2683,11 @@ class EmrgServer:
         if not request_id:
             return False
         path = session._history_path
+        # Ask the kind before opening: a FIFO would block the daemon's loop forever
+        # waiting for a peer, and nothing here may hang the loop for a lookup.
         try:
+            if non_regular_kind(path):
+                return False
             size = path.stat().st_size
             with open(path, "rb") as fh:
                 fh.seek(max(0, size - self._INBOX_HISTORY_TAIL_BYTES))
