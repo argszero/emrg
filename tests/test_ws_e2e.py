@@ -616,11 +616,11 @@ class TestWSProtocol:
         lifecycle frames (TUI/GUI timer alignment baseline).
 
         turn_start (started_at) precedes the turn's output; turn_end follows
-        done. A task queued while the session is busy executes as its own turn
-        only after the first turn's turn_end (queued_requeue → re-send) —
-        its turn_start arrives then, proving started_at is the actual
-        execution start, not the send time (queued requests must not
-        over-count their elapsed timer).
+        done. A task sent while the session is busy waits in the session's inbox
+        and is started as its own turn when the running turn ends cleanly — its
+        turn_start arrives then, proving started_at is the actual execution
+        start, not the send time (a queued request must not over-count its
+        elapsed timer).
         """
         import time as _time
 
@@ -656,8 +656,16 @@ class TestWSProtocol:
                         await asyncio.sleep(0.2)  # let A's lock settle
                         task_b = {**task, "id": "t-turn-b"}
                         await ws_b.send(json.dumps(task_b, ensure_ascii=False))
-                        resp = json.loads(await asyncio.wait_for(ws_b.recv(), timeout=5))
-                        assert resp.get("type") == "task_queued"
+                        # B's letter waits in the session's inbox; the whole queue is
+                        # broadcast to every subscriber of that session.
+                        inbox = await _recv_until(
+                            ws_b,
+                            lambda f: f.get("type") == "inbox" and any(
+                                row.get("request_id") == "t-turn-b"
+                                for row in f.get("queue", [])
+                            ),
+                            what="inbox holding t-turn-b")
+                        assert [row["position"] for row in inbox["queue"]] == [1]
                         # Turn A ends → done then turn_end
                         await _recv_until(
                             ws_a,
@@ -667,12 +675,8 @@ class TestWSProtocol:
                             ws_a, lambda f: f.get("type") == "turn_end",
                             what="turn_end A")
                         assert te_a.get("session_id") == "s_turn"
-                        # Re-send B after queued_requeue → executes as its own turn
-                        requeue = await _recv_until(
-                            ws_b, lambda f: f.get("type") == "queued_requeue",
-                            what="queued_requeue")
-                        assert "t-turn-b" in requeue.get("request_ids", [])
-                        await ws_b.send(json.dumps(task_b, ensure_ascii=False))
+                        # The clean end starts the waiting letter as its own turn —
+                        # the client sends nothing again.
                         start_b = await _recv_until(
                             ws_b, lambda f: f.get("type") == "turn_start",
                             what="turn_start B")
@@ -1233,9 +1237,10 @@ class TestWSBroadcast:
     """Phase 2 broadcast model (protocol-contract §2.6).
 
     Same session → all subscribed connections see the same streaming
-    response. Concurrent task on a busy session → queued (task_queued,
-    P1 rant 2026-08-10T21:55:37), injected at the next round boundary or
-    re-sent via queued_requeue when the turn ends normally.
+    response. Concurrent task on a busy session → its letter waits in the
+    session's inbox (an `inbox` frame, P1 rant 2026-08-10T21:55:37), injected
+    at the next round boundary or started as its own turn when the running
+    turn ends normally.
     """
 
     def test_broadcast_to_subscribers(self):
@@ -1391,9 +1396,9 @@ class TestWSBroadcast:
         asyncio.run(_test())
 
     def test_task_queued_instead_of_busy_error(self):
-        """A's task holds the session lock; B's task is queued (task_queued,
-        NOT 'session busy'), then injected into A's turn at the stop boundary
-        (steer_committed) — the message is never lost."""
+        """A's task holds the session lock; B's task waits in the inbox (`inbox`,
+        NOT 'session busy'), then is injected into A's turn at the stop boundary
+        (a `user_message` frame carrying B's request_id) — the message is never lost."""
         async def _test():
             with tempfile.TemporaryDirectory() as tmp:
                 cwd = Path(tmp)
@@ -1416,22 +1421,23 @@ class TestWSBroadcast:
                         await asyncio.sleep(0.2)  # let A's task grab the lock
                         task_b = {**task, "id": "t-busy-b"}
                         await ws_b.send(json.dumps(task_b, ensure_ascii=False))
-                        # B must get task_queued (with position), NOT "session busy"
-                        resp = json.loads(await asyncio.wait_for(ws_b.recv(), timeout=5))
-                        assert resp.get("type") == "task_queued", f"got {resp!r}"
-                        assert resp.get("request_id") == "t-busy-b"
-                        assert resp.get("session_id") == "s_busy"
-                        assert resp.get("position") == 1
-                        # The whole queue rides on the frame (issue #3204), so a client
-                        # never computes a position of its own: one array says who is
-                        # queued and where each one sits.
-                        assert [row["request_id"] for row in resp.get("queue", [])] == ["t-busy-b"], resp
-                        assert [row["position"] for row in resp.get("queue", [])] == [1], resp
-                        # A's stop branch injects B's message into the same turn
-                        fsc = await _recv_until(
-                            ws_b, lambda f: f.get("type") == "steer_committed",
-                            what="steer_committed")
-                        assert fsc.get("request_id") == "t-busy-b"
+                        # B must get an `inbox` frame holding its letter, NOT "session busy".
+                        # The whole queue rides on the frame, so a client never computes
+                        # a position of its own: one array says who is queued and where.
+                        inbox = await _recv_until(
+                            ws_b, lambda f: f.get("type") == "inbox",
+                            what="inbox holding t-busy-b")
+                        assert inbox.get("session_id") == "s_busy"
+                        assert [row["request_id"] for row in inbox.get("queue", [])] == ["t-busy-b"], inbox
+                        assert [row["position"] for row in inbox.get("queue", [])] == [1], inbox
+                        # A's stop branch injects B's message into the same turn, and the
+                        # announcement is the user_message frame that request owns.
+                        injected = await _recv_until(
+                            ws_b,
+                            lambda f: f.get("type") == "user_message"
+                            and f.get("request_id") == "t-busy-b",
+                            what="t-busy-b injected")
+                        assert injected.get("content") == "hi", injected
                         # A's turn (now containing B's message) completes
                         await _recv_until(
                             ws_a,
@@ -1444,12 +1450,14 @@ class TestWSBroadcast:
                     await cleanup()
         asyncio.run(_test())
 
-    def test_queued_requeue_on_normal_end(self):
-        """Turn ends with a message still queued (race window: it arrived
-        after the last injection drain) → the wrapper broadcasts
-        queued_requeue with the request_ids so clients re-send. White-box:
-        _inject_pending_messages is stubbed to never drain, forcing the
-        queue to survive until the wrapper's finally."""
+    def test_a_queued_message_starts_its_own_turn_on_a_normal_end(self):
+        """A message still waiting when a turn ends cleanly is started, not re-sent.
+
+        White-box: `_inject_pending_messages` is stubbed to never drain, forcing the
+        letter to survive until the wrapper's finally. A clean end takes the oldest
+        marked row and starts its turn there — the client sends nothing again.
+        (Before the inbox file this was `queued_requeue`, a frame asking the client
+        to send the task a second time.)"""
         async def _test():
             with tempfile.TemporaryDirectory() as tmp:
                 cwd = Path(tmp)
@@ -1476,14 +1484,9 @@ class TestWSBroadcast:
                         task_b = {**task, "id": "t-rq-b"}
                         await ws_b.send(json.dumps(task_b, ensure_ascii=False))
                         resp = json.loads(await asyncio.wait_for(ws_b.recv(), timeout=5))
-                        assert resp.get("type") == "task_queued"
-                        # Turn ends normally → queued_requeue carries the ids
-                        requeue = await _recv_until(
-                            ws_b, lambda f: f.get("type") == "queued_requeue",
-                            what="queued_requeue")
-                        assert "t-rq-b" in requeue.get("request_ids", [])
-                        # Re-send now that the lock is released → normal execution
-                        await ws_b.send(json.dumps(task_b, ensure_ascii=False))
+                        assert resp.get("type") == "inbox", f"got {resp!r}"
+                        assert [row["request_id"] for row in resp.get("queue", [])] == ["t-rq-b"]
+                        # Turn A ends normally → the wrapper starts B's letter itself
                         await _recv_until(
                             ws_b,
                             lambda f: f.get("done") and f.get("request_id") == "t-rq-b",
@@ -1947,8 +1950,8 @@ class TestWSQueueInjection:
     def test_pending_injected_at_round_boundary_after_tools(self):
         """B's message queued while A's tool executes is injected at the
         round boundary: round 2's LLM request sees it, the tool ran to
-        completion first (no interruption), and steer_committed is
-        broadcast. Nothing is lost."""
+        completion first (no interruption), and the delivered letter is
+        broadcast as a user_message. Nothing is lost."""
         async def _test():
             with tempfile.TemporaryDirectory() as tmp:
                 cwd = Path(tmp)
@@ -2005,14 +2008,16 @@ class TestWSQueueInjection:
                         await ws_b.send(json.dumps(
                             self._task("s_inj", "t-inj-b", "steer-mid", cwd), ensure_ascii=False))
 
-                        # B: task_queued then steer_committed
+                        # B: the inbox frame holding its letter, then the letter delivered
                         fq = await _recv_until(
-                            ws_b, lambda f: f.get("type") == "task_queued", what="task_queued")
-                        assert fq.get("position") == 1
+                            ws_b, lambda f: f.get("type") == "inbox", what="inbox")
+                        assert [(row["request_id"], row["position"]) for row in fq["queue"]] == [
+                            ("t-inj-b", 1)]
                         fsc = await _recv_until(
-                            ws_b, lambda f: f.get("type") == "steer_committed",
-                            what="steer_committed")
-                        assert fsc.get("request_id") == "t-inj-b"
+                            ws_b, lambda f: f.get("type") == "user_message"
+                            and f.get("request_id") == "t-inj-b",
+                            what="t-inj-b delivered")
+                        assert "steer-mid" in fsc.get("content", "")
 
                         # A: tool_end before done
                         tool_end_seen = done_seen = False
@@ -2092,7 +2097,8 @@ class TestWSQueueInjection:
                             self._task("s_ask", "t-ask-b", "ask-me", cwd, sandbox="read-only"),
                             ensure_ascii=False))
                         fq = await _recv_until(
-                            ws_b, lambda f: f.get("type") == "task_queued", what="task_queued")
+                            ws_b, lambda f: f.get("type") == "inbox", what="inbox")
+                        assert [row["request_id"] for row in fq["queue"]] == ["t-ask-b"]
                         while seen["tools"] == "unset":
                             await asyncio.wait_for(ws_a.recv(), timeout=10)
                         assert seen["tools"] is not None, "tools must be enabled for the queued round"
@@ -2105,8 +2111,8 @@ class TestWSQueueInjection:
         asyncio.run(_test())
 
     def test_queued_cancelled_on_cancel(self):
-        """A cancels mid-turn → the queued message is not lost silently:
-        clients get queued_cancelled (queue dropped, client can re-send)."""
+        """A cancels mid-turn → the queued message is not lost silently: clients get
+        an inbox frame carrying `dropped` (queue dropped, client can re-send)."""
         async def _test():
             with tempfile.TemporaryDirectory() as tmp:
                 cwd = Path(tmp)
@@ -2128,7 +2134,8 @@ class TestWSQueueInjection:
                         await ws_b.send(json.dumps(
                             self._task("s_can", "t-can-b", "queued", cwd), ensure_ascii=False))
                         fq = await _recv_until(
-                            ws_b, lambda f: f.get("type") == "task_queued", what="task_queued")
+                            ws_b, lambda f: f.get("type") == "inbox", what="inbox")
+                        assert [row["request_id"] for row in fq["queue"]] == ["t-can-b"]
                         # A cancels
                         await ws_a.send(json.dumps({"type": "cancel", "session_id": "s_can"}))
                         # A gets cancelled frame
@@ -2137,11 +2144,13 @@ class TestWSQueueInjection:
                             fa = json.loads(await asyncio.wait_for(ws_a.recv(), timeout=10))
                             if fa.get("type") == "cancelled":
                                 got_cancelled = True
-                        # B gets queued_cancelled (skipping A's cancelled-done broadcast)
+                        # B gets an inbox frame carrying `dropped` (skipping A's
+                        # cancelled-done broadcast): the letter left undelivered.
                         fb = await _recv_until(
-                            ws_b, lambda f: f.get("type") == "queued_cancelled",
-                            what="queued_cancelled")
+                            ws_b, lambda f: f.get("type") == "inbox" and f.get("dropped") == 1,
+                            what="inbox with dropped")
                         assert fb.get("session_id") == "s_can"
+                        assert fb.get("queue") == []
                     finally:
                         await ws_a.close()
                         await ws_b.close()
@@ -2150,18 +2159,17 @@ class TestWSQueueInjection:
         asyncio.run(_test())
 
     def test_clear_session_drops_pending(self):
-        """clear_session pops the session's pending queue and broadcasts
-        queued_cancelled (Change F, design doc)."""
+        """clear_session drops the session's inbox and broadcasts an inbox frame
+        carrying `dropped`."""
         async def _test():
             with tempfile.TemporaryDirectory() as tmp:
                 cwd = Path(tmp)
                 server, _, cleanup = await _boot_server(cwd)
                 try:
-                    # A's turn stays mid-stream until `hold` is set: the clear below produces
-                    # `queued_cancelled` only while the queue still holds B's message
-                    # (daemon.py:4148 — a turn that ended first pops that queue at
-                    # daemon.py:4910 and sends `queued_requeue` instead). A one-second sleep
-                    # here made the premise a race the test's own setup could outrun, which is
+                    # A's turn stays mid-stream until `hold` is set: the clear below reports
+                    # `dropped` only while the inbox still holds B's letter (a turn that
+                    # ended first delivers that letter instead). A one-second sleep here
+                    # made the premise a race the test's own setup could outrun, which is
                     # how it reddened the Windows leg of run 47123824979.
                     hold = asyncio.Event()
 
@@ -2181,8 +2189,11 @@ class TestWSQueueInjection:
                         await ws_b.send(json.dumps(
                             self._task("s_drop", "t-drop-b", "queued", cwd), ensure_ascii=False))
                         fq = await _recv_until(
-                            ws_b, lambda f: f.get("type") == "task_queued", what="task_queued")
-                        assert len(server._session_pending.get("s_drop", [])) == 1
+                            ws_b, lambda f: f.get("type") == "inbox", what="inbox")
+                        assert [row["request_id"] for row in fq["queue"]] == ["t-drop-b"]
+                        session = server._get_or_create_session("s_drop", cwd)
+                        assert [row["request_id"] for row in server._inbox_queue(session)] == [
+                            "t-drop-b"]
                         # B clears the session while its message is queued
                         await ws_b.send(json.dumps({
                             "type": "clear_session", "session_id": "s_drop", "cwd": str(cwd),
@@ -2192,10 +2203,10 @@ class TestWSQueueInjection:
                             fb = json.loads(await asyncio.wait_for(ws_b.recv(), timeout=10))
                             if fb.get("type") == "clear_result" and fb.get("ok"):
                                 got_clear = True
-                            if fb.get("type") == "queued_cancelled":
+                            if fb.get("type") == "inbox" and fb.get("dropped") == 1:
                                 got_qc = True
                         assert got_clear and got_qc
-                        assert server._session_pending.get("s_drop") in (None, [])
+                        assert server._inbox_queue(session) == []
                         # The clear has already taken the queue, so A's turn may end now.
                         hold.set()
                         # A's turn ends normally → no requeue (queue was dropped)
@@ -2204,7 +2215,7 @@ class TestWSQueueInjection:
                             fa = json.loads(await asyncio.wait_for(ws_a.recv(), timeout=10))
                             if fa.get("done"):
                                 got_done = True
-                        assert server._session_pending.get("s_drop") in (None, [])
+                        assert server._inbox_queue(session) == []
                     finally:
                         # A failed assertion above must not leave the fake stream waiting.
                         hold.set()
@@ -2225,7 +2236,7 @@ class TestWSQueueInjection:
                     # s_iso1 stays busy until this test releases it. A fixed
                     # sleep made "still busy" a timing hope: a stall on a loaded
                     # runner ate the window, the third task found the session
-                    # idle, and task_queued never came — the Windows leg of
+                    # idle, and no inbox row came — the Windows leg of
                     # build-release 44323342358 failed exactly there.
                     busy_gate = asyncio.Event()
 
@@ -2254,14 +2265,17 @@ class TestWSQueueInjection:
                         await _recv_until(
                             ws_a, lambda f: f.get("type") == "turn_start",
                             what="turn_start A")
-                        # B on s_iso2 → NOT busy → immediate streaming, no task_queued
+                        # B on s_iso2 → NOT busy → immediate streaming, no inbox row
                         await ws_b.send(json.dumps(
                             self._task("s_iso2", "t-iso-b2", "iso2 fast", cwd), ensure_ascii=False))
                         got_done = False
                         saw_queued = False
                         while not got_done:
                             fb = json.loads(await asyncio.wait_for(ws_b.recv(), timeout=10))
-                            if fb.get("type") == "task_queued":
+                            if fb.get("type") == "inbox" and any(
+                                row.get("request_id") == "t-iso-b2"
+                                for row in fb.get("queue", [])
+                            ):
                                 saw_queued = True
                             if fb.get("done"):
                                 got_done = True
@@ -2271,8 +2285,10 @@ class TestWSQueueInjection:
                         await ws_b.send(json.dumps(
                             self._task("s_iso1", "t-iso-b1", "iso1 queued", cwd), ensure_ascii=False))
                         fq = await _recv_until(
-                            ws_b, lambda f: f.get("type") == "task_queued", what="task_queued")
-                        assert fq.get("session_id") == "s_iso1"
+                            ws_b,
+                            lambda f: f.get("type") == "inbox" and f.get("session_id") == "s_iso1",
+                            what="inbox on s_iso1")
+                        assert [row["request_id"] for row in fq["queue"]] == ["t-iso-b1"]
                     finally:
                         busy_gate.set()  # release the held turn on every exit path
                         await ws_a.close()

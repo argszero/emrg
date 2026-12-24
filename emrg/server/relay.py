@@ -160,6 +160,12 @@ class TunnelSocket:
         self._inbox.put_nowait(json.dumps({"type": "auth", "token": token}))
 
 
+#: How long a `mail` frame waits for the other machine's `mail_result` before the
+#: caller is told the service did not answer. The service carries the frame; this is
+#: the whole of our part of the round trip.
+MAIL_TIMEOUT_SECONDS = 10
+
+
 class RelayLink:
     """This machine's presence on the relay service, and the tunnels that arrive through it."""
 
@@ -186,6 +192,8 @@ class RelayLink:
         #: Live tunnels, by the service's own id. Kept so a `tunnel_frame` finds its socket and a
         #: `tunnel_closed` can end it.
         self._tunnels: dict[str, TunnelSocket] = {}
+        #: `mail` frames waiting for their `mail_result`, by request id.
+        self._mail_waiting: dict[str, asyncio.Future] = {}
         self._ws = None
         self._closed = False
 
@@ -383,6 +391,16 @@ class RelayLink:
             if sock is not None:
                 sock.end()
             return
+        if kind == "mail":
+            # Another machine of this account wrote to one of ours: the daemon answers
+            # it, and the answer goes back as `mail_result` on its own.
+            await self._server._handle_mail_frame(frame)
+            return
+        if kind == "mail_result":
+            waiting = self._mail_waiting.pop(str(frame.get("request_id") or ""), None)
+            if waiting is not None and not waiting.done():
+                waiting.set_result(frame)
+            return
 
     async def _open_tunnel(self, tunnel: str, session: str) -> None:
         """Accept one tunnel: run it as a client connection on this daemon.
@@ -452,6 +470,32 @@ class RelayLink:
             await ws.send(json.dumps(frame, ensure_ascii=False))
         except (ConnectionClosed, OSError):
             logger.debug("relay: the service connection went away while sending")
+
+    async def send_mail(self, frame: dict) -> Optional[dict]:
+        """Send one `mail` frame and wait for its `mail_result`, or ``None``.
+
+        ``None`` is "no answer": this machine is not on the relay service, or the
+        service did not route the frame back within MAIL_TIMEOUT_SECONDS. The caller
+        turns that into a sentence; nothing is retried here, because a letter
+        delivered twice is worse than one reported undelivered.
+        """
+        ws = self._ws
+        if ws is None:
+            return None
+        request_id = str(frame.get("request_id") or "")
+        future: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._mail_waiting[request_id] = future
+        try:
+            await self._ws_send(frame)
+            return await asyncio.wait_for(future, MAIL_TIMEOUT_SECONDS)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            return None
+        finally:
+            self._mail_waiting.pop(request_id, None)
+
+    async def send_mail_result(self, frame: dict) -> None:
+        """The answer to a `mail` frame this machine was handed."""
+        await self._ws_send(frame)
 
 
 

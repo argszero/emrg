@@ -4521,6 +4521,12 @@ def test_a_row_with_no_handler_carries_the_same_keys():
 # None, the heartbeat file still ticking. The heartbeat is why the signal here
 # is a *frame*: it is this handler's own timer and says nothing about the cycle.
 
+#: Placeholder for the request id this cycle sends, filled in by the fake socket from
+#: the `task` the handler actually sent. The scheduler reads an `inbox` frame only for
+#: its own request id, so a frame naming any other row is a different cycle's.
+_CYCLE_REQUEST_ID = "<this cycle's request id>"
+
+
 def _silence_frames(handler, tmp_path, monkeypatch, frames, *, delays=None):
     """A handler whose connection delivers `frames`, then goes silent forever.
 
@@ -4568,9 +4574,18 @@ def _silence_frames(handler, tmp_path, monkeypatch, frames, *, delays=None):
             self._frames = list(frames)
             self.sent = []
             self._index = 0
+            self.task_request_id = None
 
         async def send(self, msg):
             self.sent.append(msg)
+            # The `task` this cycle sends names its request id; frames scripted with
+            # `_CYCLE_REQUEST_ID` read it from here.
+            try:
+                sent = _json.loads(msg)
+            except Exception:
+                return
+            if isinstance(sent, dict) and sent.get("type") == "task" and sent.get("id"):
+                self.task_request_id = sent["id"]
 
         async def recv(self):
             if self._frames:
@@ -4578,7 +4593,10 @@ def _silence_frames(handler, tmp_path, monkeypatch, frames, *, delays=None):
                 if pause:
                     await asyncio.sleep(pause)
                 self._index += 1
-                return _json.dumps(self._frames.pop(0), ensure_ascii=False)
+                text = _json.dumps(self._frames.pop(0), ensure_ascii=False)
+                if self.task_request_id:
+                    text = text.replace(_CYCLE_REQUEST_ID, self.task_request_id)
+                return text
             await asyncio.sleep(3600)  # open, and never another frame
 
         async def close(self):
@@ -4733,8 +4751,8 @@ def test_a_cycle_queued_behind_a_busy_session_is_not_a_stall(tmp_path, monkeypat
     """A busy session's silence is not a wedge, and the difference is the ending.
 
     Measured 2026-10-02 (issue #1815): the competition task's cycle began while the
-    host's own turn held that session, the daemon answered `task_queued`, and the
-    marker it left read `stalled / tools=0` — the 600s round bound, exactly — for a
+    host's own turn held that session, the daemon held the cycle in the session's
+    inbox (broadcasting an `inbox` frame), and the marker it left read `stalled / tools=0` — the 600s round bound, exactly — for a
     turn that never began. Both silences look identical on the wire; the ending is
     what tells the next cycle whether to investigate a fault or nothing at all.
     """
@@ -4743,8 +4761,8 @@ def test_a_cycle_queued_behind_a_busy_session_is_not_a_stall(tmp_path, monkeypat
     monkeypatch.setattr(mod, "_ROUND_SILENCE_SECONDS", 0.05)
     handler = _make_handler(tmp_path, agent="", path=str(tmp_path))
     _silence_frames(handler, tmp_path, monkeypatch, frames=[
-        {"type": "task_queued", "request_id": "evolution-x", "session_id": "s",
-         "position": 1},
+        {"type": "inbox", "session_id": "s",
+         "queue": [{"request_id": _CYCLE_REQUEST_ID, "position": 1, "preview": "the cycle"}]},
     ])
 
     with caplog.at_level(logging.WARNING):
@@ -4774,7 +4792,7 @@ def test_a_cycle_queued_behind_a_busy_session_is_not_a_stall(tmp_path, monkeypat
 def test_a_queued_request_that_is_served_inside_the_wait_is_a_normal_cycle(
     tmp_path, monkeypatch,
 ):
-    """The other direction: `task_queued` is not a verdict on the cycle.
+    """The other direction: an `inbox` frame naming this cycle is not a verdict on it.
 
     The queue can drain inside the same wait — that is what the pending injection
     is for — and a cycle whose own turn then reports must end the way any cycle
@@ -4786,12 +4804,13 @@ def test_a_queued_request_that_is_served_inside_the_wait_is_a_normal_cycle(
     monkeypatch.setattr(mod, "_ROUND_SILENCE_SECONDS", 0.05)
     handler = _make_handler(tmp_path, agent="", path=str(tmp_path))
     _silence_frames(handler, tmp_path, monkeypatch, frames=[
-        {"type": "task_queued", "request_id": "evolution-x", "session_id": "s",
-         "position": 1},
-        {"type": "steer_committed", "request_id": "evolution-x", "session_id": "s"},
+        {"type": "inbox", "session_id": "s",
+         "queue": [{"request_id": _CYCLE_REQUEST_ID, "position": 1, "preview": "the cycle"}]},
+        {"type": "user_message", "request_id": _CYCLE_REQUEST_ID, "session_id": "s",
+         "timestamp": "2026-12-24T20:00:00", "content": "the message the host typed"},
         {"type": "tool_start", "tool_name": "bash", "arguments": {"command": "true"}},
         {"type": "tool_end", "tool_name": "bash", "content": "ok", "error": False},
-        {"request_id": "evolution-x", "content": "Done", "done": True,
+        {"request_id": _CYCLE_REQUEST_ID, "content": "Done", "done": True,
          "delta": False, "session_id": "s"},
     ])
 
@@ -4827,12 +4846,13 @@ def test_the_handlers_own_work_between_frames_is_not_silence(
     monkeypatch.setattr(mod, "_ROUND_SILENCE_SECONDS", 0.05)
     handler = _make_handler(tmp_path, agent="", path=str(tmp_path))
     _silence_frames(handler, tmp_path, monkeypatch, frames=[
-        {"type": "task_queued", "request_id": "evolution-x", "session_id": "s",
-         "position": 1},
-        {"type": "steer_committed", "request_id": "evolution-x", "session_id": "s"},
+        {"type": "inbox", "session_id": "s",
+         "queue": [{"request_id": _CYCLE_REQUEST_ID, "position": 1, "preview": "the cycle"}]},
+        {"type": "user_message", "request_id": _CYCLE_REQUEST_ID, "session_id": "s",
+         "timestamp": "2026-12-24T20:00:00", "content": "the message the host typed"},
         {"type": "tool_start", "tool_name": "bash", "arguments": {"command": "true"}},
         {"type": "tool_end", "tool_name": "bash", "content": "ok", "error": False},
-        {"request_id": "evolution-x", "content": "Done", "done": True,
+        {"request_id": _CYCLE_REQUEST_ID, "content": "Done", "done": True,
          "delta": False, "session_id": "s"},
     ])
     real_write = handler._write_heartbeat
@@ -4866,8 +4886,8 @@ def test_silence_after_a_queued_cycle_started_is_a_stall_again(tmp_path, monkeyp
     monkeypatch.setattr(mod, "_ROUND_SILENCE_SECONDS", 0.05)
     handler = _make_handler(tmp_path, agent="", path=str(tmp_path))
     _silence_frames(handler, tmp_path, monkeypatch, frames=[
-        {"type": "task_queued", "request_id": "evolution-x", "session_id": "s",
-         "position": 1},
+        {"type": "inbox", "session_id": "s",
+         "queue": [{"request_id": _CYCLE_REQUEST_ID, "position": 1, "preview": "the cycle"}]},
         {"type": "tool_start", "tool_name": "bash", "arguments": {"command": "true"}},
         {"type": "tool_end", "tool_name": "bash", "content": "ok", "error": False},
     ])
@@ -4899,8 +4919,8 @@ def test_a_queued_cycle_leaves_a_marker_that_names_the_busy_session(
     monkeypatch.setattr(mod, "_ROUND_SILENCE_SECONDS", 0.05)
     handler = _make_handler(tmp_path, agent="", path=str(tmp_path))
     _silence_frames(handler, tmp_path, monkeypatch, frames=[
-        {"type": "task_queued", "request_id": "evolution-x", "session_id": "s",
-         "position": 2},
+        {"type": "inbox", "session_id": "s",
+         "queue": [{"request_id": _CYCLE_REQUEST_ID, "position": 2, "preview": "the cycle"}]},
     ])
     handler._cycle_running = True
 

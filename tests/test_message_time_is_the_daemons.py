@@ -18,8 +18,9 @@ Two layers are measured here, and each has its own way of failing:
   comparison moves; nothing about the code's shape is asserted. A user record has
   **two** producers — the turn that starts and the message injected into a turn
   already running — and both are measured, because the second one is where the
-  divergence was found (the record always had a moment; `steer_committed` never
-  carried one).
+  divergence was found (the record always had a moment; the frame that announced
+  an injected message carried none — the announcement is the same `user_message`
+  frame the fresh-turn path sends now, and it carries the record's own stamp).
 * **the client** — the rows are rendered and the *rendered line* is asked for the
   time, because the row storing a field proves only that it was handed one. The
   absence case is asserted too: a record written before the moment was carried
@@ -49,6 +50,7 @@ from emrg.client.widgets import ChatHistory
 from emrg.config import LlmConfig
 from emrg.protocol import TaskRequest, new_task_id
 from emrg.server import daemon as daemon_mod
+from emrg.server import inbox as inbox_store
 from emrg.server.daemon import EmrgServer
 from emrg.session import Session
 
@@ -173,15 +175,21 @@ def test_the_two_moments_are_both_real_instants(tmp_path, monkeypatch):
 
 # ── the daemon: the *other* producer of a user record — injection ───────────
 #
-# A message typed while the turn is running is queued and injected at a round
-# boundary. Its record was always stamped by `append_message`, but the frame that
-# announced it (`steer_committed`) carried no moment, so the row the client had
-# already drawn kept no clock until the session was reopened — the divergence the
-# rant names, on a path the first version of this feature did not cover.
+# A message typed while the turn is running waits in the session's inbox and is
+# injected at a round boundary. Its record was always stamped by `append_message`,
+# but the frame that announced it used to carry no moment, so the row the client
+# had already drawn kept no clock until the session was reopened — the divergence
+# the rant names, on a path the first version of this feature did not cover. The
+# announcement is the `user_message` frame the fresh-turn path sends, carrying the
+# record's own stamp.
 
 
 def _inject_messages(tmp_path, prompts: list[str]) -> tuple[list[dict], Session, list[dict]]:
-    """Run one injection round. Returns `(frames, session, messages)`."""
+    """Run one injection round. Returns `(frames, session, messages)`.
+
+    The letters are in the session's inbox file, marked "to be read" — the one state
+    a round boundary takes in, and the one state `touch_session` sets.
+    """
     server = _make_server()
     session = Session.create_with_id("message-time-inject", tmp_path)
 
@@ -191,10 +199,13 @@ def _inject_messages(tmp_path, prompts: list[str]) -> tuple[list[dict], Session,
         frames.append(payload)
 
     server._broadcast = fake_broadcast
-    server._session_pending[session.session_id] = [
-        (TaskRequest(id=f"inject-{i}", session_id=session.session_id, prompt=p), True)
-        for i, p in enumerate(prompts)
-    ]
+    path = inbox_store.inbox_path(session._dir)
+    for i, p in enumerate(prompts):
+        inbox_store.append_row(path, {
+            "request_id": f"inject-{i}", "prompt": p, "images": None, "sandbox": None,
+            "tools": None, "timestamp": "", "sender": "", "recipient": "",
+            "input_history": True, "touched": True,
+        })
     messages: list[dict] = []
     asyncio.run(server._inject_pending_messages(session, messages))
     return frames, session, messages
@@ -212,19 +223,19 @@ def test_an_injected_message_carries_its_moment_to_the_clients(tmp_path):
     """The frame that announces the injection is the only place a live row can get it."""
     frames, session, messages = _inject_messages(tmp_path, ["typed while busy"])
 
-    steer = [f for f in frames if f.get("type") == "steer_committed"]
-    assert len(steer) == 1, (
+    announced = [f for f in frames if f.get("type") == "user_message"]
+    assert len(announced) == 1, (
         "an injected message must be announced exactly once, or the row the client "
         "drew for it is never filled"
     )
-    assert steer[0].get("request_id") == "inject-0", steer[0]
-    assert steer[0].get("timestamp"), (
+    assert announced[0].get("request_id") == "inject-0", announced[0]
+    assert announced[0].get("timestamp"), (
         "the injected record has a moment but no frame carries it — the live row "
         "stays clockless until a reopen"
     )
     written = _user_records_by_content(session)
-    assert written == {"typed while busy": steer[0]["timestamp"]}, (
-        f"the frame says {steer[0]['timestamp']!r}, the record holds {written!r} — the "
+    assert written == {"typed while busy": announced[0]["timestamp"]}, (
+        f"the frame says {announced[0]['timestamp']!r}, the record holds {written!r} — the "
         "live row and the replayed one would show different times for one message"
     )
     assert len(messages) == 1, "the message did not reach the round it was injected into"
@@ -239,12 +250,12 @@ def test_each_injected_message_carries_its_own_moment(tmp_path):
     """
     frames, session, _ = _inject_messages(tmp_path, ["first", "second"])
 
-    steer = [f for f in frames if f.get("type") == "steer_committed"]
-    assert [f.get("request_id") for f in steer] == ["inject-0", "inject-1"], steer
+    announced = [f for f in frames if f.get("type") == "user_message"]
+    assert [f.get("request_id") for f in announced] == ["inject-0", "inject-1"], announced
     written = _user_records_by_content(session)
     assert set(written) == {"first", "second"}, written
-    assert steer[0]["timestamp"] == written["first"]
-    assert steer[1]["timestamp"] == written["second"]
+    assert announced[0]["timestamp"] == written["first"]
+    assert announced[1]["timestamp"] == written["second"]
 
 
 def test_the_minted_request_id_is_the_id_the_request_carries(monkeypatch):

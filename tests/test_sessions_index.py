@@ -374,21 +374,36 @@ def _lines_naming(text: str, spelling: str) -> list[str]:
 
 
 def test_the_derived_spelling_is_the_path_a_reader_is_given():
-    """Two readings: the derivation is the known path, and the tool says that path."""
-    from emrg.tools.session_message_tool import SendToSessionTool
+    """Two readings: the derivation is the known path, and the mail tools say that path.
+
+    The tools that tell the model where the layout put EMRG's own files are the three
+    mailbox tools: their descriptions send it to the agent register beside the index
+    (`~/.emrg/global/agents.yml`), so that spelling is the one compared with the
+    layout's own derivation. The index itself is still derived here, because it is the
+    name the split moved and the one a stale description keeps naming.
+    """
+    from emrg.tools.mail_tool import (
+        RecallMessageTool, SendMessageTool, TouchSessionTool,
+    )
 
     derived = _derived_index_spelling()
     assert derived == "~/.emrg/global/sessions_index.json", (
         f"the layout now spells the index {derived}; every docstring, tool description "
         "and help line naming `~/.emrg/global/sessions_index.json` is stale"
     )
-    definition = SendToSessionTool(lambda **kwargs: None).definition()
-    given = definition.description + " " + definition.parameters["properties"][
-        "session_id"]["description"]
-    assert derived in given, (
-        "the model is told a path for the session index that is not where the index "
-        f"is ({derived}); measured 2026-12-14, the description pointed at the pre-split "
-        "directory and a model following it looked in a directory that does not exist"
+    register = derived.replace("sessions_index.json", "agents.yml")
+    given = " ".join(
+        tool.definition().description
+        for tool in (
+            SendMessageTool(lambda **kwargs: None),
+            TouchSessionTool(lambda **kwargs: None),
+            RecallMessageTool(lambda **kwargs: None),
+        )
+    )
+    assert register in given, (
+        "the model is told a path for the agent register that is not where the file is "
+        f"({register}); measured 2026-12-14, a description pointing at the pre-split "
+        "directory made a model look in a directory that does not exist"
     )
     assert _PRE_SPLIT_INDEX not in given
 

@@ -59,28 +59,45 @@ export interface PongData {
   evolution_count?: number | null;
 }
 
-/** 队列注入协议帧（#655：busy 排队） */
-/** 队列里的一条，daemon 算好的位置与开头几个字（issue #3204） */
+/** 收件箱里的一封（`inbox` 帧的 `queue[*]`）：daemon 算好的位置与开头几个字（issue #3204）。 */
 export interface QueuedItem {
   request_id: string;
   position: number;
   preview?: string;
 }
 
-export interface QueuedData {
-  position?: number;
-  request_id?: string;
-  request_ids?: string[];
-  /**
-   * 这条帧之后队列的**目标状态**：谁还在队列里、各自第几位（issue #3204）。带了它是
-   * 「照这个重画」，不带是「这个帧没说」——两者不能读成同一件事，见 `applyQueue`。
-   */
+/**
+ * `inbox` 帧的载荷：本会话收件箱的**整条**队列，不是增量（design §03）。谁在排队、各自
+ * 第几位、开头几个字都在这一个数组里，渲染层整份替换、不自己加减位置。
+ * `dropped` 只在有信没投递就没了（一轮非正常结束、会话被清空/删除）时出现。
+ */
+export interface InboxData {
+  session_id?: string;
   queue?: QueuedItem[];
-  /** 整队丢弃时走了几条（`queued_cancelled`）。旧 daemon 不带这个字段。 */
-  count?: number;
+  dropped?: number;
+}
+
+/**
+ * `inbox_withdrawn` 帧的载荷：`withdraw_message` 命令的回执。`changed:false` 不是错误
+ * （那封信已经被读走、或已经被撤了）；失败时带 `error`。
+ */
+export interface InboxWithdrawnData {
+  session_id?: string;
+  request_id?: string;
+  ok?: boolean;
+  changed?: boolean;
+  queue?: QueuedItem[];
+  error?: string;
+}
+
+/**
+ * `user_message` 帧的载荷（一行落成为会话历史里的 user 消息）：新消息落盘、或排队的信
+ * 被投递进正在跑的那一轮，都是这一帧。`request_id` 认领是哪一行。
+ */
+export interface UserMessageData {
+  request_id?: string;
   /**
-   * daemon 写下这条消息时那一刻。`steer_committed`（排队消息被注入当前回合）与
-   * `user_message`（新消息落盘）都带它 —— 用户行的时刻只从这里来（rant 2026-10-17T10:03:08）。
+   * daemon 写下这条消息时那一刻 —— 用户行的时刻只从这里来（rant 2026-10-17T10:03:08）。
    */
   timestamp?: string;
 }
@@ -105,7 +122,7 @@ export interface ConfigAppliedData {
 /** 统一事件帧（onEvent 回调入参） */
 export interface DaemonEventFrame {
   type: string;
-  data: Record<string, unknown> & { chunks?: DeltaChunk[] } & Partial<DoneData & ToolStartData & ToolEndData & StatusData & PongData & ConfigAppliedData & SessionsData & QueuedData & ErrorData & UpgradeData>;
+  data: Record<string, unknown> & { chunks?: DeltaChunk[] } & Partial<DoneData & ToolStartData & ToolEndData & StatusData & PongData & ConfigAppliedData & SessionsData & UserMessageData & InboxData & InboxWithdrawnData & ErrorData & UpgradeData>;
   sid?: string | null;
 }
 
@@ -413,6 +430,11 @@ export interface ResumeResultData {
     model?: string | null;
     /** 会话已存的额外可写根（daemon 每个快照都发；空列表 = 确实没有） */
     sandbox_roots?: string[] | null;
+    /**
+     * 收件箱文件里还躺着的那些信（daemon 现读收件箱算出来）。打开会话时看到的排队标记
+     * 靠这一份 —— `inbox` 帧只在文件变了的时候才广播，打开时那一帧早就过去了。
+     */
+    queue?: QueuedItem[] | null;
   } | null;
 }
 
@@ -1197,9 +1219,9 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
   const tt: TranslateFn = t ?? ((key: string): string => key);
   const store = createDaemonAppStore();
 
-  // P2 queue-injection（#655）：busy 时发送的消息入 daemon 队列，queued_requeue
-  // 以原 requestId 重发（不重加用户行）。逐 sid 记录（后台会话独立跟踪）。
-  const queuedSends = new Map<string, { requestId: string; text: string; sandbox?: string; images?: ImageAttach[] | null }[]>();
+  // 排队归 daemon：收件箱文件是队列唯一的一份状态，客户端不再留一张待重发表。
+  // 以前这里有一张 `queuedSends`（sid → 待重发的条目），靠旧的 `queued_requeue` 帧
+  // 自己重发；那套随旧帧名一起删掉了。现在本端只认 `inbox` 帧画出来的那一条队列。
 
   function sidBusy(sid: string | null, busy: boolean): void {
     const k = KEY(sid);
@@ -1295,58 +1317,18 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
   }
 
   /**
-   * 按 daemon 给出的整条队列重画本地标记（issue #3204）。
+   * 用 daemon 给出的整条队列重画本会话的收件箱与排队标记（issue #3204，现在是会话邮箱）。
    *
-   * 队列是**目标状态**，不是增量：一个数组说完谁还在队列里、各自第几位，所以这里先清掉
-   * 本会话所有行的标记，再把数组贴回去。自己「把后面的位置减一」是同一个问题的第二个
-   * 答案，两个答案里总有一个会先错。
+   * 队列是**目标状态**，不是增量：一个数组说完谁还在队列里、各自第几位、开头几个字，
+   * 所以 `transcript.setInbox` 整份替换本会话的收件箱并照它重画每一行的标记。自己「把
+   * 后面的位置减一」是同一个问题的第二个答案，两个答案里总有一个会先错。
    *
-   * `undefined` 不等于空数组：老 daemon 的帧不带 `queue`，那是「这个帧没说」，照空数组
-   * 处理会抹掉屏幕上真实的排队标记。
+   * `undefined` 不等于空数组：不带 `queue` 的帧是「这一帧没说」，照空数组处理会抹掉屏幕上
+   * 真实的排队标记。
    */
   function applyQueue(queue: QueuedItem[] | undefined, sid: string | null): void {
     if (!Array.isArray(queue)) return;
-    transcript.clearQueuedMarkers(sid);
-    for (const item of queue) {
-      if (!item || !item.request_id) continue;
-      transcript.setQueuedPosition(item.request_id, item.position, sid);
-    }
-  }
-
-  /** 按 sid 重发排队消息（vanilla queued_requeue 协议，含 wasBusy 收敛修正 #695） */
-  async function resendQueued(sid: string | null, ids: Set<string>): Promise<void> {
-    const k = KEY(sid);
-    const q = queuedSends.get(k);
-    if (!q || q.length === 0) return;
-    const toResend = q.filter((e) => ids.has(e.requestId));
-    const remaining = q.filter((e) => !ids.has(e.requestId));
-    if (toResend.length) {
-      const wasBusy = store.get().busyBySid[k] ?? false;
-      for (let i = 0; i < toResend.length; i++) {
-        const item = toResend[i];
-        sidBusy(sid, true);
-        setInflightRid(sid, item.requestId);
-        try {
-          const res = await emrg.sendMessage({
-            sessionId: sid,
-            text: item.text,
-            requestId: item.requestId,
-            sandbox: item.sandbox,
-            ...(item.images ? { images: item.images } : {}),
-          });
-          setInflightRid(sid, res?.requestId ?? item.requestId);
-        } catch {
-          sidBusy(sid, false);
-          setInflightRid(sid, null);
-        }
-        if (wasBusy || i > 0) {
-          remaining.push(item);
-        }
-      }
-      if (remaining.length) queuedSends.set(k, remaining);
-      else queuedSends.delete(k);
-      transcript.addSystemMessage(tt("app.queuedResent", { n: toResend.length }), sid);
-    }
+    transcript.setInbox(queue, sid);
   }
 
   function handleFrame(frame: DaemonEventFrame): void {
@@ -1387,6 +1369,11 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         // manifest's entries with their provenance rather than only the roots
         // someone typed (issue #2492).
         const storedGrants = resumeSandboxGrants(resume.meta);
+        // 打开会话时收件箱里还躺着的那些信（design §03：`inbox` 帧只在文件变了时广播，
+        // 打开时那一帧早就过去了）。照它重画排队标记；带着空数组来的也一样 —— 那是
+        // 「确实没有排队」，不是「没说」。
+        const storedQueue = resume.meta?.queue;
+        if (Array.isArray(storedQueue)) applyQueue(storedQueue, resume.session_id ?? sid);
         store.update((s) => ({
           ...s,
           turnStartBySid: startedMs === null ? rest : { ...s.turnStartBySid, [k]: startedMs },
@@ -1591,8 +1578,10 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         // 宿主 2026-12-16：远程会话里从另一个 GUI 发消息，只有发起的那个 GUI 画了用户行，
         // 这边只看到 assistant 的流 —— 因为这一端没有那一行的乐观副本。daemon 现在把
         // 正文（`content`，有图时还有 `images`）一起广播，认不到 rid 的行就补成一行。
-        const rid = (data as QueuedData).request_id;
-        const ts = (data as QueuedData).timestamp;
+        // 一封信从收件箱被投递进当前回合（或新消息落盘）也是这一帧 —— 它到了，就说明
+        // 那一行不再是排队中的消息：标记随事实自己清掉（issue #3204 要求 1）。
+        const rid = (data as UserMessageData).request_id;
+        const ts = (data as UserMessageData).timestamp;
         const body = data as unknown as { content?: unknown; images?: unknown };
         const stamped = rid ? transcript.stampUserMessage(rid, ts, sid) : false;
         if (!stamped && rid && typeof body.content === "string" && body.content !== "") {
@@ -1602,6 +1591,7 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
             images: Array.isArray(body.images) ? (body.images as never) : undefined,
           });
         }
+        if (rid) transcript.setQueuedPosition(rid, null, sid);
         break;
       }
       case "message_delta":
@@ -1629,53 +1619,27 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         releaseOwnStream(sid, null, true);
         clearTurnTimer(sid);
         break;
-      case "task_queued": {
-        const qd = data as QueuedData;
-        // 排队是那一行消息自己的状态，不再是一条独立的 system 记录（issue #3204）：
-        // 只追加的 transcript 撤不掉一条记录，那句「还没发出去」会留在已经发出去的消息
-        // 旁边。位置取 daemon 给的数。
-        if (qd.request_id) transcript.setQueuedPosition(qd.request_id, qd.position ?? 1, sid);
-        applyQueue(qd.queue, sid);
-        break;
-      }
-      case "queue_changed":
-        // 被撤销了一条（可能来自另一个客户端）：照 daemon 的整条队列重画。
-        applyQueue((data as QueuedData).queue, sid);
-        break;
-      case "steer_committed": {
-        // 已注入当前回合 → 从待重发记录移除
-        const k = KEY(sid);
-        const q = queuedSends.get(k);
-        const rid = (data as QueuedData).request_id;
-        if (q && rid) {
-          const idx = q.findIndex((e) => e.requestId === rid);
-          if (idx >= 0) q.splice(idx, 1);
-          if (q.length === 0) queuedSends.delete(k);
+      case "inbox": {
+        // 会话邮箱的整条队列（design §03）：收件箱文件一变，daemon 就把**整条**队列广播
+        // 给订阅该会话的每个连接。它不是增量，是目标状态 —— 整份替换这一会话的收件箱
+        // 并照它重画每一行的排队标记（`transcript.setInbox`），自己加减位置是同一个问题
+        // 的第二个答案。
+        const inbox = data as InboxData;
+        applyQueue(inbox.queue, sid);
+        // 有信没投递就没了（回合被停、会话被清空/删除）：队列本身已经不含那几封了，标记
+        // 随它一起清掉；剩下要说的是**走了几条**（issue #3204 要求 6）。
+        if (typeof inbox.dropped === "number" && inbox.dropped > 0) {
+          transcript.clearQueuedMarkers(sid);
+          transcript.addSystemMessage(tt("app.queuedDropped", { n: inbox.dropped }), sid);
         }
-        // 排队的消息被注入时，daemon 才把它写进会话并记下那一刻 —— 这一行从发送起就在
-        // 屏幕上（乐观绘制），时间到这里才补得上（rant 2026-10-17T10:03:08）。
-        if (rid) transcript.stampUserMessage(rid, (data as QueuedData).timestamp, sid);
-        // 这一行被注入进当前回合了 ⇒ 它不再是排队中的消息，标记随事实自己消失
-        // （issue #3204 要求 1）：没有任何人需要记得去撤掉它。
-        if (rid) transcript.setQueuedPosition(rid, null, sid);
         break;
       }
-      case "queued_requeue": {
-        const ids = new Set((data as QueuedData).request_ids || []);
-        void resendQueued(sid, ids);
-        break;
-      }
-      case "queued_cancelled": {
-        const qd = data as QueuedData;
-        const had = queuedSends.delete(KEY(sid));
-        // 整队没了，位置也一起失去意义；剩下要说的是**走了几条**（issue #3204 要求 6）。
-        // 帧带 count ⇒ 说那个数；不带（老 daemon）⇒ 保留原来那句通用话，不编数字。
-        transcript.clearQueuedMarkers(sid);
-        if (qd.count != null && qd.count > 0) {
-          transcript.addSystemMessage(tt("app.queuedDropped", { n: qd.count }), sid);
-        } else if (had) {
-          transcript.addSystemMessage(tt("app.queuedCancelled"), sid);
-        }
+      case "inbox_withdrawn": {
+        // `withdraw_message` 命令的回执。撤回本身已经在 daemon 那边广播成 `inbox` 帧进了
+        // 每个订阅者；这一帧是发给发起方的应答（`sendCommandAndWait` 认领，带 error 时
+        // 也是一句拒绝）。它自己带的整条队列照画一遍 —— 幂等，且让这一帧自给自足。
+        const iw = data as InboxWithdrawnData;
+        if (Array.isArray(iw.queue)) applyQueue(iw.queue, iw.session_id ?? sid);
         break;
       }
       case "compact_result": {
@@ -1796,8 +1760,8 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         setInflightRid(sid, null);
         sidDisconnected(sid, true);
         clearTurnTimer(sid);
-        queuedSends.delete(KEY(sid));
-        transcript.clearQueuedMarkers(sid);
+        // 队列留在 daemon 那边（收件箱文件），断连时这里不清标记：它们说的是那边的事实，
+        // 重连时 `resume_result.meta.queue` 会把整条队列再报一遍。
         if (!sid) {
           store.update((s) => ({ ...s, connected: false }));
         }

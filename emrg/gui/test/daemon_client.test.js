@@ -1054,12 +1054,11 @@ test("rant 2026-10-09T09:43:39：sandbox_roots 帧转发（GUI 的额外可写�
   assert.deepStrictEqual(warned.filter((m) => m.includes("unknown frame")), []);
 });
 
-test("issue #2189：task_queued / steer_committed 帧转发（GUI 的排队提示与待重发表释放）", async () => {
+test("会话邮箱：inbox 帧转发（渲染层的排队标记靠它整条重画）", async () => {
   // 与 turn_start / sandbox_roots 同一个形状的缝：daemon 广播、渲染层有 case、
-  // 中间层把它丢进兜底。渲染层 daemonBridge.ts 的 `case "task_queued"`（排队提示）
-  // 与 `case "steer_committed"`（从待重发表移除已注入的请求）都靠这一层转发才拿得到帧
-  // （TUI 同款在 app.py:1345/:1353），而兜底只记日志、不发事件 —— 排队提示永不出现，
-  // 待重发表永不释放。
+  // 中间层不认就把它丢进兜底。渲染层 daemonBridge.ts 的 `case "inbox"` 照这一帧
+  // 整份替换本会话的收件箱并重画每一行的排队标记（design §03）；这一层按名字转发，
+  // 转发名单里没有它，标记就永远不会出现（#2189 的同一类断点，只是帧换了名字）。
   const warned = [];
   const client = new DaemonClient({ logger: { info: () => {}, warn: (m) => warned.push(m) } });
   await connectClient(client);
@@ -1067,26 +1066,27 @@ test("issue #2189：task_queued / steer_committed 帧转发（GUI 的排队提�
   client.onEvent((type, data) => seen.push([type, data]));
 
   const send = (obj) => currentMockWs.emit("message", Buffer.from(JSON.stringify(obj)));
-  send({ type: "task_queued", request_id: "r1", session_id: "s1", position: 2 });
-  send({ type: "steer_committed", request_id: "r1", session_id: "s1", timestamp: "2026-10-13T00:40:00" });
+  send({
+    type: "inbox",
+    session_id: "s1",
+    queue: [{ request_id: "r1", position: 2, preview: "hello there" }],
+    dropped: 1,
+  });
 
-  // ① 按原名转发 —— 渲染层 switch 的就是这两个名字
-  assert.deepStrictEqual(seen.map(([t]) => t), ["task_queued", "steer_committed"]);
-  // ② 负载原样带过去：排队位置与请求 id 由渲染层读，中间层不二次解释
-  assert.strictEqual(seen[0][1].position, 2);
-  assert.strictEqual(seen[0][1].request_id, "r1");
-  assert.strictEqual(seen[1][1].request_id, "r1");
+  // ① 按原名转发 —— 渲染层 switch 的就是这个名字
+  assert.deepStrictEqual(seen.map(([t]) => t), ["inbox"]);
+  // ② 负载原样带过去：位置、预览、丢了几条都由渲染层读，中间层不二次解释
+  assert.deepStrictEqual(seen[0][1].queue, [{ request_id: "r1", position: 2, preview: "hello there" }]);
+  assert.strictEqual(seen[0][1].dropped, 1);
   // ③ 不再落入兜底（「只记日志、不发事件」正是本 bug 的形状）
   assert.deepStrictEqual(warned.filter((m) => m.includes("unknown frame")), []);
 });
 
-test("issue #2189 续：queued_requeue / queued_cancelled 帧转发（GUI 的排队重发与作废）", async () => {
-  // 与上面 task_queued / steer_committed 同一条缝的第三对。daemon 的队列排空契约
-  // `_broadcast` 这两个帧（`daemon.py:3873` 干净收尾带 `request_ids`；`:3879` 取消 /
-  // 出错 / 断连；`clear_session` / `delete_session` 各一次，`:3270` / `:3305`），
-  // 渲染层两个 `case` 都在（`daemonBridge.ts:696` / `:701`）：前者按 `request_ids`
-  // 重发本地待发表，后者清空待发表并提示「排队消息已取消」。中间层此前不认这两个
-  // 名字，它们落进兜底 —— 于是 GUI 排队的消息永不重发、也不作废。
+test("旧的队列帧名已退场：五个名字都不再转发，只落兜底日志", async () => {
+  // `task_queued` / `steer_committed` / `queued_requeue` / `queued_cancelled` /
+  // `queue_changed` 都被 `inbox` 取代，daemon 不再广播它们。客户端这边不留兼容分支：
+  // 中间层转发名单里没有这五个名字，渲染层的五个旧 case 也一起删了 —— 这一条钉住
+  // 「转发名单里确实没有它们」，免得哪天有人把旧名字加回去、让一条不存在的帧重新有声明。
   const warned = [];
   const client = new DaemonClient({ logger: { info: () => {}, warn: (m) => warned.push(m) } });
   await connectClient(client);
@@ -1094,16 +1094,32 @@ test("issue #2189 续：queued_requeue / queued_cancelled 帧转发（GUI 的排
   client.onEvent((type, data) => seen.push([type, data]));
 
   const send = (obj) => currentMockWs.emit("message", Buffer.from(JSON.stringify(obj)));
-  send({ type: "queued_requeue", session_id: "s1", request_ids: ["r1", "r2"] });
-  send({ type: "queued_cancelled", session_id: "s1" });
+  for (const type of ["task_queued", "steer_committed", "queued_requeue", "queued_cancelled", "queue_changed"]) {
+    send({ type, session_id: "s1" });
+  }
+  assert.deepStrictEqual(seen, []);
+  for (const type of ["task_queued", "steer_committed", "queued_requeue", "queued_cancelled", "queue_changed"]) {
+    assert.ok(warned.some((m) => m.includes(`unknown frame type=${type}`)), `${type} 应落兜底日志`);
+  }
+});
 
-  // ① 按原名转发 —— 渲染层 switch 的就是这两个名字
-  assert.deepStrictEqual(seen.map(([t]) => t), ["queued_requeue", "queued_cancelled"]);
-  // ② 负载原样带过去：重发的是哪些请求由渲染层按 request_ids 决定，中间层不筛选
-  assert.deepStrictEqual(seen[0][1].request_ids, ["r1", "r2"]);
-  assert.strictEqual(seen[0][1].session_id, "s1");
-  // ③ 不再落入兜底（「只记日志、不发事件」正是本 bug 的形状）
-  assert.deepStrictEqual(warned.filter((m) => m.includes("unknown frame")), []);
+test("withdraw_message 命令用 inbox_withdrawn 回答（命令名与回执名不同，靠映射表配对）", async () => {
+  // 缺这张表里的那一行，客户端会按命令名等一个永不出现的帧，删除按钮等满超时后报失败，
+  // 而信其实早就撤掉了（issue #3204 的同一类，帧名换了）。
+  const client = new DaemonClient({ logger: { info: () => {}, warn: () => {} } });
+  await connectClient(client);
+  const p = client.sendCommandAndWait("withdraw_message", { session_id: "s1", request_id: "r1" }, 2000);
+  currentMockWs.emit("message", Buffer.from(JSON.stringify({
+    type: "inbox_withdrawn",
+    session_id: "s1",
+    request_id: "r1",
+    ok: true,
+    changed: true,
+    queue: [],
+  })));
+  const frame = await p;
+  assert.strictEqual(frame.type, "inbox_withdrawn");
+  assert.strictEqual(frame.changed, true);
 });
 
 // ── `_broadcast` 载荷的切分与类型推导 ────────────────────────
@@ -1151,7 +1167,8 @@ function broadcastFrameTypes(daemonPy) {
 
 test("守卫：daemon `_broadcast` 的每一种帧类型，中间层要么转发、要么在豁免表里具名", async () => {
   // 这条缝已经断过三次（turn_start/turn_end → #2189 的 task_queued/steer_committed
-  // → 同类的 queued_requeue/queued_cancelled），每次都靠「有人注意到日志」才发现。
+  // → 同类的 queued_requeue/queued_cancelled；它们现在都并成了 `inbox` / `user_message`），
+  // 每次都靠「有人注意到日志」才发现。
   // 一次一例的测试挡不住第四例，所以这里不比对手抄的名单，而是**从生产者读**：
   // 解析 `emrg/server/daemon.py` 里每个 `_broadcast(..., {...})` 载荷的 `type`，
   // 逐个喂给连着 mock ws 的 DaemonClient，任何落进兜底的类型都必须在这张豁免表里
@@ -1164,8 +1181,11 @@ test("守卫：daemon `_broadcast` 的每一种帧类型，中间层要么转发
     path.join(__dirname, "..", "..", "server", "daemon.py"), "utf8");
   const payloads = broadcastPayloads(daemonPy);
   const broadcastTypes = broadcastFrameTypes(daemonPy);
-  // ① 被测对象非空：解析坏了要让本测试红，而不是静默地「全都没问题」
-  assert.ok(broadcastTypes.size >= 10,
+  // ① 被测对象非空：解析坏了要让本测试红，而不是静默地「全都没问题」。
+  //    门槛是量出来的，不是拍的：2026-12-24 实测 9 种 —— 旧的五个队列帧
+  //    （task_queued / steer_committed / queued_requeue / queued_cancelled /
+  //    queue_changed）并成了 `inbox`，所以它从 13 降到 9。
+  assert.ok(broadcastTypes.size >= 9,
     `只从 daemon.py 解析出 ${broadcastTypes.size} 种广播帧 —— 解析式失效了，本次测量无效`);
   // ①b 切分不许漏读：每一个 `_broadcast(...)` 调用都要切出来（漏掉的那些＝守卫的
   //     盲区，读不到就永远不会被判定，于是第四例照样能溜过去）

@@ -5,7 +5,6 @@ import {
   menuForPrefix,
   menuForInput,
   menuNavigate,
-  queueSend,
   imagePlaceholder,
   toSafeImageLabel,
   collectFiles,
@@ -323,26 +322,35 @@ export function Composer({
   sendRequest = null,
 }: ComposerProps) {
   const { t } = useI18n();
-  // 队列摘要（issue #3204 要求 4）读的是**消息行自己的** `queuedPosition` —— 也就是
-  // daemon 那条队列在这一端唯一的副本。签名只在这些标记变化时才变：打字、流式输出、工具
-  // 行都不会让它变，所以这个订阅不会把每个 delta 变成一次输入框重渲染。
+  // 队列摘要（issue #3204 要求 4）画的是 daemon `inbox` 帧的那一条队列：整条队列连同
+  // 每条的 `position` 与 `preview` 都在帧里，客户端不再自己记一份。签名只在这些东西
+  // 变化时才变：打字、流式输出、工具行都不会让它变，所以这个订阅不会把每个 delta 变成
+  // 一次输入框重渲染。
   const queueSignature = useSyncExternalStore(store.subscribe, () => {
     const parts: string[] = [];
-    for (const e of store.getEntries(sid)) {
-      if (e.kind === "user" && e.queuedPosition !== undefined) {
-        parts.push(`${e.rid ?? e.id}:${e.queuedPosition}`);
-      }
+    for (const it of store.getInbox(sid)) {
+      parts.push(`${it.request_id}:${it.position}:${it.preview ?? ""}`);
     }
     return parts.join("|");
   });
   const queuedRows = useMemo(() => {
-    const out: Array<{ rid: string; position: number; text: string }> = [];
+    // 展开时显示的这一行全文来自**本端手上的那一行消息**（乐观画出来的原文）；一条没有
+    // 本端消息行的排队（另一个客户端、TUI、`emrg send` 写进收件箱的）只有 daemon 给的
+    // `preview`，那就显示 preview。收起时那一行开头几个字一律用 `preview` —— 裁这个
+    // 动作只有 daemon 一处（design §03）。
+    const texts = new Map<string, string>();
     for (const e of store.getEntries(sid)) {
-      if (e.kind === "user" && e.queuedPosition !== undefined && e.rid) {
-        out.push({ rid: e.rid, position: e.queuedPosition, text: e.text });
-      }
+      if (e.kind === "user" && e.rid) texts.set(e.rid, e.text);
     }
-    return out.sort((a, b) => a.position - b.position);
+    return store
+      .getInbox(sid)
+      .map((it) => ({
+        rid: it.request_id,
+        position: it.position,
+        preview: it.preview ?? "",
+        text: texts.get(it.request_id) ?? it.preview ?? "",
+      }))
+      .sort((a, b) => a.position - b.position);
     // queueSignature 是这条依赖的全部信号：它不变 ⇒ 上面那次遍历的结果就不变。
   }, [store, sid, queueSignature]);
   const [menu, setMenu] = useState<CmdMenuState>(CMD_MENU_CLOSED);
@@ -366,7 +374,6 @@ export function Composer({
     if (parentOwnsTier) onSandboxChange?.(next);
     else setLocalTier(next);
   };
-  const queuedRef = useRef<Map<string, Array<{ requestId: string; text: string; sandbox?: string | null; images?: ImageAttach[] | null }>>>(new Map());
   // 图片附加（rant 2026-09-02T15:23:53）：pending 语义对齐 TUI _pending_images——
   // 占位符删除即弃图（发送时 filter）；ref 是同步副本（异步落盘期间文本可能又被改动）
   const [pending, setPending] = useState<ImageAttach[]>([]);
@@ -980,9 +987,9 @@ export function Composer({
         return;
       }
     }
-    // P2 queue-injection（#655）：busy 不再拦截——daemon 排队注入（task_queued），
-    // 回合结束未注入则 queued_requeue 以原 requestId 重发。busy 时记录待重发条目。
-    const wasBusy = busy;
+    // busy 不拦截：信写进 daemon 的收件箱就是排队（回合什么时候收、什么时候开下一轮都归
+    // daemon），客户端不再留一张待重发表。本端从 `inbox` 帧认出自己那一行：帧里带着整条
+    // 队列，按这里的 `requestId` 找到它，读它的 `position`（daemonBridge 的 `case "inbox"`）。
     setInternalBusy(true);
     // G143：send 前预生成 requestId——消除 IPC 往返竞态窗口。（G143 原本还用它给消息打
     // 「自有流」标；那是客户端自持的“谁的消息”判定，已按 rant 2026-09-29T15:52:49 要求 3
@@ -994,9 +1001,6 @@ export function Composer({
     store.addUserMessage(sentText, targetSid, images.length ? { requestId, images } : { requestId });
     // 消息已发送 → 清输入（输入框内容即草稿，发送即清）
     applyText("", 0);
-    if (wasBusy) {
-      queueSend(queuedRef.current, targetSid, { requestId, text: sentText, sandbox: tier, images });
-    }
     try {
       await sendFn({
         sessionId: targetSid,
@@ -1167,7 +1171,7 @@ export function Composer({
             <summary className="queue-strip-head">
               <span className="queue-strip-count">{t("app.queuedSummary", { n: queuedRows.length })}</span>
               <span className="queue-strip-peek">
-                {queuedRows.map((q) => q.text.replace(/\s+/g, " ").trim().slice(0, 40)).join(" · ")}
+                {queuedRows.map((q) => q.preview).join(" · ")}
               </span>
             </summary>
             <ul className="queue-strip-list">

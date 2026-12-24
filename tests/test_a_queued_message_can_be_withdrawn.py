@@ -1,14 +1,13 @@
-"""One queued message can be withdrawn, and the queue says what is left.
+"""Withdrawing one letter from a session's inbox, and the queue the answer carries.
 
-Every removal path before this popped the whole pending list, so a client could express
-only "drop the queue" — and the interface had no delete control to offer, because a
-button with no protocol behind it does nothing. A queue also carried a position computed
-once at enqueue and never recomputed, so a position left over from before a removal
-reports a place that no longer exists.
+The inbox is one file per session, `<session dir>/inbox.jsonl`: every reader counts rows
+from it, so a withdrawal is a rewrite of that file and the answer carries the queue as it
+now stands — the client redraws from that, rather than renumbering its own copy. Two
+computers of one number is how they come to disagree.
 
-Two things are pinned here, and they are one subject: a withdrawal names **one** request
-and the answer carries the queue as it now stands, so the client redraws rather than
-renumbering its own copy. Two computers of one number is how they come to disagree.
+The withdrawal resolves the session through the global sessions index (the same lookup a
+resume does), so every session here is created through `_get_or_create_session`, which
+registers it there; the index itself is the suite's redirected temp one.
 
 `_process_message` is driven directly with a writer stand-in, the way the rest of this
 suite does it. No daemon is started, stopped or restarted.
@@ -22,7 +21,7 @@ import tempfile
 from pathlib import Path
 
 from emrg.config import LlmConfig
-from emrg.protocol import TaskRequest
+from emrg.server import inbox as inbox_store
 from emrg.server.daemon import EmrgServer, _queue_preview
 
 
@@ -54,119 +53,177 @@ def _drive(server: EmrgServer, msg: dict) -> list[dict]:
     return [json.loads(raw) for raw in writer._frames]
 
 
-def _queue(server: EmrgServer, session_id: str, *ids: str) -> None:
-    """Put `ids` in the session's pending queue, in order."""
-    server._session_pending[session_id] = [
-        (TaskRequest(id=rid, session_id=session_id, prompt=f"prompt {rid}"), True) for rid in ids
-    ]
+def _queue(server: EmrgServer, cwd: Path, session_id: str, *ids: str) -> Path:
+    """Put `ids` in the session's inbox file, in order; answer the file's path."""
+    session = server._get_or_create_session(session_id, cwd)
+    path = inbox_store.inbox_path(session._dir)
+    for rid in ids:
+        inbox_store.append_row(path, {
+            "request_id": rid,
+            "prompt": f"prompt {rid}",
+            "images": None,
+            "sandbox": None,
+            "tools": None,
+            "timestamp": "",
+            "sender": "",
+            "recipient": "",
+            "input_history": True,
+            "touched": False,
+        })
+    return path
 
 
-def _positions(server: EmrgServer, session_id: str) -> list[tuple[str, int]]:
-    pending = server._session_pending.get(session_id) or []
-    view = EmrgServer._queued_view(session_id, pending)
-    return [(row["request_id"], row["position"]) for row in view]
+def _positions(path: Path) -> list[tuple[str, int]]:
+    return [(row["request_id"], row["position"]) for row in inbox_store.queue_view(path)]
+
+
+def _ack(frames: list[dict]) -> dict:
+    """The frame answering a withdrawal."""
+    acks = [f for f in frames if f.get("type") == "inbox_withdrawn"]
+    assert acks, f"no inbox_withdrawn frame in {frames!r}"
+    return acks[-1]
 
 
 # ── the withdrawal itself ─────────────────────────────────────────
 
 
-def test_withdrawing_one_leaves_the_others_and_renumbers_them():
+def test_withdrawing_one_leaves_the_others_and_renumbers_them(tmp_path):
     """The queue the answer carries is the one that exists, numbered from 1.
 
-    The remaining messages are asserted **by name**, not by count: a withdrawal that
-    removed the wrong element leaves the same length behind.
+    The remaining letters are asserted **by name**, not by count: a withdrawal that
+    removed the wrong row leaves the same length behind.
     """
     server = _server()
-    _queue(server, "s1", "r1", "r2", "r3")
+    path = _queue(server, tmp_path, "s1", "r1", "r2", "r3")
 
-    frames = _drive(server, {"type": "cancel_queued", "session_id": "s1", "request_id": "r1"})
+    frames = _drive(
+        server, {"type": "withdraw_message", "session_id": "s1", "request_id": "r1"},
+    )
 
-    assert _positions(server, "s1") == [("r2", 1), ("r3", 2)]
-    ack = frames[-1]
-    assert ack["type"] == "queued_removed"
+    assert _positions(path) == [("r2", 1), ("r3", 2)]
+    ack = _ack(frames)
+    assert ack["ok"] is True
     assert ack["changed"] is True
+    assert ack["session_id"] == "s1"
+    assert ack["request_id"] == "r1"
     assert [row["request_id"] for row in ack["queue"]] == ["r2", "r3"]
     assert [row["position"] for row in ack["queue"]] == [1, 2]
 
 
-def test_the_last_one_leaves_no_empty_queue_behind():
-    """An empty list and an absent key must not both mean "nothing queued".
-
-    Every other reader treats them alike, so keeping the key would make
-    `_session_pending` grow one entry per session that ever queued — a leak nothing
-    would notice until a long-running daemon had a few thousand of them.
-    """
+def test_the_last_one_leaves_no_empty_queue_behind(tmp_path):
+    """The file is left with no rows, not with a row that says "empty"."""
     server = _server()
-    _queue(server, "s1", "r1")
+    path = _queue(server, tmp_path, "s1", "r1")
 
-    _drive(server, {"type": "cancel_queued", "session_id": "s1", "request_id": "r1"})
+    frames = _drive(
+        server, {"type": "withdraw_message", "session_id": "s1", "request_id": "r1"},
+    )
 
-    assert "s1" not in server._session_pending
+    assert inbox_store.read_rows(path) == []
+    ack = _ack(frames)
+    assert ack["ok"] is True
+    assert ack["changed"] is True
+    assert ack["queue"] == []
 
 
-def test_withdrawing_something_not_queued_changes_nothing():
-    """Not an error: the message may have been injected or withdrawn a moment earlier.
+def test_withdrawing_something_not_queued_changes_nothing(tmp_path):
+    """Not an error: the letter may have been delivered or withdrawn a moment earlier.
 
     The queue in the answer still says what is true now, which is the only thing the
     interface needs — a refusal here would show a host an error for a race they did not
     cause and cannot act on.
     """
     server = _server()
-    _queue(server, "s1", "r1", "r2")
+    path = _queue(server, tmp_path, "s1", "r1", "r2")
 
-    frames = _drive(server, {"type": "cancel_queued", "session_id": "s1", "request_id": "gone"})
+    frames = _drive(
+        server, {"type": "withdraw_message", "session_id": "s1", "request_id": "gone"},
+    )
 
-    assert _positions(server, "s1") == [("r1", 1), ("r2", 2)]
-    ack = frames[-1]
+    assert _positions(path) == [("r1", 1), ("r2", 2)]
+    ack = _ack(frames)
+    assert ack["ok"] is True
     assert ack["changed"] is False
     assert [row["request_id"] for row in ack["queue"]] == ["r1", "r2"]
 
 
-def test_a_frame_missing_a_field_is_refused_and_named():
+def test_a_frame_missing_a_field_is_refused_and_named(tmp_path):
     """The refusal says which field is missing, so the reader does not have to guess."""
     server = _server()
-    _queue(server, "s1", "r1")
+    path = _queue(server, tmp_path, "s1", "r1")
 
-    frames = _drive(server, {"type": "cancel_queued", "session_id": "s1"})
+    frames = _drive(server, {"type": "withdraw_message", "session_id": "s1"})
 
-    assert frames[-1]["type"] == "queued_removed"
-    assert "request_id" in frames[-1]["error"]
+    ack = _ack(frames)
+    assert "request_id" in ack["error"]
+    assert "ok" not in ack
     # …and nothing was removed on the way to saying so.
-    assert _positions(server, "s1") == [("r1", 1)]
+    assert _positions(path) == [("r1", 1)]
 
 
-def test_a_withdrawal_is_broadcast_so_a_second_client_sees_it():
-    """A queue belongs to the session, not to the connection that typed into it."""
+def test_a_session_the_index_does_not_know_is_refused_and_named():
+    """The withdrawal finds the inbox through the session index; no session, no guess."""
     server = _server()
-    _queue(server, "s1", "r1", "r2")
+
+    frames = _drive(
+        server, {"type": "withdraw_message", "session_id": "s_nowhere", "request_id": "r1"},
+    )
+
+    ack = _ack(frames)
+    assert "s_nowhere" in ack["error"]
+    assert "ok" not in ack
+
+
+def test_a_withdrawal_is_broadcast_so_a_second_client_sees_it(tmp_path):
+    """An inbox belongs to the session, not to the connection that typed into it."""
+    server = _server()
+    _queue(server, tmp_path, "s1", "r1", "r2")
     broadcasts: list[tuple[str, dict]] = []
 
     async def _record(session_id: str, data: dict) -> None:
         broadcasts.append((session_id, data))
 
     server._broadcast = _record  # type: ignore[method-assign]
-    _drive(server, {"type": "cancel_queued", "session_id": "s1", "request_id": "r1"})
+    _drive(server, {"type": "withdraw_message", "session_id": "s1", "request_id": "r1"})
 
-    assert [(sid, data["type"]) for sid, data in broadcasts] == [("s1", "queue_changed")]
-    assert [row["request_id"] for row in broadcasts[0][1]["queue"]] == ["r2"]
+    inbox_frames = [(sid, data) for sid, data in broadcasts if data.get("type") == "inbox"]
+    assert len(inbox_frames) == 1
+    sid, frame = inbox_frames[0]
+    assert sid == "s1"
+    assert [(row["request_id"], row["position"]) for row in frame["queue"]] == [("r2", 1)]
+
+
+def test_a_withdrawal_that_changed_nothing_is_not_broadcast(tmp_path):
+    """No change, no frame: subscribers redraw on the ack's queue, not on noise."""
+    server = _server()
+    _queue(server, tmp_path, "s1", "r1")
+    broadcasts: list[tuple[str, dict]] = []
+
+    async def _record(session_id: str, data: dict) -> None:
+        broadcasts.append((session_id, data))
+
+    server._broadcast = _record  # type: ignore[method-assign]
+    _drive(server, {"type": "withdraw_message", "session_id": "s1", "request_id": "gone"})
+
+    assert [data for _sid, data in broadcasts if data.get("type") == "inbox"] == []
 
 
 # ── the view a client draws ───────────────────────────────────────
 
 
-def test_the_view_numbers_from_one_and_carries_the_opening_words():
+def test_the_view_numbers_from_one_and_carries_the_opening_words(tmp_path):
     server = _server()
-    _queue(server, "s1", "r1", "r2")
+    path = _queue(server, tmp_path, "s1", "r1", "r2")
 
-    view = EmrgServer._queued_view("s1", server._session_pending["s1"])
+    view = inbox_store.queue_view(path)
 
     assert [row["position"] for row in view] == [1, 2]
     assert [row["preview"] for row in view] == ["prompt r1", "prompt r2"]
 
 
-def test_an_empty_queue_is_an_empty_view():
+def test_an_empty_queue_is_an_empty_view(tmp_path):
     """`[]`, not a missing key and not a crash — the shape a client redraws from."""
-    assert EmrgServer._queued_view("s1", []) == []
+    assert inbox_store.queue_view(inbox_store.inbox_path(tmp_path / "no-session")) == []
 
 
 def test_a_preview_is_one_line_and_marks_where_it_was_cut():

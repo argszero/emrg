@@ -6,11 +6,13 @@ import type { TranslateFn } from "./utils";
  * 源：vanilla renderer/js/app.js sendMessage（131-170）+ CommandMenu（480-526）+
  * keydown 导航（~1710-1735）+ P2 queue-injection 队列（1450-1510，#655）。
  *
- * 纯逻辑、零 DOM：React Composer 组件消费。发送队列与 daemon 广播帧协议对齐：
- * - task_queued：排队提示（组件层 addSystemMessage）
- * - steer_committed：已注入 → 从队列移除该 requestId
- * - queued_requeue：回合结束未注入 → 按 request_ids 拆分重发；wasBusy||i>0 再跟踪
- * - queued_cancelled / disconnected：整条队列丢弃
+ * 纯逻辑、零 DOM：React Composer 组件消费。
+ *
+ * 排队不再由客户端记：daemon 的收件箱文件是队列唯一的一份状态，界面只认 `inbox` 帧
+ * （整条队列：谁在排、第几位、开头几个字）、`inbox_withdrawn`（一次撤回的回执）与
+ * `user_message`（一行落成会话记录）三个帧。客户端这边只剩「请 daemon 撤掉一封」的
+ * 一条出口（`withdrawQueued` / `cancelQueuedViaIpc`，命令 `withdraw_message`）——
+ * 曾经在这里的本地待重发表（`queued_requeue` 自己重发那一套）随旧帧一起删掉了。
  */
 
 /** 补全菜单条目（commands.getCompletions 返回 + 展示位） */
@@ -68,110 +70,13 @@ export function menuNavigate(state: CmdMenuState, dir: 1 | -1): CmdMenuState {
   return { ...state, index: ((state.index + dir) % n + n) % n };
 }
 
-/* ── P2 queue-injection（#655）发送队列 ── */
-
-/** 待重发条目（sid → QueuedSend[]） */
-export interface QueuedSend {
-  requestId: string;
-  text: string;
-  sandbox?: string | null;
-  /** 图片附件（rant 2026-09-02T15:23:53：busy 重发须携带原图，否则丢图） */
-  images?: ImageAttach[] | null;
-}
-
-/** sendMessage busy 时入队（vanilla：queuedSends 不存在则建 [] 再 push） */
-export function queueSend(
-  queuedSends: Map<string, QueuedSend[]>,
-  sid: string,
-  item: QueuedSend,
-): void {
-  const q = queuedSends.get(sid);
-  if (q) q.push(item);
-  else queuedSends.set(sid, [item]);
-}
-
-/** steer_committed：回合已注入 → 移除该 requestId 条目；空则删键（vanilla 同） */
-export function steerCommitted(
-  queuedSends: Map<string, QueuedSend[]>,
-  sid: string,
-  requestId: string,
-): void {
-  const q = queuedSends.get(sid);
-  if (!q) return;
-  const idx = q.findIndex((e) => e.requestId === requestId);
-  if (idx >= 0) q.splice(idx, 1);
-  if (q.length === 0) queuedSends.delete(sid);
-}
-
 /**
- * queued_requeue：按 daemon 回传的 request_ids 拆分「待重发」与「剩余」。
- * 纯拆分不改 Map（调用方重发后经 trackAfterResend 写回）。
- */
-export function partitionRequeue(
-  queuedSends: Map<string, QueuedSend[]>,
-  sid: string,
-  requestIds: string[],
-): { toResend: QueuedSend[]; remaining: QueuedSend[] } {
-  const q = queuedSends.get(sid) ?? [];
-  const ids = new Set(requestIds);
-  return {
-    toResend: q.filter((e) => ids.has(e.requestId)),
-    remaining: q.filter((e) => !ids.has(e.requestId)),
-  };
-}
-
-/**
- * 重发后的再跟踪（P2 审查同 #695 教训）：wasBusy 在循环前捕获，单客户端时首条
- * 重发开启新回合，M2+ 到达时 daemon busy 被再排队但客户端未跟踪 → 下个
- * queued_requeue 找不到 → 静默丢失。修复：wasBusy || i>0 的条目重新入队，
- * steer_committed 移除已注入的，下个 queued_requeue 重发其余，收敛。
- * 返回写回 Map 的最终数组。
- */
-export function trackAfterResend(
-  remaining: QueuedSend[],
-  toResend: QueuedSend[],
-  wasBusy: boolean,
-): QueuedSend[] {
-  const out = [...remaining];
-  toResend.forEach((item, i) => {
-    if (wasBusy || i > 0) out.push(item);
-  });
-  return out;
-}
-
-/** queued_cancelled / 断连：丢弃整条队列；返回是否存在（决定是否提示） */
-export function clearQueued(queuedSends: Map<string, QueuedSend[]>, sid: string): boolean {
-  return queuedSends.delete(sid);
-}
-
-/**
- * 撤掉**一条**排队消息（issue #3204）：从待重发清单里按 requestId 摘掉它，空则删键。
- * 返回是否真摘到了 —— `false` 不是错误：那条消息可能刚被注入、或另一个客户端已经撤了。
+ * 撤掉一条排队消息（issue #3204）：先在本地把那一行的标记撤掉，再请 daemon 撤
+ * （命令 `withdraw_message`，回执 `inbox_withdrawn`；IPC 通道仍是 `emrg:cancelQueued`）。
  *
- * 这条只改**本地重发清单**。屏幕上那个「排队中」标记不归它管：标记是那一行消息的状态，
- * 由 daemon 的队列帧驱动（见 `applyQueue`）。两者分开是因为它们回答不同的问题 ——
- * 「我手上还有什么要重发」和「daemon 的队列里现在有谁」，后者才是宿主看到的东西。
- */
-export function removeQueued(
-  queuedSends: Map<string, QueuedSend[]>,
-  sid: string,
-  requestId: string,
-): boolean {
-  const q = queuedSends.get(sid);
-  if (!q) return false;
-  const idx = q.findIndex((e) => e.requestId === requestId);
-  if (idx < 0) return false;
-  q.splice(idx, 1);
-  if (q.length === 0) queuedSends.delete(sid);
-  return true;
-}
-
-/**
- * 撤掉一条排队消息（issue #3204）：先在本地把那一行的标记撤掉，再请 daemon 撤。
- *
- * 顺序是刻意的。宿主点了删除，屏幕必须立刻应答；daemon 随后用 `queue_changed` 里
- * **它自己的**队列重画一遍标记，两边不一致时以后者为准 —— 所以这里先撤本地只是让界面
- * 不等一个往返，不是另立一个事实。IPC 不存在（单测、旧 preload）时只做本地那一半。
+ * 顺序是刻意的。宿主点了删除，屏幕必须立刻应答；daemon 随后广播 `inbox` 帧，里面是
+ * **它自己的**整条队列，重画一遍标记，两边不一致时以后者为准 —— 所以这里先撤本地只是让
+ * 界面不等一个往返，不是另立一个事实。IPC 不存在（单测、旧 preload）时只做本地那一半。
  *
  * 两个组件（消息行上的删除按钮、输入框上方的队列摘要）共用这一个函数：删除的语义只有
  * 一份，否则两个入口迟早有一处忘了向 daemon 报。

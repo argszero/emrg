@@ -2467,12 +2467,11 @@ class TaskHandler:
     _STALLED = "stalled"
 
     #: The ending of a cycle the daemon accepted but never started as this
-    #: connection's turn: the session was busy, so the request went into that
-    #: session's pending queue (`task_queued`) and was merged into the busy turn
-    #: at its next boundary (`steer_committed`), where the terminal frame belongs
-    #: to *that* turn's requester — a queued request never gets a `done` of its
-    #: own (`tests/test_ws_e2e.py::TestWSBroadcast::test_task_queued_instead_of_busy_error`
-    #: pins both halves).
+    #: connection's turn: the session was busy, so the letter went into that
+    #: session's inbox file and waits there (the `inbox` frame carries the queue,
+    #: with this request's own row and its position), until the turn that holds
+    #: the session reads it or drops it. A queued request never gets a `done` of
+    #: its own.
     #:
     #: Distinct from `_STALLED`, and not cosmetically: a stall says a turn that
     #: was running stopped reporting, which is a wedge to investigate; this says
@@ -3375,10 +3374,13 @@ class TaskHandler:
         # they describe, so there is one place that says what a tool set is.
         from emrg.server.daemon import scheduled_task_tool_names
 
+        #: The request id this cycle sends, kept so an `inbox` frame can be read for
+        #: this cycle's own row.
+        task_request_id = f"evolution-{cycle_time.isoformat()}"
         task_msg = json.dumps(
             {
                 "type": "task",
-                "id": f"evolution-{cycle_time.isoformat()}",
+                "id": task_request_id,
                 "session_id": self._session_id,
                 "cwd": self._source_dir,
                 "prompt": prompt,
@@ -3426,13 +3428,12 @@ class TaskHandler:
         #: instants an in-flight tool call said it expected to still be running.
         last_frame_at = time.monotonic()
         tool_deadline: float | None = None
-        #: Set when the daemon answers this cycle with `task_queued` (the session
-        #: was busy, so the request went into its pending queue) or
-        #: `steer_committed` (that request was merged into the busy turn). Both
-        #: mean the same thing for this loop: no turn of this cycle is running on
-        #: this connection, so the silence that follows is not a turn that stopped
-        #: reporting. Cleared by any other frame, which is the cycle's own turn
-        #: speaking again. See `_QUEUED` for the measurement behind this.
+        #: Set when the daemon answers this cycle with an `inbox` frame holding
+        #: this cycle's own request. That means the session was busy, so no turn of
+        #: this cycle is running on this connection, and the silence that follows is
+        #: not a turn that stopped reporting. Cleared by any other frame, which is
+        #: the cycle's own turn speaking again. See `_QUEUED` for the measurement
+        #: behind this.
         queued: bool = False
         queued_position: object = None
 
@@ -3507,13 +3508,18 @@ class TaskHandler:
                 # frame like any other, so the round bound covers the gap after a
                 # tool returns until the next round's first token.
                 tool_deadline = None
-                # `task_queued` and `steer_committed` are the daemon's two words
-                # for "your request is not a turn yet, it is inside someone
-                # else's"; any other frame is this cycle's own turn reporting.
-                if resp.get("type") in ("task_queued", "steer_committed"):
-                    queued = True
-                    if resp.get("type") == "task_queued":
-                        queued_position = resp.get("position")
+                # One `inbox` frame says where this cycle's request stands: a row
+                # of its own in the queue means it is not a turn yet. Any other
+                # frame is this cycle's own turn reporting.
+                if resp.get("type") == "inbox":
+                    rows = resp.get("queue") or []
+                    mine = next(
+                        (row for row in rows if isinstance(row, dict)
+                         and row.get("request_id") == task_request_id),
+                        None,
+                    )
+                    queued = mine is not None
+                    queued_position = mine.get("position") if mine else None
                 else:
                     queued = False
                 if resp.get("done"):

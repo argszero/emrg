@@ -205,75 +205,147 @@ describe("createDaemonBridge", () => {
   });
 
   /**
-   * 队列是那一行消息的状态（issue #3204）。
+   * 会话邮箱（design §03）：`inbox` 帧带的是**整条**队列（谁在排、第几位、开头几个字），
+   * 界面整份替换、不自己加减位置；`dropped > 0` 时再说清走了几条；排队的信被投递时
+   * `user_message` 帧认领着那一行，标记随之清掉。
    *
-   * 旧行为把 `task_queued` 追加成一条 `system` 记录，而这份 transcript 只追加——
-   * 消息真的发出去之后那句「还没发出去」还留在屏幕上，撤不掉，也没人负责撤。
+   * 旧形状把排队提示追加成一条 `system` 记录，而这份 transcript 只追加 —— 那句「还没发
+   * 出去」在消息真的发出去之后留在屏幕上，撤不掉，也没人负责撤。
    */
   const rowOf = (store: ReturnType<typeof createTranscriptStore>, sid: string, rid: string) => {
     const e = store.getEntries(sid).find((x) => x.kind === "user" && x.rid === rid);
     return e?.kind === "user" ? e : undefined;
   };
 
-  it("task_queued → 标在那一行上，且不再追加系统消息（sid 路由）", () => {
+  it("inbox 帧 → 整条队列落到本会话：我的那一行标上它的 position，且不追加系统消息", () => {
     const { emit, transcript } = setup();
     transcript.addUserMessage("hello", "s2", { requestId: "r1" });
     emit({
-      type: "task_queued",
-      data: { request_id: "r1", position: 1, queue: [{ request_id: "r1", position: 1, preview: "hello" }] },
+      type: "inbox",
+      data: { session_id: "s2", queue: [{ request_id: "r1", position: 1, preview: "hello" }] },
       sid: "s2",
     });
     expect(transcript.getEntries("s2").filter((e) => e.kind === "system")).toHaveLength(0);
     expect(rowOf(transcript, "s2", "r1")?.queuedPosition).toBe(1);
+    expect(transcript.getInbox("s2")).toEqual([{ request_id: "r1", position: 1, preview: "hello" }]);
   });
 
-  it("queue_changed 按 daemon 的整条队列重排，而不是自己把后面的位置减一", () => {
+  it("inbox 帧整份替换：撤掉前面那条后，daemon 说谁是第几就是第几（不自己减一）", () => {
     const { emit, transcript } = setup();
     transcript.addUserMessage("a", "s2", { requestId: "r1" });
     transcript.addUserMessage("b", "s2", { requestId: "r2" });
     emit({
-      type: "task_queued",
+      type: "inbox",
       data: {
-        request_id: "r1",
-        position: 1,
-        queue: [{ request_id: "r1", position: 1 }, { request_id: "r2", position: 2 }],
+        queue: [
+          { request_id: "r1", position: 1, preview: "a" },
+          { request_id: "r2", position: 2, preview: "b" },
+        ],
       },
       sid: "s2",
     });
     expect(rowOf(transcript, "s2", "r2")?.queuedPosition).toBe(2);
 
-    // 撤掉排在前面那条：daemon 说 r2 现在是第 1 位。
-    emit({ type: "queue_changed", data: { removed: "r1", queue: [{ request_id: "r2", position: 1 }] }, sid: "s2" });
+    // r1 撤回（或投递）：daemon 广播的新队列里只有 r2，它现在是第 1 位。
+    emit({ type: "inbox", data: { queue: [{ request_id: "r2", position: 1, preview: "b" }] }, sid: "s2" });
     expect(rowOf(transcript, "s2", "r1")?.queuedPosition).toBeUndefined();
     expect(rowOf(transcript, "s2", "r2")?.queuedPosition).toBe(1);
+    expect(transcript.getInbox("s2").map((it) => it.request_id)).toEqual(["r2"]);
   });
 
-  it("不带 queue 的帧不动标记：undefined 不是「队列空了」", () => {
+  it("inbox 帧的队列里没有我这一行 → 标记清掉；队列别处（另一个会话）不受影响", () => {
     const { emit, transcript } = setup();
     transcript.addUserMessage("a", "s2", { requestId: "r1" });
-    emit({ type: "task_queued", data: { request_id: "r1", position: 1 }, sid: "s2" });
+    transcript.addUserMessage("other", "s3", { requestId: "r9" });
+    emit({
+      type: "inbox",
+      data: { queue: [{ request_id: "r1", position: 1 }, { request_id: "r9", position: 2 }] },
+      sid: "s2",
+    });
     expect(rowOf(transcript, "s2", "r1")?.queuedPosition).toBe(1);
-    // 老形状的 queue_changed（没有 queue 字段）不该抹掉屏幕上真实的排队标记。
-    emit({ type: "queue_changed", data: { removed: "rX" }, sid: "s2" });
-    expect(rowOf(transcript, "s2", "r1")?.queuedPosition).toBe(1);
-  });
+    expect(rowOf(transcript, "s3", "r9")?.queuedPosition).toBeUndefined();
 
-  it("steer_committed 之后标记自己消失，且没有留下任何排队字样", () => {
-    const { emit, transcript } = setup();
-    transcript.addUserMessage("a", "s2", { requestId: "r1" });
-    emit({ type: "task_queued", data: { request_id: "r1", position: 1 }, sid: "s2" });
-    emit({ type: "steer_committed", data: { request_id: "r1", timestamp: "2026-11-24T21:00:00" }, sid: "s2" });
+    // 空队列 = 确实没有排队的 → 标记失去意义，一起没。
+    emit({ type: "inbox", data: { queue: [] }, sid: "s2" });
     expect(rowOf(transcript, "s2", "r1")?.queuedPosition).toBeUndefined();
+    expect(transcript.getInbox("s2")).toEqual([]);
+  });
+
+  it("不带 queue 的 inbox 帧不动标记：undefined 不是「队列空了」", () => {
+    const { emit, transcript } = setup();
+    transcript.addUserMessage("a", "s2", { requestId: "r1" });
+    emit({ type: "inbox", data: { queue: [{ request_id: "r1", position: 1 }] }, sid: "s2" });
+    expect(rowOf(transcript, "s2", "r1")?.queuedPosition).toBe(1);
+    emit({ type: "inbox", data: {}, sid: "s2" });
+    expect(rowOf(transcript, "s2", "r1")?.queuedPosition).toBe(1);
+  });
+
+  it("dropped > 0：说清走了几条，并把所有排队标记清掉", () => {
+    const { emit, transcript } = setup();
+    transcript.addUserMessage("a", "s2", { requestId: "r1" });
+    emit({
+      type: "inbox",
+      data: { queue: [{ request_id: "r1", position: 1 }] },
+      sid: "s2",
+    });
+    expect(rowOf(transcript, "s2", "r1")?.queuedPosition).toBe(1);
+
+    emit({ type: "inbox", data: { queue: [], dropped: 2 }, sid: "s2" });
+    expect(rowOf(transcript, "s2", "r1")?.queuedPosition).toBeUndefined();
+    expect(transcript.getInbox("s2")).toEqual([]);
+    expect(entriesText(transcript, "s2")).toContain("s:dropped:2");
+  });
+
+  it("dropped 缺席或为 0 时不落系统消息（正常的队列变动不是「丢弃」）", () => {
+    const { emit, transcript } = setup();
+    transcript.addUserMessage("a", "s2", { requestId: "r1" });
+    emit({ type: "inbox", data: { queue: [{ request_id: "r1", position: 1 }], dropped: 0 }, sid: "s2" });
+    emit({ type: "inbox", data: { queue: [] }, sid: "s2" });
+    expect(entriesText(transcript, "s2")).toEqual(["u:a"]);
+  });
+
+  it("user_message 帧带着我的 request_id 到达 → 那一行的排队标记清掉，时刻补上", () => {
+    const { emit, transcript } = setup();
+    transcript.addUserMessage("queued", "s2", { requestId: "r1" });
+    emit({ type: "inbox", data: { queue: [{ request_id: "r1", position: 1, preview: "queued" }] }, sid: "s2" });
+    expect(rowOf(transcript, "s2", "r1")?.queuedPosition).toBe(1);
+
+    emit({
+      type: "user_message",
+      data: { request_id: "r1", timestamp: "2026-11-24T21:00:00", content: "queued" },
+      sid: "s2",
+    });
+    const row = rowOf(transcript, "s2", "r1");
+    expect(row?.queuedPosition).toBeUndefined();
+    expect(row?.timestamp).toBe("2026-11-24T21:00:00");
     expect(entriesText(transcript, "s2").some((x) => x.startsWith("s:"))).toBe(false);
   });
 
-  it("queued_cancelled 带 count 时说清走了几条，并清掉所有标记", () => {
+  it("inbox_withdrawn 回执带着撤回后的整条队列 → 照它重画（幂等）；不带 queue 时是空操作", () => {
     const { emit, transcript } = setup();
     transcript.addUserMessage("a", "s2", { requestId: "r1" });
-    emit({ type: "task_queued", data: { request_id: "r1", position: 1 }, sid: "s2" });
-    emit({ type: "queued_cancelled", data: { count: 2 }, sid: "s2" });
+    transcript.addUserMessage("b", "s2", { requestId: "r2" });
+    emit({
+      type: "inbox",
+      data: { queue: [{ request_id: "r1", position: 1 }, { request_id: "r2", position: 2 }] },
+      sid: "s2",
+    });
+    emit({
+      type: "inbox_withdrawn",
+      data: { session_id: "s2", request_id: "r1", ok: true, changed: true, queue: [{ request_id: "r2", position: 1 }] },
+      sid: "s2",
+    });
     expect(rowOf(transcript, "s2", "r1")?.queuedPosition).toBeUndefined();
-    expect(entriesText(transcript, "s2")).toContain("s:dropped:2");
+    expect(rowOf(transcript, "s2", "r2")?.queuedPosition).toBe(1);
+
+    // changed:false（已经被读走或被别人撤了）不是错误，也不带队列 → 什么都不必动。
+    emit({
+      type: "inbox_withdrawn",
+      data: { session_id: "s2", request_id: "r2", ok: true, changed: false },
+      sid: "s2",
+    });
+    expect(rowOf(transcript, "s2", "r2")?.queuedPosition).toBe(1);
+    expect(entriesText(transcript, "s2").some((x) => x.startsWith("s:"))).toBe(false);
   });
 
   it("compact_result：自动压缩的进度通知不显示，完成那一帧落一行系统提示", () => {
@@ -1300,8 +1372,8 @@ describe("createDaemonBridge", () => {
 
 /**
  * 时刻从帧走到行上（rant 2026-10-17T10:03:08 → issue #2340）。daemon 早就把时刻发出来了；
- * 这里守住中间这层：`done` / `user_message` / `steer_committed` 三个帧各自把 daemon 写的
- * 那个字符串放到对的那一行上，且只在帧真的带了它的时候。
+ * 这里守住中间这层：`done` 与 `user_message` 两个帧各自把 daemon 写的那个字符串放到对的
+ * 那一行上，且只在帧真的带了它的时候（排队的信被投递时也是 `user_message`）。
  */
 describe("消息时刻的三个来源", () => {
   const stampOf = (store: ReturnType<typeof createTranscriptStore>, sid: string, kind: "user" | "assistant") => {
@@ -1371,15 +1443,18 @@ describe("消息时刻的三个来源", () => {
     expect(transcript.getEntries("s1").length).toBe(1);
   });
 
-  it("steer_committed 帧给排队的用户行补时刻（那一行从发送起就在屏幕上）", () => {
+  it("user_message 帧给排队的用户行补时刻（那一行从发送起就在屏幕上）", () => {
     const { bridge, transcript } = setup();
     transcript.addUserMessage("queued", "s1", { requestId: "req-9" });
+    transcript.setInbox([{ request_id: "req-9", position: 1 }], "s1");
+    expect((transcript.getEntries("s1")[0] as { queuedPosition?: number }).queuedPosition).toBe(1);
     bridge.handleFrame({
-      type: "steer_committed",
+      type: "user_message",
       data: { request_id: "req-9", timestamp: "2026-10-17T10:31:02+08:00" },
       sid: "s1",
     });
     expect(stampOf(transcript, "s1", "user")).toBe("2026-10-17T10:31:02+08:00");
+    expect((transcript.getEntries("s1")[0] as { queuedPosition?: number }).queuedPosition).toBeUndefined();
   });
 
   it("帧里没有 timestamp 时不写任何值（缺席就是缺席，不拿空串冒充）", () => {

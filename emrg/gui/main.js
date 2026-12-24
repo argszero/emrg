@@ -2466,17 +2466,19 @@ function main() {
       // popped the whole pending list, so a client could only express "drop the queue"
       // — which is why the interface had no delete control to offer.
       //
-      // The acknowledgement carries the queue as it now stands, so the renderer redraws
-      // from the daemon's answer instead of renumbering its own copy. A failure is
-      // reported rather than thrown across IPC: a rejected invoke becomes an unhandled
-      // rejection in the renderer (the same guard `emrg:cancel` keeps).
+      // The command is `withdraw_message` (the letter is one row of the session's inbox
+      // file now), and the daemon answers `inbox_withdrawn` — the name the command→ack
+      // table in `daemon_client.js` maps it to. The acknowledgement carries the queue as
+      // it now stands. A failure is reported rather than thrown across IPC: a rejected
+      // invoke becomes an unhandled rejection in the renderer (the same guard
+      // `emrg:cancel` keeps).
       if (!validateSessionId(sessionId)) return { ok: false, error: "invalid session_id" };
       if (typeof requestId !== "string" || requestId.length < 1 || requestId.length > 64) {
         return { ok: false, error: "invalid request_id" };
       }
       try {
         const res = await requireConn().sendCommandAndWait(
-          "cancel_queued",
+          "withdraw_message",
           { session_id: sessionId, request_id: requestId },
           5000,
         );

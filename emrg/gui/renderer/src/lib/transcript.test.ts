@@ -693,4 +693,44 @@ describe("排队标记长在消息行上（#3204）", () => {
     s.clearQueuedMarkers("s1");
     expect(s.getVersion()).toBe(v);
   });
+
+  it("setInbox 整份替换本会话的收件箱，并按它标上 / 清掉每一行的位置", () => {
+    const s = store();
+    s.addUserMessage("a", "s1", { requestId: "r1" });
+    s.addUserMessage("b", "s1", { requestId: "r2" });
+    s.setInbox(
+      [
+        { request_id: "r1", position: 1, preview: "a" },
+        { request_id: "r2", position: 2, preview: "b" },
+        { request_id: "elsewhere", position: 3, preview: "TUI 发来的" },
+      ],
+      "s1",
+    );
+    expect(s.getInbox("s1").map((it) => [it.request_id, it.position])).toEqual([
+      ["r1", 1], ["r2", 2], ["elsewhere", 3],
+    ]);
+    expect(userRow(s, "s1")?.queuedPosition).toBe(1);
+
+    // daemon 说 r1 不在了、r2 升到第 1 位：整份替换，不 merge，也不自己减一。
+    s.setInbox([{ request_id: "r2", position: 1, preview: "b" }], "s1");
+    const rows = s.getEntries("s1").filter((e) => e.kind === "user");
+    expect(rows.map((e) => (e.kind === "user" ? e.queuedPosition : null))).toEqual([undefined, 1]);
+    expect(s.getInbox("s1")).toEqual([{ request_id: "r2", position: 1, preview: "b" }]);
+  });
+
+  it("setInbox 的 undefined 是「这一帧没说」，不是空队列：标记原样留着", () => {
+    const s = store();
+    s.addUserMessage("a", "s1", { requestId: "r1" });
+    s.setInbox([{ request_id: "r1", position: 1, preview: "a" }], "s1");
+    s.setInbox(undefined, "s1");
+    expect(userRow(s, "s1")?.queuedPosition).toBe(1);
+    expect(s.getInbox("s1")).toHaveLength(1);
+  });
+
+  it("getInbox 从没有过的会话是空数组；各会话各一份", () => {
+    const s = store();
+    s.setInbox([{ request_id: "r1", position: 1 }], "s1");
+    expect(s.getInbox("s2")).toEqual([]);
+    expect(s.getInbox("s1")).toHaveLength(1);
+  });
 });

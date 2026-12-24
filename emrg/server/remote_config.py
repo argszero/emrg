@@ -121,6 +121,9 @@ class AuthRecord:
     token: str
     machine_id: str = ""
     login: str = ""
+    #: The account's key. ``login`` is a name GitHub lets its owner change; an
+    #: address names the account by this one.
+    user_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -137,6 +140,8 @@ class LoginGrant:
     token: str
     #: Empty only when the service did not name an account. Never invented here.
     login: str = ""
+    #: The account's key, from the same reply. Empty when the service named none.
+    user_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -330,6 +335,7 @@ def read_auth(path: Optional[Path] = None) -> Optional[AuthRecord]:
         token=token.strip(),
         machine_id=str(data.get("machine_id") or ""),
         login=str(data.get("login") or ""),
+        user_id=str(data.get("user_id") or ""),
     )
 
 
@@ -348,6 +354,7 @@ def write_auth(record: AuthRecord, path: Optional[Path] = None) -> Path:
             "token": record.token,
             "machine_id": record.machine_id,
             "login": record.login,
+            "user_id": record.user_id,
         },
         ensure_ascii=False,
         indent=2,
@@ -966,9 +973,11 @@ def poll_device_token(
         token = body.get("token")
         if isinstance(token, str) and token.strip():
             login = body.get("login")
+            user_id = body.get("user_id")
             return LoginGrant(
                 token=token.strip(),
                 login=login.strip() if isinstance(login, str) else "",
+                user_id=user_id.strip() if isinstance(user_id, str) else "",
             )
         # ``200 {"pending": true}`` is the service saying it is still waiting for the host
         # to confirm in the browser. Read as a failure, it closes the dialog about five
@@ -1378,7 +1387,8 @@ def command_login_poll(
     # The account name travels from the service straight into the key file, so the settings
     # screen and the login log can name who logged in without asking the service again.
     record = AuthRecord(
-        token=grant.token, machine_id=_machine_id_for_login(), login=grant.login
+        token=grant.token, machine_id=_machine_id_for_login(), login=grant.login,
+        user_id=grant.user_id,
     )
     try:
         write_auth(record)

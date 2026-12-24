@@ -227,10 +227,11 @@ const RESPONSE_TYPES = {
   get_mcp: "mcp_status",
   set_mcp: "mcp_status",
   clear_session: "clear_result", // 修正：daemon 命令名是 clear_session（原 clear 匹配不上）
-  // issue #3204：撤掉一条排队消息。daemon 用 `queued_removed` 回答（回执里带整条队列），
-  // 命令名与帧名不同 —— 缺这一行，客户端会按 `cancel_queued` 等一个永不出现的帧，
-  // 删除按钮于是等满超时后报失败，而消息其实早就撤掉了。
-  cancel_queued: "queued_removed",
+  // 撤掉收件箱里的一封信（issue #3204，现在写在收件箱文件上）：命令 `withdraw_message`，
+  // daemon 用 `inbox_withdrawn` 回答（回执里带 `ok`、`changed` 与撤回后的整条队列）。
+  // 命令名与帧名不同 —— 缺这一行，客户端会按命令名等一个永不出现的帧，
+  // 删除按钮于是等满超时后报失败，而信其实早就撤掉了。
+  withdraw_message: "inbox_withdrawn",
   rename_session: "rename_result", // 修正：daemon 命令名是 rename_session
   trigger_task: "trigger_result", // 修正：daemon 命令名是 trigger_task
   compact: "compact_result",
@@ -1425,40 +1426,16 @@ class DaemonClient {
       this._emit(frame.type, frame);
       return;
     }
-    if (frame.type === "task_queued" || frame.type === "steer_committed") {
-      // The same seam as the turn frames above, for two more types (#2189). The
-      // daemon `_broadcast`s both to every connection subscribed to the session
-      // — `task_queued` when a task arrives for a busy session (`daemon.py:1557`,
-      // carrying `position`), `steer_committed` when a parked message is injected
-      // into the running turn (`daemon.py:3719`, carrying `request_id` and
-      // `timestamp`). The renderer has a handler for each (`daemonBridge.ts`
-      // `case "task_queued"` shows the queued notice; `case "steer_committed"`
-      // drops the injected request from the local resend map) and the TUI handles
-      // both (`app.py:1345` / `:1353`), so this layer was the only client that
-      // dropped them: they matched no branch, fell to the unknown-frame log at
-      // the bottom, and reached no renderer. The catch-all's list of *expected*
-      // drops (`templates_list` / `compact_result` / `agents_list`) never named
-      // them.
-      this._emit(frame.type, frame);
-      return;
-    }
-    if (frame.type === "queued_requeue" || frame.type === "queued_cancelled"
-        || frame.type === "queue_changed") {
-      // `queue_changed` 是这条缝上的第四个成员（再往前三对见下面那段注释）：撤销一条
-      // 排队消息时 daemon 把新的整条队列广播给订阅该会话的每个连接（issue #3204），
-      // 渲染层有它的 `case`（`daemonBridge.ts` 的 `case "queue_changed"`）。中间层
-      // 不转发，删除就只在动手的那个客户端生效，别的客户端继续画一条已经不存在的队列。
-      // 绕过兜底、按原名转发。
-      // 同一条缝上的第三对（#2189 同一类）。daemon 的队列排空契约把这两个帧
-      // `_broadcast` 给订阅该会话的每个连接：干净收尾时 `queued_requeue`
-      // （`daemon.py:3873`，带 `request_ids`，即「该重发的那些请求」），
-      // 取消/出错/断连时 `queued_cancelled`（`daemon.py:3879`；clear_session 与
-      // delete_session 也各广播一次，`daemon.py:3270` / `:3305`）。
-      // 渲染层两个 `case` 都在（`daemonBridge.ts:696` / `:701`）：前者按
-      // `request_ids` 重发本地待发表，后者清空它并提示「排队消息已取消」——
-      // 中间层不转发，GUI 排队的消息就永远不重发、也不作废（TUI 侧同款在
-      // `app.py:1369` / `:1404`）。此前它们不匹配任何分支，落进下方兜底：
-      // 只记日志、不发事件，从渲染层看就是「什么都没发生」。
+    if (frame.type === "inbox") {
+      // 会话邮箱的整条队列（设计文档 §03）：收件箱文件一变 —— 追加一封信、撤回一条、
+      // 投递删一条、一轮非正常结束删掉带标记的行、清空或删会话 —— daemon 就把**整条**
+      // 队列 `_broadcast` 给订阅该会话的每个连接（`daemon.py::_broadcast_inbox`），每行
+      // 带 `request_id`、`position`、`preview`；有信没投递就没了时再带 `dropped`。
+      // 渲染层的 `case "inbox"` 照它整块重画排队标记（`daemonBridge.ts`）。中间层此前
+      // 按名字转发的是它取代的那五个旧帧名（task_queued / steer_committed /
+      // queued_requeue / queued_cancelled / queue_changed）—— 这一条缝断过一次就是
+      // 「GUI 的排队标记永远不出现」（#2189）。不转发，它落进下面的兜底只记一行日志，
+      // 渲染层永远收不到。按原名转发，负载原样带过去。
       this._emit(frame.type, frame);
       return;
     }

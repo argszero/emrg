@@ -113,6 +113,7 @@ from emrg.protocol import (
     InstanceIdentity,
     ServerPong,
     TaskRequest,
+    new_task_id,
 )
 from emrg.session import (
     Session,
@@ -188,9 +189,15 @@ from emrg.server.life import (
     judge_dir,
     life_section,
 )
+from emrg.address import AddressError, decode_address, host_address, session_address
+from emrg.server import inbox as inbox_store
 from emrg.server import model_scope
 from emrg.server.model_scope import ModelChoice
-from emrg.tools.session_message_tool import SendToSessionTool
+from emrg.tools.mail_tool import (
+    RecallMessageTool,
+    SendMessageTool,
+    TouchSessionTool,
+)
 from emrg.tools.session_model_tool import SessionModelTool
 from emrg.tools.subagent_tool import SubagentTool
 from emrg.skills.loader import load_skills, load_skills_with_shadows
@@ -272,7 +279,8 @@ def default_tool_names(platform_name: str | None = None) -> list[str]:
     """The tool names a host conversation may use (issue #2465)."""
     return [
         shell_tool_name(platform_name), "read", "write", "edit", "glob", "grep",
-        "submit_rant", "subagent", "send_to_session", "session_model",
+        "submit_rant", "subagent", "send_message", "touch_session",
+        "recall_message", "session_model",
         # Reading a life value is not a privilege: the register is a file every
         # session can open, so the tool spares a turn the round trip rather than
         # guarding anything. `set_agent_life` is absent here on purpose and is
@@ -1206,7 +1214,9 @@ def build_tool_registry(
     sandbox_config: Optional[SandboxConfig] = None,
     run_subagent_cb=None,
     platform_name: str | None = None,
-    run_session_message_cb=None,
+    run_send_message_cb=None,
+    run_touch_session_cb=None,
+    run_recall_message_cb=None,
     run_session_model_cb=None,
 ) -> ToolRegistry:
     """The daemon's tool set, built in one place so that its size is a reading.
@@ -1250,7 +1260,9 @@ def build_tool_registry(
     # the offered table is the same wherever the registry is built (a test, the
     # daemon); a caller that supplies no runner gets the refusal the tool already
     # writes for a call that arrives outside a daemon turn.
-    tools.register(SendToSessionTool(run_session_message_cb))
+    tools.register(SendMessageTool(run_send_message_cb))
+    tools.register(TouchSessionTool(run_touch_session_cb))
+    tools.register(RecallMessageTool(run_recall_message_cb))
     tools.register(SessionModelTool(run_session_model_cb))
     # Registered last, and the position is load-bearing: `to_openai_tools` emits
     # in *registry* order while `default_tool_names` states the turn's order, so
@@ -1516,10 +1528,6 @@ class EmrgServer:
         # `_session_busy` — registered when the turn starts, dropped when it ends.
         self._session_cancel: dict[str, asyncio.Event] = {}      # session_id → its turn's event
         self._session_turn_task: dict[str, asyncio.Task] = {}    # session_id → its turn's task
-        # P1 queue-injection (rant 2026-08-10T21:55:37): per-session FIFO of
-        # (TaskRequest, allow_tools) received while a tool loop is busy —
-        # injected at the next round boundary (aligned with codex steer_input).
-        self._session_pending: dict[str, list[tuple[TaskRequest, bool]]] = {}
         self._all_connections: set = set()              # all authenticated connections
 
         # Subagent delegation (issue #2451): nine slots per parent session, and the
@@ -1549,7 +1557,9 @@ class EmrgServer:
         # Build tool registry
         self.tools = build_tool_registry(
             self._sandbox_config, self._run_subagent_tool,
-            run_session_message_cb=self._run_session_message_tool,
+            run_send_message_cb=self._run_send_message_tool,
+            run_touch_session_cb=self._run_touch_session_tool,
+            run_recall_message_cb=self._run_recall_message_tool,
             run_session_model_cb=self._run_session_model_tool,
         )
         logger.info("tools registered: %s", self.tools.names)
@@ -2370,57 +2380,45 @@ class EmrgServer:
                     # busy check so a prompt queued behind a running turn is recallable
                     # too — the host typed it, whether or not it ran yet.
                     session = self._get_or_create_session(session_id, Path(cwd))
-                    # …for the prompts the **host** typed. A scheduled task is not one:
-                    # `TaskHandler` builds its prompt from a template and sends it down
-                    # this same path, so filing on "a task arrived" would put one ~44 KB
-                    # task prompt per cycle into the evolution session's recall list and
-                    # rewrite that whole file on every append to do it. The producer
-                    # says which it is (issue #2369's veto), and the absence of that
-                    # word is a client.
+                    # A `task` frame is the host typing: the letter is theirs, it enters
+                    # the session's inbox with the account's own sender address, and it
+                    # wakes the session. A scheduled task takes the same door and says
+                    # `input_history: false` (issue #2369's veto) — its prompt is not
+                    # something the host typed and does not belong in the recall list.
+                    address = self._inbox_row_addresses(session)
+                    try:
+                        offer = self._inbox_offer(
+                            session,
+                            request_id=req.id,
+                            prompt=req.prompt,
+                            sender=address["sender"],
+                            recipient=address["recipient"],
+                            images=req.images,
+                            sandbox=req.sandbox,
+                            tools=req.tools,
+                            input_history=bool(data.get("input_history", True)),
+                            wake=True,
+                        )
+                    except (
+                        inbox_store.InboxUnwritable,
+                        inbox_store.InboxNotRegular,
+                        OSError,
+                    ) as exc:
+                        # No turn: the inbox file is the letter's receipt, and a letter
+                        # that could not be written is refused in the open.
+                        logger.warning("task refused, inbox write failed: %s", exc)
+                        await self._send(ws, {"error": f"invalid task: {exc}"})
+                        continue
                     if data.get("input_history", True):
                         session.append_input_history(req.prompt)
-                    # Rant 2026-08-20T18:18: Ask/Auto modes removed — every
-                    # interactive message allows tools; the sandbox tier
-                    # (req.sandbox, per-message) controls file permissions.
-                    # The pending queue keeps the (req, allow_tools) shape for
-                    # compatibility but allow_tools is always True now.
-                    allow_tools = True
-                    if self._session_busy.get(session_id):
-                        # Queue the task; injected at the next round boundary.
-                        queued = self._session_pending.setdefault(session_id, [])
-                        queued.append((req, allow_tools))
-                        await self._broadcast(session_id, {
-                            "type": "task_queued",
-                            "request_id": req.id,
-                            "session_id": session_id,
-                            "position": len(queued),
-                            # The whole queue, not just this message's place in it
-                            # (issue #3204): a client that has to add one to a number
-                            # it remembers keeps two answers to one question.
-                            "queue": self._queued_view(session_id, queued),
-                        })
+                    if offer["queued"]:
+                        # Busy: the letter is marked and waits; the whole queue goes out.
+                        await self._broadcast_inbox(session)
                         continue
-                    # Cancel previous task if still running
-                    if _tool_task and not _tool_task.done():
-                        if _cancel_event:
-                            _cancel_event.set()
-                        _tool_task.cancel()
-                    # `session` was resolved above, where the prompt was recorded as input
-                    # history — the same object, so the tier is read off the session this
-                    # turn's prompt was just filed under.
-                    # The turn's tier is the **session's** (rant 2026-09-30T09:30:16):
-                    # resolved here, where the turn begins as a client's, and carried
-                    # on the request the loop reads — the injection rule
-                    # (`_inject_tool_arguments`) is shared with the scheduler's turns,
-                    # whose tiers must stay their own.
-                    req.sandbox = resolve_client_tier(session, req.sandbox)
-                    # Rant 2026-08-24T10:48:50: tag this task's context with the
-                    # session label so the emrgd.log [session] column attributes
-                    # every tool-loop line (task received / round / LLM stream /
-                    # tool call / execution) to its session. create_task copies
-                    # the current context, so the child tool-loop task inherits
-                    # the label; the parent resets it right after spawning
-                    # (per-session isolation on shared connections).
+                    # The oldest marked letter starts this turn — usually the one just
+                    # written, but a letter that was already waiting goes first.
+                    if offer["row"]:
+                        req = self._req_from_row(session, offer["row"])
                     _sess_title = getattr(session, "title", None)
                     _title = _sess_title() if callable(_sess_title) else (_sess_title or "")
                     _ctx_token = logcontext.push_session_label(
@@ -2431,16 +2429,8 @@ class EmrgServer:
                             'task received: session=%s prompt="%s" → routing via LLM',
                             session_id, redact_prefix(req.prompt, 60),
                         )
-                        _cancel_event = asyncio.Event()
-                        self._session_busy[session_id] = True  # lock (released in *locked wrapper)
-                        _tool_task = asyncio.create_task(
-                            self._run_tool_loop_locked(req, ws, session, _cancel_event, allow_tools=allow_tools)
-                        )
-                        # Publish the turn's handles under its session (rant 2026-09-20T12:50:13);
-                        # registered synchronously with the create_task above, so no await can
-                        # slip between a turn starting and its being cancellable.
-                        self._session_cancel[session_id] = _cancel_event
-                        self._session_turn_task[session_id] = _tool_task
+                        _tool_task = self._start_turn(session, req, ws)
+                        _cancel_event = self._session_cancel.get(session_id)
                     finally:
                         logcontext.session_label.reset(_ctx_token)
                     continue
@@ -2509,6 +2499,221 @@ class EmrgServer:
             # evolution prompt used to state — is retired with the protocol
             # (design §4); it shortened nothing, since an archived row left the
             # prompt and stayed in a file the prompt never embeds.
+
+    # ── Session mailbox: the inbox file is the only queue state ────────────
+    #
+    # One function per fact: `_inbox_offer` appends a letter and — when waking —
+    # marks the rows and says which one starts the turn; `_start_turn` starts a
+    # turn and registers both stop handles; `_inbox_queue` is the one reader that
+    # counts positions, `_broadcast_inbox` the one frame that shows them.
+
+    _INBOX_HISTORY_TAIL_BYTES = 256 * 1024
+
+    def _inbox_queue(self, session: Session) -> list[dict]:
+        """The inbox as a client draws it — re-read from the file, never cached."""
+        try:
+            return inbox_store.queue_view(inbox_store.inbox_path(session._dir))
+        except (inbox_store.InboxNotRegular, inbox_store.InboxUnwritable, OSError):
+            logger.warning("inbox: could not read %s", session.session_id, exc_info=True)
+            return []
+
+    async def _broadcast_inbox(self, session: Session, dropped: Optional[int] = None) -> None:
+        """Broadcast the whole queue; `dropped` only when letters left undelivered."""
+        frame: dict = {
+            "type": "inbox",
+            "session_id": session.session_id,
+            "queue": self._inbox_queue(session),
+        }
+        if dropped is not None:
+            frame["dropped"] = dropped
+        await self._broadcast(session.session_id, frame)
+
+    def _mail_identity(self) -> tuple[str, str, str]:
+        """``(user_id, machine_id, refusal)`` read from the key file.
+
+        The refusal names why this machine cannot write an address: no login, a
+        login from before ``user_id`` was kept, or no machine id.
+        """
+        from emrg.server.remote_config import RemoteConfigError, read_auth
+
+        try:
+            auth = read_auth()
+        except (RemoteConfigError, OSError) as exc:
+            return "", "", f"the key file cannot be read ({exc}) — log in again"
+        if auth is None:
+            return "", "", "this machine is not logged in — log in once so it can address sessions"
+        if not auth.user_id:
+            return "", "", (
+                "this machine's login carries no account id — log in again so it "
+                "can address sessions"
+            )
+        if not auth.machine_id:
+            return "", "", "this machine has no machine id — log in again"
+        return auth.user_id, auth.machine_id, ""
+
+    def _agent_id_for_cwd(self, cwd: str) -> str:
+        """The ``aid`` of the register row whose path is ``cwd``, or ``""``."""
+        if not cwd:
+            return ""
+        try:
+            rows = AgentRegistry(register_for_reading()).entries()
+        except OSError:
+            return ""
+        wanted = {str(cwd)}
+        try:
+            wanted.add(str(Path(cwd).resolve()))
+        except OSError:
+            pass
+        for row in rows:
+            path = str(row.get("path") or "")
+            if not path:
+                continue
+            if path in wanted:
+                return str(row.get("aid") or "")
+            try:
+                if str(Path(path).resolve()) in wanted:
+                    return str(row.get("aid") or "")
+            except OSError:
+                continue
+        return ""
+
+    def _session_address(self, session: Session) -> str:
+        """This session's address, or ``""`` when it has none (no login, no agent row)."""
+        user_id, mid, _ = self._mail_identity()
+        aid = self._agent_id_for_cwd(str(session.cwd))
+        if not (user_id and mid and aid and session.session_id):
+            return ""
+        return session_address(user_id, mid, aid, session.session_id)
+
+    def _address_for_session_id(self, session_id: str) -> str:
+        """A named session's address, located through the global index."""
+        if not session_id:
+            return ""
+        user_id, mid, _ = self._mail_identity()
+        if not (user_id and mid):
+            return ""
+        cwd = self._canonical_session_cwd(session_id)
+        if not cwd:
+            return ""
+        aid = self._agent_id_for_cwd(cwd)
+        if not aid:
+            return ""
+        return session_address(user_id, mid, aid, session_id)
+
+    def _host_sender_address(self) -> str:
+        """The account's host address — the sender of every message a person sends."""
+        user_id, _, _ = self._mail_identity()
+        return host_address(user_id) if user_id else ""
+
+    def _inbox_row_addresses(self, session: Session) -> dict:
+        """Sender and recipient for a message the host typed in this session."""
+        return {
+            "sender": self._host_sender_address(),
+            "recipient": self._session_address(session),
+        }
+
+    def _inbox_offer(
+        self, session: Session, *, request_id: str, prompt: str, sender: str,
+        recipient: str, images=None, sandbox=None, tools=None,
+        input_history: bool = True, wake: bool = False,
+    ) -> dict:
+        """The one place a letter enters an inbox — and, when waking, may start a turn.
+
+        Synchronous from start to finish: append (one row per ``request_id``), then —
+        when waking — mark every row and pick the oldest marked one. A busy session
+        keeps the mark and the caller broadcasts the queue; an idle one gets the row
+        back and starts a turn on it with `_start_turn`.
+        """
+        path = inbox_store.inbox_path(session._dir)
+        rid = request_id or new_task_id()
+        row = {
+            "request_id": rid,
+            "prompt": prompt,
+            "images": images,
+            "sandbox": sandbox,
+            "tools": tools,
+            "timestamp": datetime.now().isoformat(),
+            "sender": sender,
+            "recipient": recipient,
+            "input_history": bool(input_history),
+            "touched": bool(wake),
+        }
+        appended = inbox_store.append_row(path, row)
+        if not wake:
+            return {"request_id": rid, "row": None, "queued": True, "appended": appended}
+        inbox_store.mark_all_touched(path)
+        if self._session_busy.get(session.session_id):
+            return {"request_id": rid, "row": None, "queued": True, "appended": appended}
+        return {
+            "request_id": rid,
+            "row": inbox_store.earliest_touched(path),
+            "queued": False,
+            "appended": appended,
+        }
+
+    def _req_from_row(self, session: Session, row: dict) -> TaskRequest:
+        """The request a row becomes when delivered: the tier is resolved here."""
+        req = TaskRequest(
+            id=str(row.get("request_id") or "") or new_task_id(),
+            session_id=session.session_id,
+            cwd=str(session.cwd),
+            prompt=str(row.get("prompt") or ""),
+            timestamp=str(row.get("timestamp") or ""),
+            images=row.get("images"),
+            sandbox=row.get("sandbox"),
+            tools=row.get("tools"),
+        )
+        req.sandbox = resolve_client_tier(session, req.sandbox)
+        return req
+
+    def _start_turn(self, session: Session, req: TaskRequest, ws=None) -> asyncio.Task:
+        """The one function that starts a turn: it sets busy and registers both handles."""
+        session_id = session.session_id
+        cancel_event = asyncio.Event()
+        self._session_busy[session_id] = True
+        task = asyncio.create_task(
+            self._run_tool_loop_locked(req, ws, session, cancel_event, allow_tools=True)
+        )
+        self._session_cancel[session_id] = cancel_event
+        self._session_turn_task[session_id] = task
+        return task
+
+    def _history_has_request_id(self, session: Session, request_id: str) -> bool:
+        """Whether the last 256 KB of the session's history holds that user message."""
+        if not request_id:
+            return False
+        path = session._history_path
+        try:
+            size = path.stat().st_size
+            with open(path, "rb") as fh:
+                fh.seek(max(0, size - self._INBOX_HISTORY_TAIL_BYTES))
+                tail = fh.read().decode("utf-8", "replace")
+        except OSError:
+            return False
+        for line in tail.splitlines():
+            if request_id not in line:
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if (
+                isinstance(record, dict)
+                and record.get("role") == "user"
+                and record.get("request_id") == request_id
+            ):
+                return True
+        return False
+
+    def _inbox_remove(self, session: Session, request_id: str, *, sender: Optional[str] = None) -> bool:
+        """Delete one letter — re-read the file now, never rewrite from a stale snapshot."""
+        try:
+            return inbox_store.remove_row(
+                inbox_store.inbox_path(session._dir), request_id, sender=sender,
+            )
+        except (inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError):
+            logger.warning("inbox: could not remove %s", request_id, exc_info=True)
+            return False
 
     async def _send(self, ws, data: dict) -> bool:
         """Send a JSON message to the client.
@@ -4523,51 +4728,50 @@ class EmrgServer:
             if result.get("ok"):
                 await self._stop_relay_link()
 
-        elif msg_type == "cancel_queued":
-            # Withdraw **one** queued message (issue #3204). Every removal path before
-            # this one popped the whole list, so a client could express only "drop the
-            # queue" — and the interface offered no control at all, because a delete
-            # button with no protocol behind it would leave the daemon still holding the
-            # message and still injecting it at the next round boundary.
-            #
-            # The ack carries the queue as it now stands. A withdrawal by a second
-            # client is broadcast for the same reason the enqueue is: a queue belongs to
-            # the session, not to the connection that typed into it.
+        elif msg_type == "withdraw_message":
+            # Withdraw one letter from a session's inbox (issue #3204, now the inbox
+            # file). The ack carries the queue as it now stands, and the withdrawal is
+            # broadcast too: an inbox belongs to the session, not to the connection
+            # that typed into it. `changed == False` is not an error — the letter may
+            # already have been delivered or withdrawn.
             session_id = msg.get("session_id", "")
             request_id = msg.get("request_id", "")
             if not session_id or not request_id:
                 await self._send(ws, {
-                    "type": "queued_removed",
-                    "error": "cancel_queued requires session_id and request_id",
+                    "type": "inbox_withdrawn",
+                    "error": "withdraw_message requires session_id and request_id",
                 })
                 return
-            pending = self._session_pending.get(session_id) or []
-            kept = [(req, allow) for req, allow in pending if req.id != request_id]
-            removed = len(pending) - len(kept)
-            if kept:
-                self._session_pending[session_id] = kept
-            else:
-                # Leave no empty list behind: every other reader treats "absent" and
-                # "empty" alike, and an empty entry would make `_session_pending` grow
-                # one key per session that ever queued.
-                self._session_pending.pop(session_id, None)
-            queue = self._queued_view(session_id, kept)
-            if removed:
-                await self._broadcast(session_id, {
-                    "type": "queue_changed",
+            cwd = self._canonical_session_cwd(session_id)
+            if not cwd:
+                await self._send(ws, {
+                    "type": "inbox_withdrawn",
                     "session_id": session_id,
-                    "removed": request_id,
-                    "queue": queue,
+                    "request_id": request_id,
+                    "error": f"no session {session_id!r} in the session index",
                 })
+                return
+            session = self._get_or_create_session(session_id, Path(cwd))
+            path = inbox_store.inbox_path(session._dir)
+            try:
+                changed = inbox_store.remove_row(path, request_id)
+            except (inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError) as exc:
+                await self._send(ws, {
+                    "type": "inbox_withdrawn",
+                    "session_id": session_id,
+                    "request_id": request_id,
+                    "error": f"could not write the inbox: {exc}",
+                })
+                return
+            queue = self._inbox_queue(session)
+            if changed:
+                await self._broadcast_inbox(session)
             await self._send(ws, {
-                "type": "queued_removed",
+                "type": "inbox_withdrawn",
                 "session_id": session_id,
                 "request_id": request_id,
-                # `removed == 0` is not an error: the message may have been injected or
-                # withdrawn between the click and this frame, and the queue in the answer
-                # says what is true now either way.
                 "ok": True,
-                "changed": bool(removed),
+                "changed": bool(changed),
                 "queue": queue,
             })
 
@@ -4581,24 +4785,15 @@ class EmrgServer:
                 })
                 return
             session = self._get_or_create_session(session_id, Path(cwd))
+            # Clearing makes the old letters void: the inbox file goes with the history.
+            dropped = len(self._inbox_queue(session))
             session.clear()
-            # P1 (rant 21:55:37) Change F: clearing a session also drops its
-            # pending queue (queued messages are stale after clear).
-            dropped = self._session_pending.pop(session_id, [])
-            if dropped:
-                await self._broadcast(session_id, {
-                    "type": "queued_cancelled",
-                    "session_id": session_id,
-                    # How many went with it (issue #3204). A bare "cancelled" leaves the
-                    # interface unable to say whether one message or six disappeared.
-                    "count": len(dropped),
-                    "queue": [],
-                })
             await self._send(ws, {
                 "type": "clear_result",
                 "session_id": session_id,
                 "ok": True,
             })
+            await self._broadcast_inbox(session, dropped=dropped)
             logger.info("session cleared: %s", session_id)
 
         elif msg_type == "delete_session":
@@ -4619,22 +4814,24 @@ class EmrgServer:
                 })
                 return
 
+            inbox_file = inbox_store.inbox_path(session_dir(cwd, session_id))
+            try:
+                dropped = len(inbox_store.read_rows(inbox_file))
+            except (inbox_store.InboxNotRegular, OSError):
+                dropped = 0
             deleted = Session.delete(session_id, Path(cwd))
             if deleted:
-                # P1 (rant 21:55:37) Change F: deleting the session also
-                # drops its pending queue.
-                dropped = self._session_pending.pop(session_id, [])
-                if dropped:
-                    await self._broadcast(session_id, {
-                        "type": "queued_cancelled",
-                        "session_id": session_id,
-                        "count": len(dropped),
-                        "queue": [],
-                    })
                 await self._send(ws, {
                     "type": "session_deleted",
                     "session_id": session_id,
                     "ok": True,
+                })
+                # The directory is gone; subscribers still hold the queue they drew.
+                await self._broadcast(session_id, {
+                    "type": "inbox",
+                    "session_id": session_id,
+                    "queue": [],
+                    "dropped": dropped,
                 })
                 logger.info("session deleted: %s", session_id)
             else:
@@ -5144,61 +5341,64 @@ class EmrgServer:
     async def _inject_pending_messages(
         self, session: Session, messages: list[dict],
     ) -> tuple[int, bool]:
-        """Pop the session's pending queue and inject it into `messages`.
+        """Take every letter marked "to be read" into the turn.
 
-        P1 queue-injection (rant 2026-08-10T21:55:37), aligned with codex
-        steer_input: messages sent while the tool loop is busy are queued per
-        session and injected at the next round boundary (after the current
-        round's tools, before the next LLM request).
+        Called at the round boundary — after the round's tools, before the next LLM
+        request. A row is delivered here: its text becomes a user message in
+        `messages`, its record goes into the session's history with the same
+        ``request_id``, and the row leaves the inbox file. The history is written
+        first and the row removed second, with the id in the history tail guarding
+        against writing one message twice.
 
-        Uses pop() for atomic removal — while we await broadcasts, the read
-        loop may append new messages to the same list; popping the whole list
-        means those land in a fresh list (setdefault) and are injected next
-        round. Never dropped.
-
-        Each injected message is persisted (append_message) so auto-compact
-        rebuilding from history keeps it, and a ``steer_committed`` broadcast
-        tells clients the message was committed into the turn.
-
-        Returns ``(injected_count, ask_injected)`` — ``ask_injected`` is True
-        when any queued message was Ask mode (mode=ask); the caller must use
-        an empty tool set for the round that processes it. (Rant
-        2026-08-20T18:18: Ask mode removed — always False, kept for signature
-        compatibility.)
+        Only marked rows go: a letter nobody woke the session for stays in the file.
+        Returns ``(injected_count, ask_injected)`` — the second is always False since
+        ask mode was removed.
         """
         sid = session.session_id
-        pending = self._session_pending.pop(sid, [])
-        if not pending:
+        path = inbox_store.inbox_path(session._dir)
+        try:
+            rows = [row for row in inbox_store.read_rows(path) if row.get("touched")]
+        except (inbox_store.InboxNotRegular, OSError):
+            logger.warning("inbox: could not read %s", path, exc_info=True)
             return 0, False
-        ask_injected = any(not allow for _, allow in pending)  # always False post-rant 18:18
-        for preq, _ in pending:
-            pcontent = self._build_user_content(
-                preq.prompt, preq.images, self._active_choice().vision
-            )
-            messages.append({"role": "user", "content": pcontent})
-            # Stamped here, once, and carried on the frame below — the same
-            # contract the fresh-turn path keeps (rant 2026-10-09T09:25:00). A
-            # user record has **two** producers, and this is the second: the
-            # record was always stamped by `append_message`, but `steer_committed`
-            # said nothing about when, so a message typed while the turn was
-            # running showed no clock until the session was reopened — the
-            # divergence the rant's acceptance names, on the path it names
-            # (measured 2026-10-09 on head `79d54818`: the record held a moment,
-            # no frame carried one).
-            steer_stamp = datetime.now().isoformat()
-            record: dict = {"type": "message", "role": "user", "content": preq.prompt,
-                            "timestamp": steer_stamp}
-            if preq.images:
-                record["images"] = preq.images
-            session.append_message(record)
-            await self._broadcast(sid, {
-                "type": "steer_committed",
-                "request_id": preq.id,
-                "session_id": sid,
-                # The moment the record was written, not a client's receipt time.
-                "timestamp": steer_stamp,
+        for row in rows:
+            request_id = str(row.get("request_id") or "")
+            content = str(row.get("prompt") or "")
+            images = row.get("images")
+            # Stamped here, once, and carried on the frame below — the same contract
+            # the fresh-turn path keeps (rant 2026-10-09T09:25:00): the record and the
+            # frame carry one string, so live and reopened rows agree about the time.
+            stamp = datetime.now().isoformat()
+            if not self._history_has_request_id(session, request_id):
+                record: dict = {
+                    "type": "message", "role": "user", "content": content,
+                    "timestamp": stamp, "request_id": request_id,
+                }
+                if images:
+                    record["images"] = images
+                session.append_message(record)
+            messages.append({
+                "role": "user",
+                "content": self._build_user_content(
+                    content, images, self._active_choice().vision
+                ),
             })
-        return len(pending), ask_injected
+            # Delivery's second step: re-read the file now, remove this row, write it
+            # back — a snapshot read before the broadcast below would drop a letter
+            # that arrived meanwhile.
+            self._inbox_remove(session, request_id)
+            frame: dict = {
+                "type": "user_message",
+                "request_id": request_id,
+                "session_id": sid,
+                "timestamp": stamp,
+                "content": content,
+            }
+            if images:
+                frame["images"] = images
+            await self._broadcast(sid, frame)
+            await self._broadcast_inbox(session)
+        return len(rows), False
 
     def _session_turn_state(self, session_id: str) -> dict:
         """The session's current turn, as a snapshot a client can be handed.
@@ -5321,81 +5521,52 @@ class EmrgServer:
                 # The frame above is recorded by `_broadcast` like any other; this
                 # turn is over, so the record goes with it.
                 self._session_terminal_frame.pop(session_id, None)
-            self._session_busy[session_id] = False
-            # The turn is over: the snapshot must stop reporting it. Dropped at
-            # the same boundary as the lock, in the same `finally`, so no
-            # snapshot can name a turn that has ended (or miss the end of one).
+            # 1. The ending is settled: the snapshot stops reporting a turn, and this
+            # turn's stop handles are retracted by identity — a turn that already
+            # replaced them keeps its own.
             self._session_turn_started.pop(session_id, None)
-            # Retract this turn's cancel handles (rant 2026-09-20T12:50:13) — identity-
-            # checked so a turn that already replaced this one keeps its own handles.
             if self._session_cancel.get(session_id) is cancel_event:
                 self._session_cancel.pop(session_id, None)
                 self._session_turn_task.pop(session_id, None)
-            # Rant 2026-09-02T10:36:26：turn 生命周期结束——客户端清除该会话
-            # 运行计时（与 done/cancelled 帧幂等，仅作权威清理信号）。
-            # 必须在 _session_task_cwds 清空之前广播：turn 帧属于任务流，
-            # 需按任务 cwd 过滤（错误 cwd 的幽灵连接收不到，rant 2026-08-25T17:38:56）。
+            # 2. The inbox, synchronously and before anything awaits: a clean end takes
+            # the oldest marked letter and starts the next turn (the busy flag is never
+            # dropped in between); any other ending drops the marked rows and releases
+            # the session.
+            clean_end = normal_end and not (cancel_event and cancel_event.is_set())
+            inbox_dropped = 0
+            next_task = None
+            inbox_file = inbox_store.inbox_path(session._dir)
+            if clean_end:
+                try:
+                    row = inbox_store.earliest_touched(inbox_file)
+                except (inbox_store.InboxNotRegular, OSError):
+                    logger.warning("inbox: could not read %s", inbox_file, exc_info=True)
+                    row = None
+                if row is not None:
+                    next_task = self._start_turn(session, self._req_from_row(session, row))
+            if next_task is None:
+                try:
+                    inbox_dropped = inbox_store.drop_touched(inbox_file)
+                except (inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError):
+                    logger.warning("inbox: could not drop marked rows in %s", inbox_file, exc_info=True)
+                    inbox_dropped = 0
+                self._session_busy[session_id] = False
+            # 3. turn_end first, then the inbox frame for whatever happened to the
+            # file. A turn started here only runs after this synchronous part reaches
+            # an await, so turn_start follows turn_end on the wire.
             await self._broadcast(session_id, {
                 "type": "turn_end",
                 "session_id": session_id,
             })
-            self._session_task_cwds.pop(session_id, None)
-            # P1 (rant 21:55:37): messages still queued when the loop ends are
-            # not lost. We do NOT start a follow-up task here (the hand-off is
-            # deliberately the client's re-send: _tool_task / _cancel_event are
-            # still read-loop locals, and the queue-drain contract below is what
-            # both clients implement — cancellation itself is now session-scoped,
-            # see _session_cancel); instead:
-            #   normal end → queued_requeue → clients auto re-send (busy is
-            #     now released, the re-send goes through the normal path)
-            #   cancel / error / disconnect → queued_cancelled (queue dropped)
-            pending = self._session_pending.pop(session_id, [])
-            if pending:
-                # A cancel (even one caught and returned from inside the loop)
-                # must NOT auto-requeue: the user stopped the turn. Exception /
-                # disconnect also drop the queue. Only a clean turn end
-                # re-sends the queued messages.
-                if normal_end and not (cancel_event and cancel_event.is_set()):
-                    await self._broadcast(session_id, {
-                        "type": "queued_requeue",
-                        "session_id": session_id,
-                        "request_ids": [r.id for r, _ in pending],
-                    })
-                else:
-                    await self._broadcast(session_id, {
-                        "type": "queued_cancelled",
-                        "session_id": session_id,
-                        # The count is what lets a stopped round say how many queued
-                        # messages it took with it (issue #3204 requirement 6): cancelling
-                        # still drops the queue — injection only happens at a round
-                        # boundary, so a survivor would have no caller to drain it — but
-                        # a silent drop makes "stop" look like it did nothing.
-                        "count": len(pending),
-                        "queue": [],
-                    })
+            if next_task is not None:
+                await self._broadcast_inbox(session)
+            elif inbox_dropped:
+                await self._broadcast_inbox(session, dropped=inbox_dropped)
+            # 4. The cwd filter belongs to the new turn when one started; otherwise
+            # this turn was the last one here.
+            if next_task is None:
+                self._session_task_cwds.pop(session_id, None)
 
-    @staticmethod
-    def _queued_view(session_id: str, pending: list[tuple[TaskRequest, bool]]) -> list[dict]:
-        """The queue as a client draws it: one row per request, numbered from 1.
-
-        Positions are computed **here, now**, and never carried on the message. A
-        position sent once at enqueue time goes stale the moment anything ahead of it
-        leaves the queue, and a stale position reports a place that no longer exists
-        (issue #3204). Every frame that can change the queue therefore carries this
-        whole view, and the client redraws from it rather than renumbering its own
-        guess — two computers of one number is how they come to disagree.
-
-        `session_id` is accepted for the caller's symmetry with the broadcast sites and
-        is not read: the list passed in *is* the queue.
-        """
-        return [
-            {
-                "request_id": request.id,
-                "position": index,
-                "preview": _queue_preview(request.prompt),
-            }
-            for index, (request, _) in enumerate(pending, start=1)
-        ]
 
     @staticmethod
     def _inject_tool_arguments(
@@ -5416,10 +5587,11 @@ class EmrgServer:
 
         * **the conversation this turn is running in, for the two session tools.**
           Injected unconditionally as ``_this_session_id`` / ``_this_cwd``: they
-          are the default target of a ``session_model`` call and the sender a
-          ``send_to_session`` call reports. A model that named its own session
-          would sometimes name a neighbour's, so this is one more fact the caller
-          does not get to choose.
+          are the default target of a ``session_model`` call and the sender the
+          three mailbox tools (``send_message``, ``touch_session``,
+          ``recall_message``) address a letter from. A model that named its own
+          session would sometimes name a neighbour's, so this is one more fact the
+          caller does not get to choose.
         * **the session's cwd is where a filesystem tool works — for the tools
           that run a command.** Injected unconditionally into the shell tools,
           exactly as ``write``/``edit`` receive ``workspace``, so the value a
@@ -5568,11 +5740,12 @@ class EmrgServer:
             args["writable_grants"] = [
                 grant.as_wire() for grant in session.sandbox_grants
             ]
-        if tc_name in ("session_model", "send_to_session"):
+        if tc_name in ("session_model", "send_message", "touch_session", "recall_message"):
             # Which conversation this turn is running in, and where it runs. For
             # `session_model` it is the default target — a model that had to name
-            # its own session would sometimes name a neighbour's — and for
-            # `send_to_session` it is the sender a delivered message reports.
+            # its own session would sometimes name a neighbour's — and for the
+            # three mailbox tools it is the sender's own address (user_id, machine
+            # id, agent id, this session id).
             # Injected unconditionally, so a value the caller put in the call is
             # replaced rather than honoured.
             args["_this_session_id"] = session.session_id
@@ -5900,7 +6073,12 @@ class EmrgServer:
         }
         if req.images:
             user_record["images"] = req.images
-        session.append_message(user_record)
+        if req.id:
+            user_record["request_id"] = req.id
+        # One message is written once: the request id in the history tail is the
+        # guard against a crash between the two halves of delivery.
+        if not (req.id and self._history_has_request_id(session, req.id)):
+            session.append_message(user_record)
         # `content` rides along (host, 2026-12-16): the client that sent the message draws
         # its own row before this frame arrives, but another client subscribed to the same
         # session — a second window, or the GUI on the machine that owns a remote
@@ -5917,6 +6095,9 @@ class EmrgServer:
         if req.images:
             user_frame["images"] = req.images
         await self._broadcast(session.session_id, user_frame)
+        # Delivery's second step, after the history write: the letter leaves the inbox.
+        if req.id and self._inbox_remove(session, req.id):
+            await self._broadcast_inbox(session)
 
         user_content = self._build_user_content(req.prompt, req.images, self._active_choice().vision)
         messages: list[dict] = [
@@ -9392,25 +9573,6 @@ class EmrgServer:
             "inherits_global": True,
         }
 
-    # ── Session-to-session delivery (host request, 2026-12-14) ─────────────
-
-    @staticmethod
-    def _delivered_prompt(prompt: str, source: str) -> str:
-        """A delivered message, marked with where it came from.
-
-        The marker is one line, and it is there because the target's model would
-        otherwise read a stranger's text as its own host's words — and answer it in
-        a conversation that host is reading. An empty ``source`` is a caller that
-        named none (the CLI run from a shell), and then nothing is claimed: a line
-        saying "from an unknown session" would be a claim with no evidence.
-        """
-        if not source:
-            return prompt
-        return (
-            f"[message from session {source} — a different conversation on this "
-            f"machine, which cannot see this one]\n\n{prompt}"
-        )
-
     @staticmethod
     def _session_cwd_from_meta(session_id: str) -> str:
         """Where a session id was opened, read from the global index and its meta.
@@ -9445,62 +9607,410 @@ class EmrgServer:
                 return record.get("content") or ""
         return ""
 
-    def _begin_delivery(
+    # ── Session mailbox: addresses, delivery, recall (host request, 2026-12-24) ──
+
+    @staticmethod
+    def _delivered_prompt(prompt: str, source: str) -> str:
+        """A delivered message, marked with the address it came from.
+
+        The marker is one line, and it is there because the target's model would
+        otherwise read a stranger's text as its own host's words — and answer it in
+        a conversation that host is reading. An empty ``source`` is a caller that
+        named none, and then nothing is claimed.
+        """
+        if not source:
+            return prompt
+        return (
+            f"[message from {source} — a different conversation, which cannot see "
+            f"this one]\n\n{prompt}"
+        )
+
+    def _mail_locate(self, address_text: str) -> dict:
+        """Decode one recipient address and check it against this machine.
+
+        Three answers: ``{"error"}`` — the address is malformed, names the host, is
+        another account's, or names no session here; ``{"remote": True, "addr"}`` —
+        the same account, another machine (the caller goes through the relay link);
+        or ``{"addr", "session", "cwd"}`` — a session on this machine.
+        """
+        try:
+            addr = decode_address(address_text)
+        except AddressError as exc:
+            return {"error": str(exc)}
+        if addr.is_host:
+            return {"error": (
+                "that address is the host's own — the host has no inbox, he is sitting "
+                "in the session window; a letter must name a session (user_id, mid, "
+                "aid, sid)"
+            )}
+        user_id, mid, refusal = self._mail_identity()
+        if refusal:
+            return {"error": refusal}
+        if addr.user_id != user_id:
+            return {"error": (
+                f"account {addr.user_id} is not this machine's account — another "
+                "account is not connected yet"
+            )}
+        if addr.mid != mid:
+            return {"remote": True, "addr": addr}
+        cwd = self._canonical_session_cwd(addr.sid)
+        if not cwd:
+            return {"error": (
+                f"no session {addr.sid!r} on this machine — its id names no row of the "
+                "global session index"
+            )}
+        aid = self._agent_id_for_cwd(cwd)
+        if not aid:
+            return {"error": (
+                f"the directory {cwd} is not in the agent register — no agent row names "
+                "it, so the address cannot be confirmed; open a session there to "
+                "register the directory"
+            )}
+        if aid != addr.aid:
+            return {"error": (
+                f"the address names agent {addr.aid}; session {addr.sid} belongs to "
+                f"agent {aid}"
+            )}
+        session = self._get_or_create_session(addr.sid, Path(cwd))
+        return {"addr": addr, "session": session, "cwd": cwd}
+
+    async def _mail_remote(
+        self, kind: str, *, recipient: str, sender: str, request_id: str,
+        prompt: str = "", wait_s: int = 0,
+    ) -> dict:
+        """Send one ``mail`` frame over the account's link and wait for its result."""
+        link = self._relay
+        if link is None:
+            return {"error": (
+                "this machine has no connection to the configuration service — "
+                "cross-machine mail goes through it, and this machine is not connected"
+            )}
+        frame: dict = {
+            "type": "mail",
+            "kind": kind,
+            "request_id": request_id,
+            "recipient": recipient,
+            "sender": sender,
+        }
+        if kind != "recall":
+            frame["prompt"] = prompt
+            frame["wait_s"] = int(wait_s)
+        result = await link.send_mail(frame)
+        if result is None:
+            return {"error": (
+                "the configuration service did not answer within 10s — it does not "
+                "handle mail yet"
+            )}
+        if not result.get("ok"):
+            return {"error": str(result.get("error") or "the other machine refused")}
+        return {"text": str(result.get("answer") or "ok")}
+
+    async def _mail_send(self, recipient_text: str, prompt: str, *, sender: str) -> dict:
+        """send_message: one letter into the inbox, untouched — no wake."""
+        target = self._mail_locate(recipient_text)
+        if "error" in target:
+            return {"error": target["error"]}
+        request_id = new_task_id()
+        if target.get("remote"):
+            out = await self._mail_remote(
+                "send", recipient=recipient_text, sender=sender,
+                request_id=request_id, prompt=self._delivered_prompt(prompt, sender),
+            )
+            if "error" in out:
+                return out
+            return {"request_id": request_id, "remote": True, "text": out["text"]}
+        session = target["session"]
+        try:
+            self._inbox_offer(
+                session, request_id=request_id,
+                prompt=self._delivered_prompt(prompt, sender),
+                sender=sender, recipient=recipient_text, wake=False,
+            )
+        except (
+            inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError,
+        ) as exc:
+            return {"error": f"could not write the inbox: {exc}"}
+        await self._broadcast_inbox(session)
+        logger.info(
+            "letter sent: %s → %s (request %s)",
+            sender or "an unnamed sender", recipient_text, request_id,
+        )
+        return {"request_id": request_id, "session_id": session.session_id}
+
+    async def _mail_touch(self, recipient_text: str, *, sender: str, wait_s: int = 0) -> dict:
+        """touch_session: mark every row and start the oldest when the target is idle."""
+        target = self._mail_locate(recipient_text)
+        if "error" in target:
+            return {"error": target["error"]}
+        if target.get("remote"):
+            return await self._mail_remote(
+                "touch", recipient=recipient_text, sender=sender,
+                request_id=new_task_id(), wait_s=wait_s,
+            )
+        session = target["session"]
+        path = inbox_store.inbox_path(session._dir)
+        try:
+            touched = inbox_store.mark_all_touched(path)
+        except (
+            inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError,
+        ) as exc:
+            return {"error": f"could not write the inbox: {exc}"}
+        if not touched:
+            return {"text": "nothing unread in that inbox — the session was not woken."}
+        if self._session_busy.get(session.session_id):
+            await self._broadcast_inbox(session)
+            return {"text": (
+                f"{touched} letter(s) marked to be read; the session is mid-turn and "
+                "reads them at its next round boundary."
+            )}
+        try:
+            row = inbox_store.earliest_touched(path)
+        except (inbox_store.InboxNotRegular, OSError) as exc:
+            return {"error": f"could not read the inbox: {exc}"}
+        if row is None:
+            return {"text": "nothing unread in that inbox — the session was not woken."}
+        task = self._start_turn(session, self._req_from_row(session, row))
+        await self._broadcast_inbox(session)
+        head = f"Woke the session; it is reading {row.get('request_id')} now."
+        if wait_s <= 0:
+            return {"text": head + " Its answer stays in that conversation."}
+        done, _ = await asyncio.wait({task}, timeout=wait_s)
+        if not done:
+            return {"text": head + (
+                f" It did not finish within {wait_s}s; its turn is still running and "
+                "its answer stays in that conversation."
+            )}
+        answer = self._last_assistant_text(session)
+        return {"text": head + "\n\nIts final answer:\n\n" + (answer or "(it answered with nothing)")}
+
+    async def _mail_recall(self, recipient_text: str, request_id: str, *, sender: str) -> dict:
+        """recall_message: withdraw a letter that is still in the target's inbox."""
+        target = self._mail_locate(recipient_text)
+        if "error" in target:
+            return {"error": target["error"]}
+        if target.get("remote"):
+            return await self._mail_remote(
+                "recall", recipient=recipient_text, sender=sender,
+                request_id=request_id,
+            )
+        session = target["session"]
+        path = inbox_store.inbox_path(session._dir)
+        try:
+            rows = inbox_store.read_rows(path)
+        except (inbox_store.InboxNotRegular, OSError) as exc:
+            return {"error": f"could not read the inbox: {exc}"}
+        if any(row.get("request_id") == request_id and row.get("sender") != sender for row in rows):
+            return {"error": "only the sender of that letter can recall it"}
+        try:
+            removed = inbox_store.remove_row(path, request_id, sender=sender)
+        except (
+            inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError,
+        ) as exc:
+            return {"error": f"could not write the inbox: {exc}"}
+        if removed:
+            await self._broadcast_inbox(session)
+            return {"text": f"Recalled {request_id} — it was still in the inbox and never read."}
+        if self._history_has_request_id(session, request_id):
+            return {"text": f"{request_id} was already delivered into the conversation — it cannot be recalled."}
+        return {"text": f"no letter {request_id} in that inbox."}
+
+    async def _handle_mail_frame(self, frame: dict) -> None:
+        """A `mail` frame routed here by the configuration service: check, act, answer.
+
+        This machine checks the address names itself (its account and its machine id)
+        before touching anything; `sender` is a declaration and the account is the
+        trust boundary.
+        """
+        request_id = str(frame.get("request_id") or "")
+        kind = str(frame.get("kind") or "")
+        recipient = str(frame.get("recipient") or "")
+        sender = str(frame.get("sender") or "")
+
+        async def reply(ok: bool, answer: str = "", error: str = "") -> None:
+            link = self._relay
+            if link is None:
+                return
+            await link.send_mail_result({
+                "type": "mail_result",
+                "request_id": request_id,
+                "ok": ok,
+                "error": error,
+                "answer": answer,
+            })
+
+        user_id, mid, refusal = self._mail_identity()
+        if refusal:
+            await reply(False, error=refusal)
+            return
+        try:
+            addr = decode_address(recipient)
+        except AddressError as exc:
+            await reply(False, error=str(exc))
+            return
+        if addr.user_id != user_id or addr.mid != mid:
+            await reply(False, error="this machine does not own that address")
+            return
+        if kind == "send":
+            out = await self._mail_send(
+                recipient, str(frame.get("prompt") or ""), sender=sender,
+            )
+        elif kind == "touch":
+            wait_s = frame.get("wait_s") or 0
+            if not isinstance(wait_s, int) or isinstance(wait_s, bool) or wait_s < 0:
+                wait_s = 0
+            out = await self._mail_touch(recipient, sender=sender, wait_s=wait_s)
+        elif kind == "recall":
+            out = await self._mail_recall(recipient, request_id, sender=sender)
+        else:
+            await reply(False, error=f"unknown mail kind {kind!r}")
+            return
+        if "error" in out:
+            await reply(False, error=out["error"])
+            return
+        answer = out.get("text") if "text" in out else f"request {out.get('request_id', '')}"
+        await reply(True, answer=str(answer or ""))
+
+    def _deliver_offer(
         self, target: str, prompt: str, *, source: str = "", cwd: str = "",
     ) -> dict:
-        """Start one delivered turn, or queue it, and answer what was started.
+        """`emrg send`: one letter with the host's address, written and woken.
 
         The daemon runs this turn with **no client attached** — the ability a
-        scheduled task already uses — so a message reaches a
-        conversation nobody has open, and its answer stays in that conversation
-        whichever way the sender leaves. The turn is a task rather than an inline
-        await: the sender is owed an acknowledgement now, and its own turn must not
-        stand still waiting on a conversation it is only writing to.
+        scheduled task already uses — so a message reaches a conversation nobody has
+        open, and its answer stays in that conversation whichever way the sender
+        leaves. The turn is a task rather than an inline await: the sender is owed an
+        acknowledgement now, and its own turn must not stand still waiting on a
+        conversation it is only writing to.
         """
-        resolved = (cwd or "").strip() or self._session_cwd_from_meta(target)
+        resolved = (
+            (cwd or "").strip()
+            or self._session_cwd_from_meta(target)
+            or self._canonical_session_cwd(target)
+            or ""
+        )
         if not resolved:
             return {"error": (
                 f"no session {target!r} on this machine — the id names no row of "
                 "~/.emrg/global/sessions_index.json and no cwd was given. Read that "
                 "file for the ids that exist here."
             )}
-        req = TaskRequest(
-            id=f"deliver-{int(time.time() * 1000)}",
-            session_id=target,
-            cwd=resolved,
-            prompt=self._delivered_prompt(prompt, source),
-            timestamp="",
-        )
         session = self._get_or_create_session(target, Path(resolved))
-        if self._session_busy.get(target):
-            # The target is mid-turn. Its queue is the one its own clients use, so a
-            # message and a typed prompt wait in the same place and in arrival order.
-            queued = self._session_pending.setdefault(target, [])
-            queued.append((req, True))
+        sender = self._address_for_session_id(source) or self._host_sender_address()
+        request_id = f"deliver-{new_task_id()}"
+        try:
+            offer = self._inbox_offer(
+                session,
+                request_id=request_id,
+                prompt=self._delivered_prompt(prompt, sender),
+                sender=sender,
+                recipient=self._session_address(session),
+                wake=True,
+            )
+        except (
+            inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError,
+        ) as exc:
+            return {"error": f"could not write the inbox: {exc}"}
+        position = 0
+        for item in self._inbox_queue(session):
+            if item.get("request_id") == request_id:
+                position = int(item.get("position") or 0)
+        if offer["queued"]:
             return {
-                "request_id": req.id, "session_id": target, "queued": True,
-                "position": len(queued), "session": session, "task": None,
+                "request_id": request_id, "session_id": target, "queued": True,
+                "position": position, "session": session, "task": None,
             }
-        # The tier is the **target's** own, resolved the way a client turn's is: a
-        # message cannot widen the sandbox of the conversation it is written to.
-        req.sandbox = resolve_client_tier(session, None)
-        self._session_busy[target] = True  # released by the wrapper
-        cancel_event = asyncio.Event()
-        self._session_cancel[target] = cancel_event
-        task = asyncio.create_task(
-            self._run_tool_loop_locked(req, None, session, cancel_event, allow_tools=True)
-        )
-        # Published so this conversation's own clients can stop it with Esc, exactly
-        # as they stop a turn they started; the wrapper retracts both by identity.
-        self._session_turn_task[target] = task
+        task = None
+        if offer["row"]:
+            task = self._start_turn(session, self._req_from_row(session, offer["row"]))
         logger.info(
             "delivered to session %s (from %s): %s",
-            target, source or "a shell", redact_prefix(req.prompt, 60),
+            target, sender or "a shell", redact_prefix(prompt, 60),
         )
         return {
-            "request_id": req.id, "session_id": target, "queued": False,
+            "request_id": request_id, "session_id": target, "queued": False,
             "position": 0, "session": session, "task": task,
         }
+
+    # The three mailbox tool runners below share one shape: check the daemon is
+    # configured, derive the calling session's own address, and report what the
+    # mailbox methods answered.
+
+    async def _self_sender(self, this_session_id: str, this_cwd: str) -> dict:
+        """The calling session's own address, or why it has none."""
+        if not this_session_id:
+            return {"error": "this turn names no session, so the sender's address is unknown"}
+        user_id, mid, refusal = self._mail_identity()
+        if refusal:
+            return {"error": refusal}
+        base = this_cwd or self._canonical_session_cwd(this_session_id) or ""
+        aid = self._agent_id_for_cwd(base)
+        if not aid:
+            return {"error": (
+                f"the directory {base or '?'} is not in the agent register, so this "
+                "session has no address"
+            )}
+        return {"address": session_address(user_id, mid, aid, this_session_id)}
+
+    async def _run_send_message_tool(
+        self, *, address: str = "", message: str = "", intent: str = "",
+        this_session_id: str = "", this_cwd: str = "",
+    ) -> dict:
+        """The `send_message` tool's runner: one letter, no wake."""
+        if self._unconfigured is not None:
+            return {"error": f"send_message: the daemon is unconfigured ({self._unconfigured})."}
+        sender = await self._self_sender(this_session_id, this_cwd)
+        if "error" in sender:
+            return {"error": "send_message: " + sender["error"]}
+        out = await self._mail_send(address, message, sender=sender["address"])
+        if "error" in out:
+            return {"error": "send_message: " + out["error"]}
+        logger.info(
+            "session message: %s → %s (request %s, intent=%r)",
+            sender["address"], address, out.get("request_id", ""), intent,
+        )
+        return {"text": (
+            f"Sent to {address}. request_id: {out.get('request_id', '')} — "
+            "recall_message takes it while the letter is unread; touch_session wakes "
+            "the target."
+        )}
+
+    async def _run_touch_session_tool(
+        self, *, address: str = "", wait_s: int = 0, intent: str = "",
+        this_session_id: str = "", this_cwd: str = "",
+    ) -> dict:
+        """The `touch_session` tool's runner: wake a session, optionally wait."""
+        if self._unconfigured is not None:
+            return {"error": f"touch_session: the daemon is unconfigured ({self._unconfigured})."}
+        sender = await self._self_sender(this_session_id, this_cwd)
+        if "error" in sender:
+            return {"error": "touch_session: " + sender["error"]}
+        out = await self._mail_touch(address, sender=sender["address"], wait_s=wait_s)
+        if "error" in out:
+            return {"error": "touch_session: " + out["error"]}
+        logger.info(
+            "session woken: %s → %s (wait=%ss, intent=%r)",
+            sender["address"], address, wait_s, intent,
+        )
+        return {"text": out.get("text", "")}
+
+    async def _run_recall_message_tool(
+        self, *, address: str = "", request_id: str = "", intent: str = "",
+        this_session_id: str = "", this_cwd: str = "",
+    ) -> dict:
+        """The `recall_message` tool's runner: withdraw an unread letter."""
+        if self._unconfigured is not None:
+            return {"error": f"recall_message: the daemon is unconfigured ({self._unconfigured})."}
+        sender = await self._self_sender(this_session_id, this_cwd)
+        if "error" in sender:
+            return {"error": "recall_message: " + sender["error"]}
+        out = await self._mail_recall(address, request_id, sender=sender["address"])
+        if "error" in out:
+            return {"error": "recall_message: " + out["error"]}
+        logger.info(
+            "recall attempt: %s → %s (request %s, intent=%r)",
+            sender["address"], address, request_id, intent,
+        )
+        return {"text": out.get("text", "")}
 
     async def _handle_deliver(self, msg: dict, ws) -> None:
         """Deliver a message into a session named by id (client message `deliver`).
@@ -9524,7 +10034,7 @@ class EmrgServer:
         wait_s = msg.get("wait_s", 0)
         if not isinstance(wait_s, int) or isinstance(wait_s, bool) or wait_s < 0:
             wait_s = 0
-        started = self._begin_delivery(
+        started = self._deliver_offer(
             target, prompt, source=source, cwd=str(msg.get("cwd") or ""),
         )
         if "error" in started:
@@ -9532,6 +10042,10 @@ class EmrgServer:
                 "type": "delivered", "session_id": target, "error": started["error"],
             })
             return
+        if started["queued"]:
+            # The queue is what every subscriber draws: a letter waiting behind a turn
+            # shows up there, not in this reply alone.
+            await self._broadcast_inbox(started["session"])
         await self._send(ws, {
             "type": "delivered",
             "session_id": target,
@@ -9561,43 +10075,6 @@ class EmrgServer:
             "request_id": started["request_id"],
             "text": self._last_assistant_text(started["session"]),
         })
-
-    async def _run_session_message_tool(
-        self, *, session_id: str, message: str, wait_s: int = 0,
-        intent: str = "", from_session_id: str = "",
-    ) -> dict:
-        """The `send_to_session` tool's runner: deliver one message, say what happened."""
-        if self._unconfigured is not None:
-            return {"error": (
-                f"send_to_session: the daemon is unconfigured ({self._unconfigured})."
-            )}
-        started = self._begin_delivery(session_id, message, source=from_session_id)
-        if "error" in started:
-            return {"error": "send_to_session: " + started["error"]}
-        logger.info(
-            "session message: %s → %s (queued=%s, wait=%ss, intent=%r)",
-            from_session_id or "a tool call", session_id, started["queued"], wait_s,
-            intent,
-        )
-        head = (
-            f"Delivered to session {session_id}"
-            + (" (queued behind its running turn)" if started["queued"] else "")
-            + f". Request: {started['request_id']}."
-        )
-        task = started["task"]
-        if wait_s <= 0 or task is None:
-            return {"text": head + (
-                " Its turn is running; its answer stays in that conversation."
-            )}
-        done, _ = await asyncio.wait({task}, timeout=wait_s)
-        if not done:
-            return {"text": head + (
-                f" It did not finish within {wait_s}s, so this call returns without its "
-                "answer; its turn is still running and its answer stays in that "
-                "conversation. Raise `wait_s` to wait longer."
-            )}
-        answer = self._last_assistant_text(started["session"])
-        return {"text": head + "\n\nIts final answer:\n\n" + (answer or "(it answered with nothing)")}
 
     async def _run_session_model_tool(
         self, *, this_session_id: str = "", this_cwd: str = "",
@@ -9772,6 +10249,9 @@ class EmrgServer:
                 # turn started by another client or by a scheduled task is
                 # invisible to the opener, and its elapsed time unshowable.
                 "turn": self._session_turn_state(session_id),
+                # The letters still waiting in the inbox — read from the file now,
+                # so an opener learns what is queued before the next `inbox` frame.
+                "queue": self._inbox_queue(session),
             },
         })
 

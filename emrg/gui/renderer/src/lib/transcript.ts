@@ -125,9 +125,9 @@ export interface UserEntry {
    */
   images?: ImageAttach[];
   /**
-   * 这一行的时刻 —— daemon 写记录的那一刻（`user_message` / `steer_committed` 帧带来）。
-   * 客户端自己点击发送时并不知道它，所以先留空、由帧补上；补不上的行（老记录、别的
-   * 客户端发的）宁可没有时间，也不能由本地时钟编一个。
+   * 这一行的时刻 —— daemon 写记录的那一刻（`user_message` 帧带来：新消息落盘、或排队的
+   * 信被投递进正在跑的那一轮，都是它）。客户端自己点击发送时并不知道它，所以先留空、由帧
+   * 补上；补不上的行（老记录、别的客户端发的）宁可没有时间，也不能由本地时钟编一个。
    */
   timestamp?: string;
   /** 发起这一行的 request id —— 帧按它认领自己那一行（见 `stampUserMessage`）。 */
@@ -162,6 +162,17 @@ export interface ToolGroupEntry {
   group: ToolGroup;
 }
 
+/**
+ * 会话邮箱里的一封还在排队的信，`inbox` 帧的 `queue[*]` 原样一条：
+ * `request_id` 认领是哪一封，`position` 从 1 起算，`preview` 是 daemon 裁好的一行开头。
+ * 位置与预览都由 daemon 算（同一个事实只有一处写），客户端只照着画。
+ */
+export interface InboxItem {
+  request_id: string;
+  position: number;
+  preview?: string;
+}
+
 /** 消息列表条目（渲染层按 kind 分发组件） */
 export type TranscriptEntry =
   | UserEntry
@@ -176,6 +187,8 @@ export interface SessionTranscript {
   entries: TranscriptEntry[];
   /** 顶部历史加载条（rant 14:15:12；text=null 移除） */
   loadBar: string | null;
+  /** 这一会话的收件箱（daemon `inbox` 帧 / `resume_result.meta.queue` 的最后一份）；从没有过就是空数组 */
+  inbox: InboxItem[];
   /** 输入框草稿（rant 2026-09-01T20:28:31：按 sid 隔离，切视图/切会话不丢） */
   draft: string;
   /** rid → entries 下标（助手条目映射；done 后删除，迟到 delta 由 doneRids 拦截） */
@@ -269,8 +282,8 @@ export interface TranscriptStore {
   clearTyping(sid?: string | null): void;
   clear(sid?: string | null): void;
   /**
-   * 追加一条用户消息。`meta.requestId` 让后来到达的 `user_message` / `steer_committed`
-   * 帧认领这一行（`stampUserMessage`）；`meta.timestamp` 只有回放那一路用得上 —— 那是
+   * 追加一条用户消息。`meta.requestId` 让后来到达的 `user_message` 帧认领这一行
+   * （`stampUserMessage`）；`meta.timestamp` 只有回放那一路用得上 —— 那是
    * 记录里 daemon 写下的时刻，不是客户端时钟（rant 2026-10-17T10:03:08）。
    */
   addUserMessage(
@@ -294,6 +307,13 @@ export interface TranscriptStore {
   setQueuedPosition(rid: string, position: number | null, sid?: string | null): void;
   /** 整队丢弃：清掉本会话所有行的排队标记（位置也随队列一起失去意义）。 */
   clearQueuedMarkers(sid?: string | null): void;
+  /** 这一会话的收件箱（`inbox` 帧那一份，`preview` 也在这里）；从没有过就是空数组。 */
+  getInbox(sid?: string | null): InboxItem[];
+  /**
+   * 用 daemon 给的整条队列替换本会话的收件箱，并照它重画每一行的排队标记（`inbox` 帧、
+   * `resume_result.meta.queue`）。`undefined` 是「这一帧没说」，不是「队列空了」。
+   */
+  setInbox(queue: InboxItem[] | undefined, sid?: string | null): void;
   addSystemMessage(text: string, sid?: string | null): void;
   /**
    * 把一段回放出来的条目整块插到最前（rant 2026-09-20T18:58:44：更早一页由实时 handler
@@ -458,6 +478,7 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
         sid: sid || null,
         entries: [],
         loadBar: null,
+        inbox: [],
         draft: "",
         groupIndex: new Map(),
         toolRowIndex: new Map(),
@@ -843,6 +864,44 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
         for (const e of s.entries) {
           if (e.kind === "user" && e.queuedPosition !== undefined) {
             delete e.queuedPosition;
+            touchEntry(e);
+          }
+        }
+      });
+    },
+    getInbox: (sid) => st(sid).inbox,
+    setInbox: (queue, sid) => {
+      // `undefined` 是「这一帧没说」（旧 daemon 不带 queue），照空数组处理会抹掉屏幕上
+      // 真实的排队标记 —— 与 `applyQueue` 同一条规则。
+      if (!Array.isArray(queue)) return;
+      const s = st(sid);
+      mutate(() => {
+        const next: InboxItem[] = [];
+        for (const item of queue) {
+          if (!item || typeof item.request_id !== "string" || !item.request_id) continue;
+          next.push({
+            request_id: item.request_id,
+            position:
+              typeof item.position === "number" && Number.isFinite(item.position)
+                ? item.position
+                : next.length + 1,
+            ...(typeof item.preview === "string" ? { preview: item.preview } : {}),
+          });
+        }
+        s.inbox = next;
+        // 标记是目标状态，不是增量：谁在数组里就标上它给的那一位，不在的清掉。自己
+        // 「把后面的位置减一」是同一个问题的第二个答案，两个答案里总有一个会先错。
+        const wanted = new Map(next.map((it) => [it.request_id, it.position]));
+        for (const e of s.entries) {
+          if (e.kind !== "user") continue;
+          const pos = e.rid ? wanted.get(e.rid) : undefined;
+          if (pos === undefined) {
+            if (e.queuedPosition !== undefined) {
+              delete e.queuedPosition;
+              touchEntry(e);
+            }
+          } else if (e.queuedPosition !== pos) {
+            e.queuedPosition = pos;
             touchEntry(e);
           }
         }

@@ -2037,6 +2037,12 @@ class Session:
         # clearing means.
         self._note_dropped_records(before=now)
         self._write_history([reset_record])
+        # The inbox goes with the history: clearing makes the letters still waiting
+        # void, and leaving the file behind would deliver them into the fresh start.
+        try:
+            (self._dir / "inbox.jsonl").unlink()
+        except FileNotFoundError:
+            pass
         self._message_count = 0
         self._updated_at = now
         self._save_meta()

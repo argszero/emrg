@@ -12,7 +12,7 @@ The parking is **keyed by request id**, and that is the whole point of the type:
   reaches this client too, so "fill the last parked row" would let a stranger's
   frame stamp a row it did not cause. Matching on the id cannot.
 * More than one row can be in flight. A message typed while the turn is running
-  is answered by `steer_committed` at a *round boundary*, which can be many
+  is answered by its `user_message` at a *round boundary*, which can be many
   seconds later — long enough for the host to submit again. One slot would have
   overwritten the first row, and the first frame would then be dropped by the id
   comparison while its own row kept no clock (finding on #1978, confirmed by

@@ -34,9 +34,11 @@ import json
 import tempfile
 from pathlib import Path
 
+from emrg.address import session_address
 from emrg.config import LlmConfig
 from emrg.protocol import TaskRequest
 from emrg.server import daemon as daemon_mod
+from emrg.server import inbox as inbox_store
 from emrg.server import model_scope
 from emrg.server.daemon import EmrgServer
 from emrg.session import Session
@@ -78,6 +80,27 @@ def _answer(server: EmrgServer, text: str, seen: list | None = None) -> None:
 
     server.llm.chat_stream = fake_stream
     server.llm.chat = fake_chat
+
+
+def _signed_in(tmp_path: Path, monkeypatch) -> str:
+    """A key file and a register row for `tmp_path`; answers the register row's aid.
+
+    An address names the account, the machine, the agent and the session, so a test
+    that addresses a session needs the first three to be real ones: the key file the
+    daemon reads (`_mail_identity`), the register row that gives a directory its `aid`
+    (`_agent_id_for_cwd`), and the session index the `sid` is located through.
+    """
+    from emrg.server import remote_config
+    from emrg.server.agents import AgentRegistry
+    from emrg.server.remote_config import AuthRecord
+
+    auth = tmp_path / "auth.json"
+    remote_config.write_auth(
+        AuthRecord(token="tok", machine_id="m_1", login="me", user_id="u_1"), path=auth,
+    )
+    monkeypatch.setattr(remote_config, "auth_file", lambda: auth)
+    row = AgentRegistry(daemon_mod.register_for_reading()).upsert("work", str(tmp_path))
+    return str(row["aid"])
 
 
 class _FakeWS:
@@ -329,11 +352,15 @@ def test_the_resume_snapshot_of_an_inheriting_session_says_none(tmp_path, monkey
 def test_a_delivered_message_runs_in_the_target_session(tmp_path, monkeypatch):
     server = _server(tmp_path, monkeypatch)
     _answer(server, "the target answered")
+    aid = _signed_in(tmp_path, monkeypatch)
+    # The sender is named by its address, and an address is located through the
+    # index — so the source session has a row there.
+    Session.create_with_id("s_source", tmp_path)
 
     async def _deliver():
-        # `_begin_delivery` starts the target's turn with `create_task`, so it needs
+        # `_deliver_offer` starts the target's turn with `create_task`, so it needs
         # the loop it will run on — in production that is the daemon's own.
-        started = server._begin_delivery(
+        started = server._deliver_offer(
             "s_target", "what is the status?", source="s_source", cwd=str(tmp_path),
         )
         assert "error" not in started, started
@@ -346,7 +373,10 @@ def test_a_delivered_message_runs_in_the_target_session(tmp_path, monkeypatch):
     user = [r for r in records if r.get("type") == "message" and r.get("role") == "user"]
     assert user, f"the delivered message was never recorded in the target session: {records}"
     assert "what is the status?" in user[-1]["content"]
-    assert "s_source" in user[-1]["content"], (
+    sender = session_address("u_1", "m_1", aid, "s_source")
+    assert user[-1]["content"].startswith(
+        f"[message from {sender} — a different conversation, which cannot see this one]"
+    ), (
         "the target's model must be told this is another conversation's message, or "
         f"it answers a stranger as if it were its own host: {user[-1]['content']}"
     )
@@ -375,12 +405,17 @@ def test_a_delivery_to_a_busy_session_queues_in_that_sessions_queue(
     _answer(server, "ok")
     server._session_busy["s_busy"] = True
 
-    started = server._begin_delivery("s_busy", "wait your turn", cwd=str(tmp_path))
+    started = server._deliver_offer("s_busy", "wait your turn", cwd=str(tmp_path))
 
     assert started["queued"] is True
     assert started["task"] is None
-    queued = server._session_pending["s_busy"]
-    assert len(queued) == 1 and "wait your turn" in queued[0][0].prompt
+    assert started["position"] == 1
+    rows = inbox_store.read_rows(inbox_store.inbox_path(started["session"]._dir))
+    assert len(rows) == 1 and "wait your turn" in rows[0]["prompt"], rows
+    assert rows[0]["touched"] is True, (
+        "a busy session's letter must be marked, or the turn holding the session "
+        "never reads it at its next round boundary"
+    )
 
 
 def test_the_waiting_caller_receives_the_targets_answer(tmp_path, monkeypatch):
@@ -408,7 +443,9 @@ def test_a_message_with_no_sender_claims_none(tmp_path, monkeypatch):
         "unknown session' is a claim with no evidence behind it"
     )
     marked = server._delivered_prompt("hi", "s_src")
-    assert marked.startswith("[message from session s_src")
+    assert marked.startswith(
+        "[message from s_src — a different conversation, which cannot see this one]"
+    ), marked
     assert marked.endswith("hi")
 
 
@@ -418,20 +455,26 @@ def test_a_message_with_no_sender_claims_none(tmp_path, monkeypatch):
 def test_the_message_tool_returns_the_targets_answer(tmp_path, monkeypatch):
     server = _server(tmp_path, monkeypatch)
     _answer(server, "the answer you paid for")
-    # The tool names an id and no directory, so the target has to be findable the
+    aid = _signed_in(tmp_path, monkeypatch)
+    # The tool names an address and no directory, so the target has to be findable the
     # way production finds one: through the session index. Creating the session
     # writes that row (`Session._save_meta_with_title` → `upsert_session_index`),
     # and the suite redirects the index into the test's own directory.
-    server._get_or_create_session("s_tool", tmp_path)
+    target = server._get_or_create_session("s_tool", tmp_path)
+    inbox_store.append_row(inbox_store.inbox_path(target._dir), {
+        "request_id": "letter-1", "prompt": "please answer", "touched": False,
+    })
 
-    outcome = _run(server._run_session_message_tool(
-        session_id="s_tool", message="please answer", wait_s=30,
-        from_session_id="s_caller",
+    outcome = _run(server._run_touch_session_tool(
+        address=session_address("u_1", "m_1", aid, "s_tool"), wait_s=30,
+        this_session_id="s_caller", this_cwd=str(tmp_path),
     ))
 
     assert "error" not in outcome, outcome
     assert "the answer you paid for" in outcome["text"]
-    assert "s_tool" in outcome["text"]
+    assert "letter-1" in outcome["text"], (
+        f"the answer does not say which letter started the turn: {outcome['text']!r}"
+    )
 
 
 def test_the_model_tool_changes_one_conversation_and_says_so(tmp_path, monkeypatch):

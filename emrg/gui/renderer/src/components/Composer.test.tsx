@@ -1685,26 +1685,42 @@ describe("Composer — 标记是边界，所以不需要换行（issue #3111）"
 /**
  * 输入框上方的队列摘要（issue #3204 要求 4）。
  *
- * 它读的是消息行自己的 `queuedPosition` —— daemon 那条队列在这一端唯一的副本 —— 而不是
- * 另存一份队列。所以这里先给条目打上标记，再看摘要是否照它出现：两个来源就是一个来源。
+ * 它画的是 daemon `inbox` 帧的那一条队列（`store.setInbox` 写进来的那一份）：
+ * 收起时那一行开头几个字用帧里的 `preview`（裁这个动作只有 daemon 一处），展开时
+ * 显示本端手上那一行的全文。
  */
 describe("队列摘要（#3204）", () => {
   afterEach(() => {
     delete (window as unknown as { emrg?: unknown }).emrg;
   });
 
-  it("有排队消息时出现在输入框上方，条数与开头几个字都在", () => {
+  it("有排队消息时出现在输入框上方，条数与 preview 都在", () => {
     const store = createTranscriptStore({ t: (k) => k });
     store.addUserMessage("first queued", "s1", { requestId: "r1" });
     store.addUserMessage("second queued", "s1", { requestId: "r2" });
-    store.setQueuedPosition("r1", 1, "s1");
-    store.setQueuedPosition("r2", 2, "s1");
+    store.setInbox(
+      [
+        { request_id: "r1", position: 1, preview: "first queued" },
+        { request_id: "r2", position: 2, preview: "second…" },
+      ],
+      "s1",
+    );
     const { container } = setup(store);
 
     const strip = screen.getByTestId("queue-strip");
     expect(strip.textContent).toContain("2");
-    expect(strip.textContent).toContain("first queued");
+    // 收起时那行开头几个字读的是 daemon 给的 preview（这里故意与全文不同，钉住来源）
+    expect(strip.querySelector(".queue-strip-peek")?.textContent).toContain("second…");
     expect(container.querySelectorAll(".queue-strip-item")).toHaveLength(2);
+  });
+
+  it("没有不是本端发的排队（只有 preview，没有本端消息行）也画得出来", () => {
+    const store = createTranscriptStore({ t: (k) => k });
+    store.setInbox([{ request_id: "from-tui", position: 1, preview: "TUI 写进收件箱的" }], "s1");
+    setup(store);
+    const strip = screen.getByTestId("queue-strip");
+    expect(strip.querySelector(".queue-strip-peek")?.textContent).toContain("TUI 写进收件箱的");
+    expect(screen.getByTestId("queue-del-from-tui")).toBeInTheDocument();
   });
 
   it("没有排队消息时整块不出现（不留一个空摘要）", () => {
@@ -1714,14 +1730,19 @@ describe("队列摘要（#3204）", () => {
     expect(screen.queryByTestId("queue-strip")).toBeNull();
   });
 
-  it("逐条删除：删掉点名那条，前面的位置不动、后面的随之更新", async () => {
+  it("逐条删除：请 daemon 撤（withdraw 路径），本端那一行的标记立刻去掉", async () => {
     const cancelQueued = vi.fn().mockResolvedValue({ ok: true });
     (window as unknown as { emrg?: unknown }).emrg = { cancelQueued };
     const store = createTranscriptStore({ t: (k) => k });
     store.addUserMessage("keep me", "s1", { requestId: "r1" });
     store.addUserMessage("drop me", "s1", { requestId: "r2" });
-    store.setQueuedPosition("r1", 1, "s1");
-    store.setQueuedPosition("r2", 2, "s1");
+    store.setInbox(
+      [
+        { request_id: "r1", position: 1, preview: "keep me" },
+        { request_id: "r2", position: 2, preview: "drop me" },
+      ],
+      "s1",
+    );
     setup(store);
 
     fireEvent.click(screen.getByTestId("queue-del-r2"));
@@ -1729,6 +1750,7 @@ describe("队列摘要（#3204）", () => {
     await waitFor(() =>
       expect(cancelQueued).toHaveBeenCalledWith({ sessionId: "s1", requestId: "r2" }),
     );
+    // 本端先撤：r2 的标记立刻没有，r1 的位置不动（队列的重画等 daemon 的 inbox 帧）
     const rows = store.getEntries("s1").filter((e) => e.kind === "user");
     expect(rows.map((e) => (e.kind === "user" ? e.queuedPosition : null))).toEqual([1, undefined]);
   });

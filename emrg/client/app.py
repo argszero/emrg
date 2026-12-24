@@ -1364,11 +1364,12 @@ async def interactive(init_auto_evolve: bool = False, console=None):
     # flight, which is what the queue logic asks about; ESC asks both facts through
     # `esc_stops_the_session_turn`, so a turn this client did not start is stoppable.
     turn_running: bool = False
-    # P1 queue-injection client side (daemon #655): messages sent while the
-    # session is busy are queued daemon-side (task_queued). Track them here so
-    # `queued_requeue` can re-send with the same request id (without re-adding
-    # chat rows) and `queued_cancelled` clears on abort/disconnect.
-    _queued_sends: list[dict] = []  # {"id", "prompt", "images"}
+    # The session's inbox as the daemon last drew it (`inbox` frame): one row per
+    # letter still waiting, each with its position. The daemon owns the queue, so
+    # this client keeps no copy of its own sends; `_inbox_announced` is only which
+    # request ids already got their "⏳ Queued" line, so a redraw says it once.
+    _inbox: list[dict] = []
+    _inbox_announced: set[str] = set()
 
     def _short_path(p: str) -> str:
         home = os.path.expanduser("~")
@@ -1517,7 +1518,7 @@ async def interactive(init_auto_evolve: bool = False, console=None):
             if _elapsed_task is not None:
                 _elapsed_task.cancel(); _elapsed_task = None
             busy = False  # pending request is lost
-            _queued_sends.clear()  # daemon drops the queue on disconnect (queued_cancelled)
+            _inbox.clear(); _inbox_announced.clear()
             # Every marker here names a question whose answer died with the
             # connection, and each is matched by session id alone — so a stale one
             # is not inert, it takes the *next* answer for that session. A fresh
@@ -1605,73 +1606,25 @@ async def interactive(init_auto_evolve: bool = False, console=None):
                     term.set_title(f"{session_title or session_id} @ {agent_name}")
                     term.render(); continue
 
-                # P1 queue-injection client side (daemon #655): messages sent
-                # while the session is busy are queued daemon-side and injected
-                # at the next round boundary. The TUI tracks them so a
-                # queued_requeue re-sends with the same request id.
-                if data.get("type") == "task_queued":
-                    # Daemon queued our task (session busy). The user row is
-                    # already shown; confirm the queue position.
-                    pos = data.get("position", 0)
-                    chat.add("system", f"⏳ Queued (position {pos}) — will run after the current turn.")
-                    chat.dirty = True; term.render()
-                    continue
-
-                if data.get("type") == "steer_committed":
-                    # Injected into the running turn — no longer needs requeue.
-                    # This is also the frame that carries the moment for a
-                    # message typed while the turn was running: its record has
-                    # two producers and this is the second one, so the live row
-                    # needs the same fill the `user_message` branch does
-                    # (finding on #1978). Without it the clock appeared only
-                    # after a reopen, which is the divergence the rant names.
-                    rid = data.get("request_id", "")
-                    if rid:
-                        _queued_sends[:] = [q for q in _queued_sends if q.get("id") != rid]
-                        if parked_user_rows.fill(rid, str(data.get("timestamp") or "")):
-                            chat.dirty = True
-                            _render_throttled()
-                    continue
-
-                if data.get("type") == "queued_requeue":
-                    # Turn ended with queued messages never injected — re-send
-                    # them through the normal path (the daemon lock is released
-                    # now). Rows were already added at the original submit, so
-                    # do NOT re-add them or double-count msg_count.
-                    ids = set(data.get("request_ids", []) or [])
-                    to_resend = [q for q in _queued_sends if q.get("id") in ids]
-                    _queued_sends.clear()
-                    if to_resend:
-                        was_busy = busy
-                        turn_ended_cancelled = False  # a new turn is this client's to show
-                        cancel_receipt_held = False   # and no earlier receipt is this turn's
-                        busy = True; need_new_assistant = True; stream_buffer = ""
-                        turn_running = True  # this turn is on screen from now on
-                        _request_start = time.time()
-                        _ensure_elapsed_timer()
-                        for i, q in enumerate(to_resend):
-                            rid = await conn.send_task(
-                                session_id=session_id, cwd=cwd, prompt=q["prompt"],
-                                images=q.get("images"), id=q["id"],
-                            )
-                            # Track every re-sent message the daemon will queue:
-                            # re-send #1 starts a new turn (busy=True above), so
-                            # re-sends #2+ arrive while busy and get queued
-                            # daemon-side (task_queued) — untracked they would be
-                            # silently lost at the next queued_requeue. Also
-                            # track all re-sends when a turn was already running
-                            # (multi-client). steer_committed removes ids that
-                            # get injected mid-turn, so the loop converges.
-                            if was_busy or i > 0:
-                                _queued_sends.append({"id": rid, "prompt": q["prompt"], "images": q.get("images")})
-                        chat.add("system", f"→ Re-sending {len(to_resend)} queued message(s).")
-                        chat.dirty = True; term.render()
-                    continue
-
-                if data.get("type") == "queued_cancelled":
-                    if _queued_sends:
-                        _queued_sends.clear()
+                if data.get("type") == "inbox":
+                    # The daemon's own drawing of the session's inbox, whole: every
+                    # letter still waiting, with its position. A row this client has
+                    # not announced yet gets its "⏳ Queued" line once; the queue is
+                    # what the daemon says, so nothing here re-sends or remembers a
+                    # queue of its own (host design 2026-12-24).
+                    _inbox[:] = [r for r in (data.get("queue") or []) if isinstance(r, dict)]
+                    live = {str(r.get("request_id") or "") for r in _inbox}
+                    _inbox_announced &= live
+                    fresh = [r for r in _inbox
+                             if str(r.get("request_id") or "") not in _inbox_announced]
+                    for r in fresh:
+                        _inbox_announced.add(str(r.get("request_id") or ""))
+                        chat.add("system", f"⏳ Queued (position {r.get('position', 0)}) — "
+                                           "will run after the current turn.")
+                    dropped = data.get("dropped") or 0
+                    if dropped:
                         chat.add("system", "⏹ Queued message(s) cancelled.")
+                    if fresh or dropped:
                         chat.dirty = True; term.render()
                     continue
 
@@ -3587,17 +3540,8 @@ async def interactive(init_auto_evolve: bool = False, console=None):
                     _last_center = "thinking..."
                     status.update(center=_last_center)
                     term.render()
-                    # Capture the pre-send busy state here, as the main submit
-                    # path does before ITS send: `was_busy` is this function's
-                    # own local (the assignment further down is what binds it),
-                    # so a read that does not follow one raises
-                    # UnboundLocalError — the /rant-with-agent path crashed
-                    # on every Enter (issue #1759).
-                    was_busy = busy
                     rid = await conn.send_task(session_id=session_id, cwd=cwd,
                                                prompt=hint, id=rid)
-                    if was_busy:
-                        _queued_sends.append({"id": rid, "prompt": hint, "images": None})
                     _rant_agent = None
                     status.update(center=server_id or "emrg")
                     inp.text = ""; inp.cursor = 0; inp.dirty = True; term.render()
@@ -3951,14 +3895,8 @@ Streaming
                     _last_center = "thinking..."
                     status.update(center=_last_center)
                     term.render()
-                    # Same capture as the other two send sites — `was_busy` is a
-                    # local of this function, so the read below needs a
-                    # preceding binding (issue #1759).
-                    was_busy = busy
                     rid = await conn.send_task(session_id=session_id, cwd=cwd,
                                                prompt=hint, id=rid)
-                    if was_busy:
-                        _queued_sends.append({"id": rid, "prompt": hint, "images": None})
                     inp.text = ""; inp.cursor = 0; inp.dirty = True; term.render()
                     return True
 
@@ -4127,11 +4065,9 @@ Streaming
                     inp.text = ""; inp.cursor = 0; inp.dirty = True; term.render()
                     return True
 
-                # P1 queue-injection (daemon #655): sending while busy no longer
-                # blocks — the daemon queues the task (task_queued) and injects
-                # it at the next round boundary, or re-sends via queued_requeue
-                # when the turn ends. Track the send for requeue.
-                was_busy = busy
+                # Sending while busy no longer blocks: the daemon takes the letter
+                # into the session's inbox and says so in an `inbox` frame, which is
+                # where this client learns its position.
 
                 turn_ended_cancelled = False  # a new turn is this client's to show
                 cancel_receipt_held = False   # and no earlier receipt is this turn's
@@ -4179,8 +4115,6 @@ Streaming
                                                 cwd=cwd, title=auto_title)
                 rid = await conn.send_task(session_id=session_id, cwd=cwd, prompt=text,
                                            images=images, id=rid)
-                if was_busy:
-                    _queued_sends.append({"id": rid, "prompt": text, "images": images})
                 logger.info("task sent, prompt_len=%d chars", len(text))
             inp.text = ""; inp.cursor = 0; inp.dirty = True; term.render(); return True
         if b == 0x1B and len(data) >= 2 and data[1] in (0x0D, 0x0A):

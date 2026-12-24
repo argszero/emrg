@@ -827,7 +827,7 @@ class DaemonConnection:
         """聊天发送：TaskRequest(type="task")。images 支持 /image 粘贴图。
 
         内部 json.dumps(req.to_dict(), ensure_ascii=False) 以 str 发送（不 .encode()）。
-        `id` 显式指定请求 id（P1 queue requeue 复用原 id 以匹配 queued_requeue）；
+        `id` 显式指定请求 id——客户端在 inbox 帧里靠它认出自己那一行；
         返回最终请求 id（未指定时为内部生成的 uuid）。
         """
         req = TaskRequest(session_id=session_id, cwd=cwd, prompt=prompt)

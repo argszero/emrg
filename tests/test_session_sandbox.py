@@ -166,13 +166,16 @@ def test_the_client_turn_path_resolves_the_tier_before_the_loop_starts():
 
     ``_inject_tool_arguments`` is shared with the scheduler's task turns and with
     the upgrade session, so a session lookup there would hand the task's own tier
-    to whichever session happened to be loaded. The client's read loop is the one
-    place that knows a turn is a client's, so the call belongs there — asserted
-    because a later refactor moving it back into the injection rule would leave
-    every other test in this file green.
+    to whichever session happened to be loaded. Every letter the read loop starts a
+    turn on becomes a request in ``_req_from_row``, and the resolution lives there —
+    asserted because a later refactor moving it back into the injection rule would
+    leave every other test in this file green.
     """
     loop_source = inspect.getsource(EmrgServer._handle_client)
-    assert "resolve_client_tier(session" in loop_source
+    # The read loop hands its row to `_req_from_row`; asserting only the second half
+    # would leave a loop that started a turn on an unresolved row green.
+    assert "_req_from_row(session" in loop_source
+    assert "resolve_client_tier(session" in inspect.getsource(EmrgServer._req_from_row)
 
     inject_source = inspect.getsource(EmrgServer._inject_tool_arguments)
     # A word-boundary test rather than a substring one. The rule is "the tier is
@@ -227,7 +230,7 @@ def test_the_injection_documents_every_argument_it_writes():
         "_parent_tools",
         "_parent_sandbox",
         "_this_session_id",  # the conversation a `session_model` call changes by
-        "_this_cwd",  # default, and the sender a `send_to_session` call reports
+        "_this_cwd",  # default, and the sender a `send_message` call reports
         "_session_id",  # who is asking: `write` refuses to replace content
         # this session was not shown (issue #2652)
     }

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   CMD_MENU_CLOSED,
-  clearQueued,
   collectImageFiles,
   declaredTypes,
   declaresImageOrFile,
@@ -9,19 +8,18 @@ import {
   menuForPrefix,
   menuForInput,
   menuNavigate,
-  partitionRequeue,
-  queueSend,
-  removeQueued,
   resolveSendImages,
-  steerCommitted,
   toSafeImageLabel,
-  trackAfterResend,
+  withdrawQueued,
 } from "./composer";
 
 /**
- * composer.test.ts — 补全菜单状态机 + P2 发送队列测试（Batch 2 remainder）。
- * 镜像 vanilla app.js：CommandMenu（480-526）/ keydown 导航（~1710-1735）/
- * queue-injection 协议（1450-1510，#655）。
+ * composer.test.ts — 补全菜单状态机 + 撤回排队消息的出口（Batch 2 remainder）。
+ * 镜像 vanilla app.js：CommandMenu（480-526）/ keydown 导航（~1710-1735）。
+ *
+ * 客户端不再记队列：`inbox` 帧整条重画（`daemonBridge.test.ts` 与
+ * `transcript.test.ts` 的 `setInbox` 用例），这里只留「请 daemon 撤掉一封」那一条
+ * 出口（`withdraw_message`，经 `emrg:cancelQueued` IPC）。
  */
 const identity = (k: string): string => k;
 
@@ -107,111 +105,6 @@ describe("menuNavigate", () => {
     const next = menuNavigate(m, 1);
     expect(next).not.toBe(m);
     expect(m.index).toBe(0);
-  });
-});
-
-describe("queueSend / steerCommitted (P2 queue-injection)", () => {
-  it("queues a send when the session has no queue yet", () => {
-    const q = new Map();
-    queueSend(q, "s1", { requestId: "r1", text: "hi" });
-    expect(q.get("s1")).toEqual([{ requestId: "r1", text: "hi" }]);
-  });
-
-  it("appends to an existing session queue", () => {
-    const q = new Map();
-    queueSend(q, "s1", { requestId: "r1", text: "a" });
-    queueSend(q, "s1", { requestId: "r2", text: "b" });
-    expect(q.get("s1").map((e: { requestId: string }) => e.requestId)).toEqual(["r1", "r2"]);
-  });
-
-  it("keeps sessions isolated", () => {
-    const q = new Map();
-    queueSend(q, "s1", { requestId: "r1", text: "a" });
-    queueSend(q, "s2", { requestId: "r2", text: "b" });
-    expect(q.get("s2")).toEqual([{ requestId: "r2", text: "b" }]);
-  });
-
-  it("steer_committed removes the injected requestId and drops the key when empty", () => {
-    const q = new Map();
-    queueSend(q, "s1", { requestId: "r1", text: "a" });
-    steerCommitted(q, "s1", "r1");
-    expect(q.has("s1")).toBe(false);
-  });
-
-  it("steer_committed leaves other pending entries intact", () => {
-    const q = new Map();
-    queueSend(q, "s1", { requestId: "r1", text: "a" });
-    queueSend(q, "s1", { requestId: "r2", text: "b" });
-    steerCommitted(q, "s1", "r1");
-    expect(q.get("s1").map((e: { requestId: string }) => e.requestId)).toEqual(["r2"]);
-  });
-
-  it("steer_committed for an unknown requestId is a no-op", () => {
-    const q = new Map();
-    queueSend(q, "s1", { requestId: "r1", text: "a" });
-    steerCommitted(q, "s1", "nope");
-    expect(q.get("s1").length).toBe(1);
-  });
-});
-
-describe("partitionRequeue / trackAfterResend (queued_requeue)", () => {
-  it("splits by the daemon-returned request_ids", () => {
-    const q = new Map();
-    queueSend(q, "s1", { requestId: "r1", text: "a" });
-    queueSend(q, "s1", { requestId: "r2", text: "b" });
-    queueSend(q, "s1", { requestId: "r3", text: "c" });
-    const { toResend, remaining } = partitionRequeue(q, "s1", ["r1", "r3"]);
-    expect(toResend.map((e) => e.requestId)).toEqual(["r1", "r3"]);
-    expect(remaining.map((e) => e.requestId)).toEqual(["r2"]);
-  });
-
-  it("empty request_ids → nothing to resend, all remain", () => {
-    const q = new Map();
-    queueSend(q, "s1", { requestId: "r1", text: "a" });
-    const { toResend, remaining } = partitionRequeue(q, "s1", []);
-    expect(toResend).toEqual([]);
-    expect(remaining.length).toBe(1);
-  });
-
-  it("missing session → empty split (daemon queue already dropped)", () => {
-    const { toResend, remaining } = partitionRequeue(new Map(), "s1", ["r1"]);
-    expect(toResend).toEqual([]);
-    expect(remaining).toEqual([]);
-  });
-
-  it("trackAfterResend re-tracks when wasBusy (P2 #695 fix: first resend opens a new round)", () => {
-    // 单客户端：首条重发开启新回合 → 必须重新入队，下个 queued_requeue 才能找到
-    const remaining = [{ requestId: "r3", text: "c" }];
-    const toResend = [
-      { requestId: "r1", text: "a" },
-      { requestId: "r2", text: "b" },
-    ];
-    const out = trackAfterResend(remaining, toResend, true);
-    expect(out.map((e) => e.requestId)).toEqual(["r3", "r1", "r2"]);
-  });
-
-  it("trackAfterResend re-tracks subsequent items even when not busy (i>0)", () => {
-    // wasBusy=false：首条（i=0）不再跟踪（若被注入则移除；未注入则静默丢），M2+ 必须跟踪
-    const out = trackAfterResend([], [{ requestId: "r1", text: "a" }, { requestId: "r2", text: "b" }], false);
-    expect(out.map((e) => e.requestId)).toEqual(["r2"]);
-  });
-
-  it("trackAfterResend without wasBusy and single item → nothing re-tracked", () => {
-    const out = trackAfterResend([], [{ requestId: "r1", text: "a" }], false);
-    expect(out).toEqual([]);
-  });
-});
-
-describe("clearQueued", () => {
-  it("drops the whole queue and reports existence (queued_cancelled)", () => {
-    const q = new Map();
-    queueSend(q, "s1", { requestId: "r1", text: "a" });
-    expect(clearQueued(q, "s1")).toBe(true);
-    expect(q.has("s1")).toBe(false);
-  });
-
-  it("returns false when nothing queued for the session", () => {
-    expect(clearQueued(new Map(), "s1")).toBe(false);
   });
 });
 
@@ -351,30 +244,31 @@ describe("declaredTypes / declaresImageOrFile — 「声明了却没取到」要
 });
 
 /**
- * 撤掉**一条**排队消息（issue #3204）：此前只能整队丢弃，所以界面上也没有删除控件
- * —— 一个发不出协议消息的按钮，按下去什么都不会发生。
+ * 撤掉**一条**排队消息（issue #3204）：客户端不再记队列，这一条出口只做两件事 ——
+ * 本地立刻撤掉那一行的标记（不等一个往返），再请 daemon 用 `withdraw_message` 撤。
  */
-describe("removeQueued", () => {
-  it("只摘掉点名的那一条，别的不动", () => {
-    const q = new Map<string, Array<{ requestId: string; text: string }>>();
-    queueSend(q, "s1", { requestId: "r1", text: "a" });
-    queueSend(q, "s1", { requestId: "r2", text: "b" });
-    expect(removeQueued(q, "s1", "r1")).toBe(true);
-    expect((q.get("s1") ?? []).map((e) => e.requestId)).toEqual(["r2"]);
+describe("withdrawQueued", () => {
+  it("先撤本地标记，再请 daemon 撤（sessionId + requestId）", async () => {
+    const calls: Array<{ rid: string; position: number | null; sid?: string | null }> = [];
+    const sent: Array<{ sessionId: string | null; requestId: string }> = [];
+    await withdrawQueued(
+      { setQueuedPosition: (rid, position, sid) => { calls.push({ rid, position, sid }); } },
+      "s1",
+      "r2",
+      async (payload) => { sent.push(payload); },
+    );
+    expect(calls).toEqual([{ rid: "r2", position: null, sid: "s1" }]);
+    expect(sent).toEqual([{ sessionId: "s1", requestId: "r2" }]);
   });
 
-  it("摘掉最后一条时连键一起删（不留一个空数组冒充「还有队列」）", () => {
-    const q = new Map();
-    queueSend(q, "s1", { requestId: "r1", text: "a" });
-    expect(removeQueued(q, "s1", "r1")).toBe(true);
-    expect(q.has("s1")).toBe(false);
-  });
-
-  it("没有这个 id / 没有这个会话时返回 false —— 那不是错误", () => {
-    const q = new Map();
-    queueSend(q, "s1", { requestId: "r1", text: "a" });
-    expect(removeQueued(q, "s1", "nope")).toBe(false);
-    expect(removeQueued(q, "other", "r1")).toBe(false);
-    expect(removeQueued(new Map(), "s1", "r1")).toBe(false);
+  it("daemon 没撤成（IPC 抛错）时本地标记照样已撤，不把错抛给调用方", async () => {
+    const calls: Array<{ rid: string; position: number | null }> = [];
+    await expect(withdrawQueued(
+      { setQueuedPosition: (rid, position) => { calls.push({ rid, position }); } },
+      "s1",
+      "r2",
+      async () => { throw new Error("disconnected"); },
+    )).resolves.toBeUndefined();
+    expect(calls).toEqual([{ rid: "r2", position: null }]);
   });
 });

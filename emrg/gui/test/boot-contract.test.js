@@ -197,7 +197,7 @@ function handlerArrow(source, channel) {
   // handler that takes the IPC event and a payload spells `async (_e, payload) => {`, and a
   // search for `async () => {` simply finds nothing there — `emrg:saveSettings` is that shape,
   // which is what made this helper read the parameter list instead of assuming it is empty. The
-  // walk also survives a destructured parameter (`cancel_queued` takes one), because the first
+  // walk also survives a destructured parameter (`withdraw_message`'s handler takes one), because the first
   // `{` after the closing paren is the body whatever the parameters held.
   let parens = 0;
   let i = source.indexOf("(", start);

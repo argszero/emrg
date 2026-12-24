@@ -118,7 +118,7 @@ def test_no_other_frame_earns_the_line():
     """
     for frame in (
         {"type": "done", "session_id": "s1"},
-        {"type": "queued_cancelled", "session_id": "s1"},
+        {"type": "inbox", "session_id": "s1", "queue": [], "dropped": 1},
         {"type": "turn_start", "session_id": "s1"},
         {"session_id": "s1"},
     ):

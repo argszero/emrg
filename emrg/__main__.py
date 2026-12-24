@@ -117,7 +117,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # emrg send — deliver a message into a session by id
     #
-    # The same delivery the `send_to_session` tool makes, reached from a shell
+    # The same delivery the `send_message` tool makes, reached from a shell
     # instead of from a conversation (host request, 2026-12-14). That is also the
     # whole of the cross-machine route: `ssh <host> emrg send --session <id> "…"`
     # runs this command against the daemon on the machine the session lives on.
