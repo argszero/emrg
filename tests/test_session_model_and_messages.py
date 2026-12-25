@@ -29,6 +29,8 @@ fixture.
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import asyncio
 import json
 import tempfile
@@ -374,12 +376,13 @@ def test_a_delivered_message_runs_in_the_target_session(tmp_path, monkeypatch):
     assert user, f"the delivered message was never recorded in the target session: {records}"
     assert "what is the status?" in user[-1]["content"]
     sender = session_address("u_1", "m_1", aid, "s_source")
-    assert user[-1]["content"].startswith(
-        f"[message from {sender} — a different conversation, which cannot see this one]"
-    ), (
+    head = user[-1]["content"].split("\n\n", 1)[0]
+    assert head.startswith(f"[message from {sender}, sent "), (
         "the target's model must be told this is another conversation's message, or "
         f"it answers a stranger as if it were its own host: {user[-1]['content']}"
     )
+    assert head.endswith(" — a different conversation, which cannot see this one]"), head
+    assert "what is the status?" in user[-1]["content"].split("\n\n", 1)[1]
     assert server._last_assistant_text(started["session"]) == "the target answered"
 
 
@@ -443,10 +446,27 @@ def test_a_message_with_no_sender_claims_none(tmp_path, monkeypatch):
         "unknown session' is a claim with no evidence behind it"
     )
     marked = server._delivered_prompt("hi", "s_src")
-    assert marked.startswith(
-        "[message from s_src — a different conversation, which cannot see this one]"
-    ), marked
+    head = marked.split("\n\n", 1)[0]
+    assert head.startswith("[message from s_src, sent "), marked
+    assert head.endswith(" — a different conversation, which cannot see this one]"), marked
     assert marked.endswith("hi")
+
+
+def test_a_delivered_message_dates_its_slot_and_its_arrival(tmp_path, monkeypatch):
+    """The line names the moment it was meant to be sent and the moment it arrived.
+
+    Both are written at delivery and stay put: a scheduled message delivered late reads
+    as late because the two times differ, and no other word is needed.
+    """
+    sent = datetime(2026, 12, 25, 20, 0)
+    arrived = datetime(2026, 12, 26, 9, 5)
+
+    marked = EmrgServer._delivered_prompt("报告好了", "s_src", sent=sent, now=arrived)
+
+    assert marked == (
+        "[message from s_src, sent 2026-12-25 20:00, now 2026-12-26 09:05 — a different "
+        "conversation, which cannot see this one]\n\n报告好了"
+    ), marked
 
 
 # ── 6. the two tools ───────────────────────────────────────────────────────

@@ -18,6 +18,7 @@ from emrg.session import (
     _validate_tool_messages,
     generate_session_id,
     last_n_messages,
+    records_to_messages,
     session_dir,
 )
 
@@ -1444,7 +1445,11 @@ class TestSessionGetMessagesForLLM:
 
         result = session.get_messages_for_llm()
         assert len(result) == 2
-        assert result[0] == {"role": "user", "content": "hello"}
+        stamp = session._read_history()[0]["timestamp"]
+        assert result[0] == {
+            "role": "user",
+            "content": f"[{datetime.fromisoformat(stamp).strftime('%Y-%m-%d %H:%M')}] hello",
+        }, result[0]
         assert result[1] == {"role": "assistant", "content": "hi"}
 
     def test_summary_converted_to_user_message(self, tmp_path):
@@ -1975,3 +1980,68 @@ def test_the_rotation_keeps_the_newest_backups_whatever_the_starting_state(
         f"{live.name}.{number}": generation
         for number, generation in expected.items()
     }
+
+
+class TestAUserMessageCarriesTheTimeItWasTyped:
+    """The host's own words reach a model stamped with the moment it typed them.
+
+    A conversation runs for days and the model reads its whole history each round, so
+    without the stamp a message typed yesterday reads as if it had just been said. The
+    record keeps its own text — the client's bubble is what the host typed.
+    """
+
+    def test_the_model_reads_the_instant_before_the_text(self):
+        records = [{
+            "type": "message", "role": "user", "content": "把那个按钮改成蓝色",
+            "timestamp": "2026-12-25T18:04:37.123456",
+        }]
+
+        assert records_to_messages(records) == [{
+            "role": "user", "content": "[2026-12-25 18:04] 把那个按钮改成蓝色",
+        }]
+
+    def test_the_record_keeps_its_own_text(self):
+        record = {
+            "type": "message", "role": "user", "content": "把那个按钮改成蓝色",
+            "timestamp": "2026-12-25T18:04:37.123456",
+        }
+
+        records_to_messages([record])
+
+        assert record["content"] == "把那个按钮改成蓝色"
+
+    def test_an_assistant_message_is_not_stamped(self):
+        records = [{
+            "type": "message", "role": "assistant", "content": "改好了",
+            "timestamp": "2026-12-25T18:05:00",
+        }]
+
+        assert records_to_messages(records) == [{"role": "assistant", "content": "改好了"}]
+
+    def test_a_delivered_message_keeps_the_line_it_arrived_with(self):
+        """Another conversation's letter already names its own two times."""
+        delivered = "[message from s_src, sent 2026-12-25 20:00, now 2026-12-25 20:00 — a different conversation, which cannot see this one]\n\nhello"
+        records = [{
+            "type": "message", "role": "user", "content": delivered,
+            "timestamp": "2026-12-25T20:00:01",
+        }]
+
+        assert records_to_messages(records) == [{"role": "user", "content": delivered}]
+
+    def test_a_record_with_no_readable_timestamp_is_left_alone(self):
+        for timestamp in (None, "", "not a time"):
+            records = [{"type": "message", "role": "user", "content": "hello"}]
+            if timestamp is not None:
+                records[0]["timestamp"] = timestamp
+
+            assert records_to_messages(records) == [{"role": "user", "content": "hello"}], (
+                f"a stamp was invented from {timestamp!r}"
+            )
+
+    def test_an_empty_user_message_is_not_turned_into_a_timestamp(self):
+        records = [{
+            "type": "message", "role": "user", "content": "",
+            "timestamp": "2026-12-25T18:04:37",
+        }]
+
+        assert records_to_messages(records) == [{"role": "user", "content": ""}]

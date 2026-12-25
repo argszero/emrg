@@ -124,6 +124,7 @@ from emrg.session import (
     records_to_messages,
     session_dir,
     session_id_refusal_reason,
+    stamped_user_text,
 )
 
 
@@ -5396,12 +5397,15 @@ class EmrgServer:
                 if images:
                     record["images"] = images
                 session.append_message(record)
-            messages.append({
-                "role": "user",
-                "content": self._build_user_content(
-                    content, images, self._active_choice().vision
-                ),
-            })
+            body = self._build_user_content(
+                content, images, self._active_choice().vision
+            )
+            if not images:
+                # The stamp the rebuild reads off the record goes on the live text too:
+                # an injected message whose live text differed from the rebuild's would
+                # break the prompt cache at this message (issue #2311).
+                body = stamped_user_text(body, stamp)
+            messages.append({"role": "user", "content": body})
             # Delivery's second step: re-read the file now, remove this row, write it
             # back — a snapshot read before the broadcast below would drop a letter
             # that arrived meanwhile.
@@ -6119,6 +6123,11 @@ class EmrgServer:
             await self._broadcast_inbox(session)
 
         user_content = self._build_user_content(req.prompt, req.images, self._active_choice().vision)
+        if not req.images:
+            # The same stamp a later rebuild reads off the record goes on the live text
+            # here: a request whose user message differs from the one the rebuild makes
+            # breaks the prompt cache at exactly this message (issue #2311).
+            user_content = stamped_user_text(user_content, user_stamp)
         messages: list[dict] = [
             {"role": "system", "content": system_prompt},
             *history_messages,
@@ -9629,19 +9638,31 @@ class EmrgServer:
     # ── Session mailbox: addresses, delivery, recall (host request, 2026-12-24) ──
 
     @staticmethod
-    def _delivered_prompt(prompt: str, source: str) -> str:
-        """A delivered message, marked with the address it came from.
+    def _delivered_prompt(
+        prompt: str, source: str, *,
+        sent: Optional[datetime] = None, now: Optional[datetime] = None,
+    ) -> str:
+        """A delivered message, marked with the address it came from and two times.
 
         The marker is one line, and it is there because the target's model would
         otherwise read a stranger's text as its own host's words — and answer it in
         a conversation that host is reading. An empty ``source`` is a caller that
         named none, and then nothing is claimed.
+
+        ``sent`` is the moment the message was meant to be sent — the send itself for
+        an immediate one, the original slot for a scheduled message delivered late —
+        and ``now`` the moment it was written into the inbox. Both are fixed when the
+        letter is written, so every later round reads the same line; a late delivery
+        carries no other word for it, because the two times say so by themselves.
         """
         if not source:
             return prompt
+        arrival = now or datetime.now().astimezone()
+        slot = sent or arrival
         return (
-            f"[message from {source} — a different conversation, which cannot see "
-            f"this one]\n\n{prompt}"
+            f"[message from {source}, sent {slot.strftime('%Y-%m-%d %H:%M')}, "
+            f"now {arrival.strftime('%Y-%m-%d %H:%M')} — a different conversation, "
+            f"which cannot see this one]\n\n{prompt}"
         )
 
     def _mail_locate(self, address_text: str) -> dict:
@@ -9695,7 +9716,7 @@ class EmrgServer:
 
     async def _mail_remote(
         self, kind: str, *, recipient: str, sender: str, request_id: str,
-        prompt: str = "", wait_s: int = 0,
+        prompt: str = "", wait_s: int = 0, sent: Optional[datetime] = None,
     ) -> dict:
         """Send one ``mail`` frame over the account's link and wait for its result."""
         link = self._relay
@@ -9714,6 +9735,8 @@ class EmrgServer:
         if kind != "recall":
             frame["prompt"] = prompt
             frame["wait_s"] = int(wait_s)
+        if sent is not None:
+            frame["sent"] = sent.isoformat()
         result = await link.send_mail(frame)
         if result is None:
             return {"error": (
@@ -9724,16 +9747,26 @@ class EmrgServer:
             return {"error": str(result.get("error") or "the other machine refused")}
         return {"text": str(result.get("answer") or "ok")}
 
-    async def _mail_send(self, recipient_text: str, prompt: str, *, sender: str) -> dict:
-        """send_message: one letter into the inbox, untouched — no wake."""
+    async def _mail_send(
+        self, recipient_text: str, prompt: str, *, sender: str,
+        sent: Optional[datetime] = None,
+    ) -> dict:
+        """send_message: one raw letter into the inbox, untouched — no wake.
+
+        ``prompt`` is the letter as its writer wrote it. The address line is added here,
+        on the machine that writes the row, so a letter that crosses machines is marked
+        once and dated by the clock of the machine it arrives at. ``sent`` is the moment
+        the letter was meant to be sent (see ``_delivered_prompt``).
+        """
         target = self._mail_locate(recipient_text)
         if "error" in target:
             return {"error": target["error"]}
         request_id = new_task_id()
+        slot = sent or datetime.now().astimezone()
         if target.get("remote"):
             out = await self._mail_remote(
                 "send", recipient=recipient_text, sender=sender,
-                request_id=request_id, prompt=self._delivered_prompt(prompt, sender),
+                request_id=request_id, prompt=prompt, sent=slot,
             )
             if "error" in out:
                 return out
@@ -9742,7 +9775,7 @@ class EmrgServer:
         try:
             self._inbox_offer(
                 session, request_id=request_id,
-                prompt=self._delivered_prompt(prompt, sender),
+                prompt=self._delivered_prompt(prompt, sender, sent=slot),
                 sender=sender, recipient=recipient_text, wake=False,
             )
         except (
@@ -9870,8 +9903,15 @@ class EmrgServer:
             await reply(False, error="this machine does not own that address")
             return
         if kind == "send":
+            raw_sent = frame.get("sent")
+            sent: Optional[datetime] = None
+            if isinstance(raw_sent, str) and raw_sent:
+                try:
+                    sent = datetime.fromisoformat(raw_sent)
+                except ValueError:
+                    sent = None
             out = await self._mail_send(
-                recipient, str(frame.get("prompt") or ""), sender=sender,
+                recipient, str(frame.get("prompt") or ""), sender=sender, sent=sent,
             )
         elif kind == "touch":
             wait_s = frame.get("wait_s") or 0

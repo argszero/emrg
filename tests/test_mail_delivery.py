@@ -11,8 +11,10 @@ Four facts, each read off the inbox file and the target's history rather than of
 * `recall_message` takes back an unread letter, and a delivered one cannot be recalled.
 
 The delivered prompt carries the sender's address line
-(``[message from <address> — a different conversation, which cannot see this one]``):
-the target's model would otherwise read a stranger's text as its own host's words.
+(``[message from <address>, sent <slot>, now <arrival> — a different conversation,
+which cannot see this one]``): the target's model would otherwise read a stranger's
+text as its own host's words, and the two times are what make a late delivery read as
+late rather than as fresh.
 
 No daemon is started, stopped or restarted: the runners are called directly, the LLM is
 a stub, and the key file, the agent register and the session index live under `tmp_path`.
@@ -21,6 +23,7 @@ a stub, and the key file, the agent register and the session index live under `t
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 from emrg.address import session_address
@@ -38,7 +41,12 @@ MID = "m_machine"
 CALLER = "s_caller"
 TARGET = "s_target"
 
-MARKER = "[message from {sender} — a different conversation, which cannot see this one]"
+#: The address line, matched rather than spelled: the two times come off the clock.
+MARKER = re.compile(
+    r"^\[message from (?P<sender>\S+), sent \d{4}-\d{2}-\d{2} \d{2}:\d{2}, "
+    r"now \d{4}-\d{2}-\d{2} \d{2}:\d{2} — a different conversation, which cannot see "
+    r"this one\]$"
+)
 
 
 def _answer(server: EmrgServer, text: str) -> None:
@@ -146,10 +154,14 @@ def test_the_stored_prompt_carries_the_senders_address_line(tmp_path, monkeypatc
     _send(server, target, tmp_path, message="hello there")
 
     prompt = _rows(tmp_path)[0]["prompt"]
-    assert prompt == f"{MARKER.format(sender=caller)}\n\nhello there", (
+    head, _, body = prompt.partition("\n\n")
+    assert body == "hello there", f"the letter's own text changed: {prompt!r}"
+    match = MARKER.match(head)
+    assert match is not None, (
         "the target's model would read a stranger's text as its own host's words: "
         f"{prompt!r}"
     )
+    assert match.group("sender") == caller, f"the line names {match.group('sender')}"
 
 
 def test_a_second_send_is_a_second_row(tmp_path, monkeypatch):
@@ -190,7 +202,9 @@ def test_touch_session_marks_and_starts_a_turn_when_the_target_is_idle(
     user = [r for r in _history(tmp_path) if r.get("role") == "user"]
     assert user, f"the letter never reached the target's history: {_history(tmp_path)}"
     assert user[-1]["request_id"] == letter["request_id"]
-    assert MARKER.format(sender=caller) in user[-1]["content"], (
+    head = user[-1]["content"].split("\n\n", 1)[0]
+    match = MARKER.match(head)
+    assert match is not None and match.group("sender") == caller, (
         "the delivered prompt does not name its sender: "
         f"{user[-1]['content']!r}"
     )

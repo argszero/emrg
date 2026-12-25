@@ -184,6 +184,28 @@ def records_since(records: list[dict], since: str) -> list[dict]:
     return kept
 
 
+def stamped_user_text(content: object, timestamp: object) -> object:
+    """A user message's text with the instant it was typed, as ``[2026-12-25 18:04] ``.
+
+    A conversation runs for days and the model reads its whole history every round, so
+    without a stamp a message typed yesterday reads as if the host had just said it. The
+    record's own ``content`` is untouched: the client's bubble still shows what was typed.
+
+    Only a ``message`` record with role ``user`` is stamped, and a delivered message —
+    one whose text starts with the address line ``_delivered_prompt`` writes — is left
+    alone, because that line already names both its times. A record with no readable
+    timestamp is left alone too: a stamp that cannot be measured is not invented.
+    """
+    if not isinstance(content, str) or not content:
+        return content
+    if content.startswith("[message from "):
+        return content
+    at = _parse_instant(timestamp)
+    if at is None:
+        return content
+    return f"[{at.strftime('%Y-%m-%d %H:%M')}] {content}"
+
+
 def records_to_messages(records: list[dict]) -> list[dict]:
     """Convert stored history records to OpenAI-compatible messages.
 
@@ -205,6 +227,8 @@ def records_to_messages(records: list[dict]) -> list[dict]:
 
         if r.get("type") == "message":
             msg: dict = {"role": r["role"], "content": r.get("content")}
+            if r["role"] == "user":
+                msg["content"] = stamped_user_text(msg["content"], r.get("timestamp"))
 
             # Check for embedded tool_calls (current format)
             embedded_tc = r.get("tool_calls")
