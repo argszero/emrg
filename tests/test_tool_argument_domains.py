@@ -48,6 +48,7 @@ from emrg.tools import (
     mail_tool,
     pwsh_tool_v2,
     read_tool,
+    scheduled_tool,
     session_model_tool,
     subagent_tool,
     submit_rant_tool,
@@ -417,6 +418,11 @@ TOOL_SET = [
     mail_tool.TouchSessionTool(lambda **kwargs: None),
     mail_tool.RecallMessageTool(lambda **kwargs: None),
     session_model_tool.SessionModelTool(lambda **kwargs: None),
+    # The three scheduled-message tools: the same no-op runner, for the same
+    # reason — only `definition()` is read, and the roster has to be the daemon's.
+    scheduled_tool.ScheduleMessageTool(lambda **kwargs: None),
+    scheduled_tool.ListScheduledTool(lambda **kwargs: None),
+    scheduled_tool.CancelScheduledTool(lambda **kwargs: None),
     life_tools.GetAgentLifeTool(),
     life_tools.SetAgentLifeTool(),
 ]

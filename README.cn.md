@@ -203,7 +203,7 @@ headers = { Authorization = "Bearer …" }
 |  | Claude Code | Codex | DeepSeek Harness | **EMRG** | **Grok Bot** |
 |---|---|---|---|---|---|
 | AI 驱动编程 | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 工具调用 (`bash`/`pwsh`、`read`、`write`、`edit`、`glob`、`grep`、`submit_rant`、`subagent`、`send_message`/`touch_session`/`recall_message`、`session_model`、`get_agent_life`、`set_agent_life`) | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 工具调用 (`bash`/`pwsh`、`read`、`write`、`edit`、`glob`、`grep`、`submit_rant`、`subagent`、`send_message`/`touch_session`/`recall_message`、`session_model`、`schedule_message`/`list_scheduled`/`cancel_scheduled`、`get_agent_life`、`set_agent_life`) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 会话记忆与上下文 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `/` 命令自动补全 | ✅ | ✅ | ✅ | ✅ | ~ *@ mention 建议 + 命令面板* |
 | ESC 中断 | ✅ | ✅ | — | ✅ | ✅ |

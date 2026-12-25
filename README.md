@@ -205,7 +205,7 @@ A server that publishes a new tool mid-session is picked up without restarting t
 |  | Claude Code | Codex | DeepSeek Harness | **EMRG** | **Grok Bot** |
 |---|---|---|---|---|---|
 | AI-powered coding | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Tool-calling (`bash`/`pwsh`, `read`, `write`, `edit`, `glob`, `grep`, `submit_rant`, `subagent`, `send_message`/`touch_session`/`recall_message`, `session_model`, `get_agent_life`, `set_agent_life`) | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Tool-calling (`bash`/`pwsh`, `read`, `write`, `edit`, `glob`, `grep`, `submit_rant`, `subagent`, `send_message`/`touch_session`/`recall_message`, `session_model`, `schedule_message`/`list_scheduled`/`cancel_scheduled`, `get_agent_life`, `set_agent_life`) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Session memory & context | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `/` command autocomplete | ✅ | ✅ | ✅ | ✅ | ~ *@ mention + command palette* |
 | ESC interrupt | ✅ | ✅ | — | ✅ | ✅ |
