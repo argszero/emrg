@@ -25,6 +25,7 @@ import {
   closeOthers,
   closeTab,
   closeToTheRight,
+  fileKey,
   moveTab,
   openFile,
   pinTab,
@@ -373,9 +374,10 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     y: number;
   } | null>(null);
   const tabMenuRef = useRef<HTMLDivElement | null>(null);
-  // Browser mode: the one path whose tab shows the page rather than its source. One path and
-  // not a set, because the main process owns a single view — two tabs cannot both be the
-  // page. `null` therefore means every tab is showing source.
+  // Browser mode: the one tab that shows the page rather than its source, named by its id —
+  // the path alone would hand the mode to another machine's file of the same name. One tab
+  // and not a set, because the main process owns a single view — two tabs cannot both be
+  // the page. `null` therefore means every tab is showing source.
   const [browserPath, setBrowserPath] = useState<string | null>(null);
   // The address bar's text, and why its last attempt failed — `empty`, `scheme` or `invalid`
   // in the policy module's own vocabulary.
@@ -405,11 +407,6 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   // than in the editor because the editor is what unmounts: this map is the thing that has
   // to outlive the very event it exists for.
   const editorStates = useRef<Map<string, CodeMirrorState>>(new Map());
-  // Which paths the panel has already asked about. A ref, not state, on purpose: as state
-  // it would be a dependency of the load effect, so the effect would re-run the moment the
-  // request was recorded, tear down the closure waiting on the answer, and the answer
-  // would arrive into a dead scope — the panel then loads forever.
-  const asked = useRef<Set<string>>(new Set());
   // Where each tab was scrolled to when it was last left, keyed by tab id, so two tabs on
   // different files keep their own place.
   const scrollByTab = useRef<Map<string, number>>(new Map());
@@ -463,17 +460,31 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
 
   const activeFile = state.tabs.find((tab) => tab.id === state.active) ?? null;
   // Which machine a path's tab belongs to. Every read below asks it, so a file opened out of
-  // another machine's tree is read there rather than at a same-named path on this one.
+  // another machine's tree is read there rather than at a same-named path on this one. The
+  // active tab answers first: two machines can hold one absolute path, and what the panel is
+  // showing is the active tab's file — not whichever of the two was opened first.
   const originOf = useCallback(
-    (path: string): string | null => state.tabs.find((tab) => tab.path === path)?.origin ?? null,
+    (path: string): string | null => {
+      const active = state.tabs.find((tab) => tab.id === state.active);
+      if (active && active.path === path) return active.origin;
+      return state.tabs.find((tab) => tab.path === path)?.origin ?? null;
+    },
+    [state.tabs, state.active],
+  );
+  // The key one file's state is kept under: the tab's own id, which carries its machine. A
+  // key of the path alone let one machine's text answer for the other's file.
+  const keyOf = useCallback((path: string): string => fileKey(path, originOf(path)), [originOf]);
+  // The path a tab shows, for the callers that hold the tab id the state is keyed by.
+  const pathOf = useCallback(
+    (id: string): string => state.tabs.find((tab) => tab.id === id)?.path ?? id,
     [state.tabs],
   );
   const display = useMemo(() => prefs.current.get(sid), [sid, prefsTick]);
 
   /** The text this path's editor shows: the buffer if it has one, else the snapshot. */
   const textFor = useCallback(
-    (path: string): string => buffers[path] ?? docs[path]?.content?.content ?? "",
-    [buffers, docs],
+    (path: string): string => buffers[keyOf(path)] ?? docs[keyOf(path)]?.content?.content ?? "",
+    [buffers, docs, keyOf],
   );
 
   /**
@@ -486,14 +497,14 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
    */
   const isDirty = useCallback(
     (path: string): boolean => {
-      const snapshot = docs[path]?.content?.content;
-      const buffer = buffers[path];
+      const snapshot = docs[keyOf(path)]?.content?.content;
+      const buffer = buffers[keyOf(path)];
       return buffer !== undefined && snapshot !== undefined && buffer !== snapshot;
     },
-    [buffers, docs],
+    [buffers, docs, keyOf],
   );
 
-  const activeSnapshot = activeFile ? docs[activeFile.path] : undefined;
+  const activeSnapshot = activeFile ? docs[keyOf(activeFile.path)] : undefined;
   // Host, 2026-12-18: which preview this file gets, decided by its extension before any read.
   // `text` is the text editor below; anything else is handed whole to its own parser.
   const previewKind = activeFile ? previewKindOf(activeFile.path) : "text";
@@ -503,8 +514,12 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   const activeLanguage = useMemo(() => languageFor(activeFile?.path ?? ""), [activeFile?.path]);
   // Whether this tab is showing its page, and whether it could: only a page has a second way
   // to be read, so only a page gets a mode.
-  const browserOn = activeFile !== null && browserPath === activeFile.path;
-  const canBrowse = activeFile !== null && isHtmlPath(activeFile.path);
+  const browserOn = activeFile !== null && browserPath === activeFile.id;
+  // A page on another machine has no second way to be read: the native view shows this
+  // computer's files and cannot reach that machine's bytes, so the toggle would offer a mode
+  // that can only fail.
+  const canBrowse =
+    activeFile !== null && activeFile.origin === null && isHtmlPath(activeFile.path);
 
   // ── annotation mode (host 2026-12-12T13:55) ──────────────────────────────────
   //
@@ -518,7 +533,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     // A big file is read a window at a time, and a note saying "line 3" about a page starting at
     // line 4000 would send the reader to the wrong place. The offset the mark is painted at is
     // still the page's, because that is the document this editor is holding.
-    const startLine = docs[activeFile.path]?.startLine ?? 1;
+    const startLine = docs[keyOf(activeFile.path)]?.startLine ?? 1;
     return {
       path: activeFile.path,
       from: report.from,
@@ -691,19 +706,19 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
           /* an unmeasurable probe is not a change, and not a load failure either */
         }
       }
-      setDocs((prev) => ({ ...prev, [path]: { content, stamp, reason, startLine } }));
-      if (content) setBuffers((prev) => ({ ...prev, [path]: content.content }));
+      setDocs((prev) => ({ ...prev, [keyOf(path)]: { content, stamp, reason, startLine } }));
+      if (content) setBuffers((prev) => ({ ...prev, [keyOf(path)]: content.content }));
     },
-    [statFile, originOf],
+    [statFile, originOf, keyOf],
   );
 
-  // Read the active file once per path. The panel asks the daemon rather than reading
-  // anything itself: the daemon owns the file system, exactly as it does for the trees.
+  // Read the active file whenever it becomes active — nothing is kept as "already read", so a
+  // file edited outside the panel is what the tab shows the moment the host looks at it
+  // (host, 2026-12-25). The panel asks the daemon rather than reading anything itself: the
+  // daemon owns the file system, exactly as it does for the trees.
   useEffect(() => {
     if (!activeFile) return;
     const path = activeFile.path;
-    if (asked.current.has(path)) return;
-    asked.current.add(path);
     // A document (PDF / sheet / Office) is read as whole bytes by the preview body, not
     // paged as text here: `read_file` would answer a binary with an empty content.
     if (previewKindOf(path) !== "text") return;
@@ -712,7 +727,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     if (!loadFile) {
       setDocs((prev) => ({
         ...prev,
-        [path]: { content: null, stamp: { mtime: null, size: null }, startLine: 1 },
+        [keyOf(path)]: { content: null, stamp: { mtime: null, size: null }, startLine: 1 },
       }));
       return;
     }
@@ -735,19 +750,26 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     return () => {
       cancelled = true;
     };
-  }, [activeFile, loadFile, recordRead, originOf]);
+  }, [activeFile, loadFile, recordRead, originOf, keyOf]);
 
   /** How many lines one path's buffer holds — the span a page covers. */
-  const linesIn = useCallback((path: string): number => {
-    const text = buffersRef.current[path] ?? docsRef.current[path]?.content?.content ?? "";
-    return text === "" ? 1 : text.split("\n").length;
-  }, []);
+  const linesIn = useCallback(
+    (path: string): number => {
+      const key = keyOf(path);
+      const text = buffersRef.current[key] ?? docsRef.current[key]?.content?.content ?? "";
+      return text === "" ? 1 : text.split("\n").length;
+    },
+    [keyOf],
+  );
 
   /** The window to re-read a path at: its own page, or `undefined` when it holds the file. */
-  const windowFor = useCallback((path: string): ReadWindow | undefined => {
-    const from = docsRef.current[path]?.startLine ?? 1;
-    return from > 1 ? { startLine: from, lineLimit: PAGE_LINES } : undefined;
-  }, []);
+  const windowFor = useCallback(
+    (path: string): ReadWindow | undefined => {
+      const from = docsRef.current[keyOf(path)]?.startLine ?? 1;
+      return from > 1 ? { startLine: from, lineLimit: PAGE_LINES } : undefined;
+    },
+    [keyOf],
+  );
 
   /**
    * Read the page after the one on screen.
@@ -762,7 +784,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   const nextPage = useCallback(async (): Promise<void> => {
     const path = activeFile?.path;
     if (!path || !loadFile) return;
-    const from = (docsRef.current[path]?.startLine ?? 1) + linesIn(path);
+    const from = (docsRef.current[keyOf(path)]?.startLine ?? 1) + linesIn(path);
     try {
       const page = await loadFile(path, { startLine: from, lineLimit: PAGE_LINES }, originOf(path));
       await recordRead(path, page, null, from);
@@ -770,7 +792,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       const reason = (error as { errorCode?: string | null } | null)?.errorCode ?? null;
       await recordRead(path, null, reason, from);
     }
-  }, [activeFile?.path, loadFile, recordRead, linesIn, originOf]);
+  }, [activeFile?.path, loadFile, recordRead, linesIn, originOf, keyOf]);
 
   /**
    * Save one path.
@@ -783,7 +805,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
    */
   const save = useCallback(
     async (path: string): Promise<boolean> => {
-      const text = buffersRef.current[path] ?? docsRef.current[path]?.content?.content ?? "";
+      const text = buffersRef.current[keyOf(path)] ?? docsRef.current[keyOf(path)]?.content?.content ?? "";
       if (!saveFile || !sid) {
         setSaveFailed({ path, message: t("editor.saveUnavailable") });
         return false;
@@ -791,11 +813,11 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       try {
         const written = await saveFile(path, text, sid, originOf(path));
         setDocs((prev) => {
-          const current = prev[path];
+          const current = prev[keyOf(path)];
           if (!current?.content) return prev;
           return {
             ...prev,
-            [path]: {
+            [keyOf(path)]: {
               // A whole-file save makes the snapshot exactly the buffer, and a buffer that
               // now holds the whole file is no longer truncated.
               content: { ...current.content, content: text, truncated: false },
@@ -820,7 +842,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
         return false;
       }
     },
-    [saveFile, sid, t, originOf],
+    [saveFile, sid, t, originOf, keyOf],
   );
 
   /**
@@ -842,10 +864,10 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       } catch {
         return;
       }
-      const change = diskChange(docsRef.current[path]?.stamp ?? null, probed);
+      const change = diskChange(docsRef.current[keyOf(path)]?.stamp ?? null, probed);
       if (!change || !probed) return;
-      const snapshot = docsRef.current[path]?.content?.content;
-      const buffer = buffersRef.current[path];
+      const snapshot = docsRef.current[keyOf(path)]?.content?.content;
+      const buffer = buffersRef.current[keyOf(path)];
       const edited = buffer !== undefined && snapshot !== undefined && buffer !== snapshot;
       if (edited) {
         setConflict({ path, kind: change, probed });
@@ -853,7 +875,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       }
       const top = editorApi.current?.scrollTop() ?? 0;
       let reread: FileContent | null = null;
-      const from = docsRef.current[path]?.startLine ?? 1;
+      const from = docsRef.current[keyOf(path)]?.startLine ?? 1;
       try {
         reread = loadFile ? await loadFile(path, windowFor(path), originOf(path)) : null;
       } catch {
@@ -862,10 +884,10 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       await recordRead(path, reread, null, from);
       // A reload replaces the document in place, and this puts the reader back where they
       // were: "未动过则静默重载并保持滚动位置" is the acceptance's own wording.
-      scrollByTab.current.set(path, top);
+      scrollByTab.current.set(keyOf(path), top);
       editorApi.current?.setScrollTop(top);
     },
-    [statFile, loadFile, recordRead, originOf],
+    [statFile, loadFile, recordRead, originOf, keyOf],
   );
 
   // Probe when a tab becomes active, and when the window regains focus — the two moments a
@@ -897,18 +919,18 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     async (path: string): Promise<void> => {
       const top = editorApi.current?.scrollTop() ?? 0;
       let reread: FileContent | null = null;
-      const from = docsRef.current[path]?.startLine ?? 1;
+      const from = docsRef.current[keyOf(path)]?.startLine ?? 1;
       try {
         reread = loadFile ? await loadFile(path, windowFor(path), originOf(path)) : null;
       } catch {
         reread = null;
       }
       await recordRead(path, reread, null, from);
-      scrollByTab.current.set(path, top);
+      scrollByTab.current.set(keyOf(path), top);
       editorApi.current?.setScrollTop(top);
       setConflict((prev) => (prev?.path === path ? null : prev));
     },
-    [loadFile, recordRead, originOf],
+    [loadFile, recordRead, originOf, keyOf],
   );
 
   /**
@@ -921,37 +943,37 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
    */
   const keepMine = useCallback((path: string, probed: DiskStamp): void => {
     setDocs((prev) => {
-      const current = prev[path];
+      const current = prev[keyOf(path)];
       if (!current) return prev;
-      return { ...prev, [path]: { ...current, stamp: probed } };
+      return { ...prev, [keyOf(path)]: { ...current, stamp: probed } };
     });
     setConflict((prev) => (prev?.path === path ? null : prev));
-  }, []);
+  }, [keyOf]);
 
   const requestClose = useCallback(
     (tabId: string): void => {
-      if (isDirty(tabId)) {
+      if (isDirty(pathOf(tabId))) {
         setCloseAsk(tabId);
         return;
       }
       setState((prev) => closeTab(prev, tabId));
     },
-    [isDirty],
+    [isDirty, pathOf],
   );
 
   const answerClose = useCallback(
     async (answer: "save" | "discard" | "cancel"): Promise<void> => {
-      const path = closeAsk;
+      const id = closeAsk;
       setCloseAsk(null);
-      if (!path || answer === "cancel") return;
+      if (!id || answer === "cancel") return;
       if (answer === "save") {
-        const saved = await save(path);
+        const saved = await save(pathOf(id));
         // A save that failed keeps the tab: closing it would throw the only copy away.
         if (!saved) return;
       }
-      setState((prev) => closeTab(prev, path));
+      setState((prev) => closeTab(prev, id));
     },
-    [closeAsk, save],
+    [closeAsk, save, pathOf],
   );
 
   /**
@@ -1280,7 +1302,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
         >
           {state.tabs.map((tab) => {
             const selected = tab.id === state.active;
-            const dirty = isDirty(tab.id);
+            const dirty = isDirty(tab.path);
             return (
               <div
                 key={tab.id}
@@ -1527,7 +1549,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
                 title={t("editor.browser")}
                 onClick={() => {
                   setBrowserError(null);
-                  setBrowserPath((prev) => (prev === activeFile.path ? null : activeFile.path));
+                  setBrowserPath((prev) => (prev === activeFile.id ? null : activeFile.id));
                 }}
               >
                 {toolIcon(TOOL_PATHS.browser)}
@@ -1763,8 +1785,8 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
             // One key per path. A tab switch therefore remounts the editor, and the mount
             // adopts this path's state back out of `editorStates` — which is what keeps the
             // undo history, the selection and the folds of a tab that was switched away from.
-            key={activeFile.path}
-            docKey={activeFile.path}
+            key={activeFile.id}
+            docKey={activeFile.id}
             stateStore={editorStates.current}
             text={activeText}
             language={activeLanguage}
@@ -1786,20 +1808,20 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
                 // internally, so without this a typed CRLF file comes back as LF and the
                 // next save rewrites every line of it — the change the status corner's
                 // line-ending reading exists to make visible before it happens.
-                [activeFile.path]: applyLineEnding(
+                [activeFile.id]: applyLineEnding(
                   next,
-                  lineEndingFor(docs[activeFile.path]?.content?.content ?? next),
+                  lineEndingFor(docs[activeFile.id]?.content?.content ?? next),
                 ),
               }))
             }
             onSave={() => void save(activeFile.path)}
             // Written through on every scroll, so a silent reload can put the reader back.
-            onScrollTop={(top) => scrollByTab.current.set(activeFile.path, top)}
+            onScrollTop={(top) => scrollByTab.current.set(activeFile.id, top)}
             // A tab whose file was not read yet has no editor for one render, so switching
             // to it **mounts** this component fresh — and a mount is not a change of
             // `state.active`, so the restore effect above has already run by then. The
             // offset therefore has to arrive as a prop, or a returning tab opens at the top.
-            initialScrollTop={scrollByTab.current.get(activeFile.path) ?? 0}
+            initialScrollTop={scrollByTab.current.get(activeFile.id) ?? 0}
             uiLang={lang}
             testId="editor-surface"
           />

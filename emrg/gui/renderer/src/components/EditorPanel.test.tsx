@@ -1496,3 +1496,58 @@ describe("EditorPanel carries the tab's machine (host, 2026-12-23)", () => {
     expect(saveFile).toHaveBeenCalledWith("/p/emrg/a.txt", "alpha\nbeta\ngammaX", "s1", origin);
   });
 });
+
+/**
+ * 宿主 2026-12-25：面板里看到的文本跟着磁盘走。面板不再把「这个路径问过了」记下来，切回一个
+ * 标签就重新读盘；两台机器可以有同一个绝对路径，读的必须是当前标签那一台。
+ */
+describe("EditorPanel reads the file again (host, 2026-12-25)", () => {
+  it("切回一个标签就重新读盘：改过的文件显示的是新文本", async () => {
+    let a = "alpha";
+    const loadFile = vi.fn(async (p: string) => ({
+      content: p === "/p/emrg/a.txt" ? a : "one\ntwo",
+      binary: false,
+      truncated: false,
+      totalLines: null,
+      size: null,
+    }));
+    const { open } = renderPanel({ loadFile });
+    open("/p/emrg/a.txt", "/p/emrg", false);
+    await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
+    open("/p/emrg/b.txt", "/p/emrg", false);
+    await waitFor(() => expect(surface()).toHaveTextContent("two"));
+
+    a = "alpha after the edit";
+    const reads = loadFile.mock.calls.length;
+    open("/p/emrg/a.txt", "/p/emrg", false);
+    await waitFor(() => expect(surface()).toHaveTextContent("alpha after the edit"));
+    expect(loadFile.mock.calls.length).toBe(reads + 1);
+  });
+
+  it("两台机器同一个路径：读的是当前标签那一台的文件", async () => {
+    const { ref, loadFile } = renderPanel();
+    const origin = "remote|macmini|s1";
+    act(() => ref.current?.openFile({ path: "/p/emrg/a.txt", root: "/p/emrg", preview: false }));
+    await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
+    act(() =>
+      ref.current?.openFile({ path: "/p/emrg/a.txt", root: "/p/emrg", preview: false, origin }),
+    );
+    await waitFor(() =>
+      expect(loadFile).toHaveBeenLastCalledWith("/p/emrg/a.txt", undefined, origin),
+    );
+    act(() => ref.current?.openFile({ path: "/p/emrg/a.txt", root: "/p/emrg", preview: false }));
+    await waitFor(() =>
+      expect(loadFile).toHaveBeenLastCalledWith("/p/emrg/a.txt", undefined, null),
+    );
+  });
+
+  it("另一台机器的页面没有浏览器开关：原生视图读不到那一台的字节", async () => {
+    const { ref } = renderPanel();
+    const origin = "remote|macmini|s1";
+    act(() =>
+      ref.current?.openFile({ path: "/p/emrg/index.html", root: "/p/emrg", preview: false, origin }),
+    );
+    await waitFor(() => expect(surface()).toBeInTheDocument());
+    expect(screen.queryByTestId("editor-toggle-browser")).toBeNull();
+  });
+});
