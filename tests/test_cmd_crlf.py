@@ -16,11 +16,13 @@ WIN_SCRIPT_EXTS = (".cmd", ".bat", ".ps1")
 
 
 def _win_scripts():
+    # `-z` so a non-ASCII path arrives as itself: quoted, it would end in `"` rather than
+    # `.ps1` and this guard would drop the file from the set it checks, silently.
     out = subprocess.check_output(
-        ["git", "ls-files"], cwd=str(REPO_ROOT), text=True,
+        ["git", "ls-files", "-z"], cwd=str(REPO_ROOT), text=True,
         encoding="utf-8", errors="replace",
     )
-    for rel in out.splitlines():
+    for rel in out.split("\0"):
         if rel.lower().endswith(WIN_SCRIPT_EXTS):
             yield REPO_ROOT / rel
 

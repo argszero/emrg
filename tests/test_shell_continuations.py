@@ -80,8 +80,13 @@ def tracked_files() -> list[str]:
     Fails loudly when `git` cannot answer: an empty list would satisfy the rule while having
     read nothing, and "could not list the files" is not "no file has this defect".
     """
+    # `-z`: without it git quotes a path carrying any non-ASCII byte
+    # (`"docs/20261225-\347\273\210\347\253\257.html"`) and that escaped spelling is not a
+    # path — measured 2026-12-25, when this sweep reported the design document that arrived
+    # with the session-terminal work as a file it could not read instead of reading it. The
+    # subprocess itself is not asked to quote, so no locale decides whether a name arrives.
     proc = subprocess.run(
-        ["git", "ls-files"],
+        ["git", "ls-files", "-z"],
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
@@ -93,7 +98,7 @@ def tracked_files() -> list[str]:
     )
     return [
         line
-        for line in proc.stdout.splitlines()
+        for line in proc.stdout.split("\0")
         if line.strip() and not is_vendored(line)
     ]
 
