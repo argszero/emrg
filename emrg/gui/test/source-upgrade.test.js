@@ -32,6 +32,40 @@ test("the posix build leaves its output on stdout, so the progress box has somet
   );
 });
 
+test("a machine that cannot reach pypi.org builds through the mirror with nothing configured", () => {
+  const posix = src.sourceBuildScript({
+    tag: "v0.4.45",
+    dir: "/tmp/emrg-upgrade-v0.4.45",
+    log: "/tmp/emrg-upgrade-v0.4.45/build.log",
+    platform: "darwin",
+  }).text;
+  const win = src.sourceBuildScript({ tag: "v0.4.45", dir: "C:\\t", platform: "win32" }).text;
+
+  // 两个脚本都先探 pypi.org，带上超时，并且探在跑 pip 的运行时脚本之前。
+  assert.ok(posix.includes(`-m 8 -I '${src.PYPI_PROBE_URL}'`), "the posix probe has an 8 s ceiling");
+  assert.ok(win.includes(`Invoke-WebRequest -Uri '${src.PYPI_PROBE_URL}'`), "the Windows probe asks the same host");
+  assert.ok(win.includes("-TimeoutSec 8"), "the Windows probe is bounded too");
+  const posixProbe = posix.indexOf(src.PYPI_PROBE_URL);
+  const posixPip = posix.indexOf("bash packaging/build-runtime.sh");
+  assert.ok(posixProbe > 0 && posixProbe < posixPip, "the probe runs before the step that installs with pip");
+  const winProbe = win.indexOf(src.PYPI_PROBE_URL);
+  const winPip = win.indexOf("packaging\\build-runtime.ps1");
+  assert.ok(winProbe > 0 && winProbe < winPip, "same order on Windows");
+
+  // 镜像只在探不通的分支里生效，而且是导出给子进程 pip 读的环境变量。
+  assert.ok(posix.includes(`export PIP_INDEX_URL='${src.PYPI_MIRROR}'`));
+  assert.ok(win.includes(`$env:PIP_INDEX_URL = '${src.PYPI_MIRROR}'`));
+  const mirrorAt = posix.indexOf(`export PIP_INDEX_URL='${src.PYPI_MIRROR}'`);
+  const answersAt = posix.indexOf("[emrg] pypi.org answers");
+  assert.ok(answersAt > 0 && answersAt < mirrorAt, "the mirror is the else branch, not the default");
+
+  // 宿主自己配过 pip 的源就不插手：环境变量或两个 pip.conf 任一个在，探测就不跑。
+  assert.ok(posix.includes('[ -z "${PIP_INDEX_URL:-}" ]'), "an existing PIP_INDEX_URL is left alone");
+  assert.ok(posix.includes('[ ! -f "$HOME/.config/pip/pip.conf" ]'), "an existing pip.conf is left alone");
+  assert.ok(win.includes("$env:PIP_INDEX_URL"), "Windows checks the environment first");
+  assert.ok(win.includes(".config\\pip\\pip.conf"), "Windows checks the pip.conf paths too");
+});
+
 test("main.js writes build.log from the same lines it shows", () => {
   assert.match(MAIN_SRC, /const log = path\.join\(dir, "build\.log"\)/, "the log file lives in the build directory");
   assert.ok(

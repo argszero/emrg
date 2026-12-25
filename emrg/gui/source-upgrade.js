@@ -17,6 +17,15 @@
 
 const REPO_URL = "https://github.com/argszero/emrg.git";
 
+/**
+ * The package index the build probes before it installs anything, and the mirror it
+ * falls back to when that index does not answer (host 2026-12-25: pypi.org times out on
+ * this machine, and pip's own retries — 6 × 15 s per package — turned a build into seven
+ * minutes of silence). The script picks; the host configures nothing.
+ */
+const PYPI_PROBE_URL = "https://pypi.org/simple/pip/";
+const PYPI_MIRROR = "https://pypi.tuna.tsinghua.edu.cn/simple";
+
 /** Whether a local source build exists for this platform. */
 function sourceBuildSupported(platform) {
   return platform === "darwin" || platform === "linux" || platform === "win32";
@@ -89,6 +98,18 @@ function sourceBuildScriptWindows({ tag, dir }) {
     ...fail("npm --prefix emrg/gui ci"),
     'Write-Output "[emrg] refreshing dependencies (emrg/gui/renderer)"',
     ...fail("npm --prefix emrg/gui/renderer ci"),
+    // 宿主 2026-12-25：连不上 pypi.org 时不让人去配 pip，脚本自己探一次再决定源；
+    // 宿主已经配过源（PIP_INDEX_URL 或 pip.conf）就不插手。
+    "if (-not $env:PIP_INDEX_URL -and -not (Test-Path (Join-Path $env:USERPROFILE '.config\\pip\\pip.conf')) -and -not (Test-Path (Join-Path $env:USERPROFILE '.pip\\pip.conf'))) {",
+    "  $pypiOk = $false",
+    `  try { Invoke-WebRequest -Uri ${psq(PYPI_PROBE_URL)} -Method Head -TimeoutSec 8 -UseBasicParsing | Out-Null; $pypiOk = $true } catch { }`,
+    "  if ($pypiOk) {",
+    '    Write-Output "[emrg] pypi.org answers - pip uses it"',
+    "  } else {",
+    `    $env:PIP_INDEX_URL = ${psq(PYPI_MIRROR)}`,
+    '    Write-Output "[emrg] pypi.org does not answer - pip uses the Tsinghua mirror"',
+    "  }",
+    "}",
     'Write-Output "[emrg] building the runtime (standalone python, pip deps, source)"',
     ...ps("packaging\\build-runtime.ps1"),
     'Write-Output "[emrg] generating icon assets"',
@@ -155,6 +176,16 @@ function sourceBuildScript({ tag, dir, platform = process.platform }) {
     "npm --prefix emrg/gui ci || exit 1",
     'echo "[emrg] refreshing dependencies (emrg/gui/renderer)"',
     "npm --prefix emrg/gui/renderer ci || exit 1",
+    // 宿主 2026-12-25：连不上 pypi.org 时不让人去配 pip，脚本自己探一次再决定源；
+    // 宿主已经配过源（PIP_INDEX_URL 或 pip.conf）就不插手。探测带 8 秒上限。
+    'if [ -z "${PIP_INDEX_URL:-}" ] && [ ! -f "$HOME/.config/pip/pip.conf" ] && [ ! -f "$HOME/.pip/pip.conf" ]; then',
+    `  if curl -fsS -o /dev/null -m 8 -I ${q(PYPI_PROBE_URL)} 2>/dev/null; then`,
+    '    echo "[emrg] pypi.org answers - pip uses it"',
+    "  else",
+    `    export PIP_INDEX_URL=${q(PYPI_MIRROR)}`,
+    '    echo "[emrg] pypi.org does not answer - pip uses the Tsinghua mirror"',
+    "  fi",
+    "fi",
     'echo "[emrg] building the runtime (standalone python, pip deps, source)"',
     "bash packaging/build-runtime.sh || exit 1",
     'echo "[emrg] generating icon assets"',
@@ -190,6 +221,8 @@ function sourceBuildSpawn(platform, scriptPath) {
 module.exports = {
   REPO_URL,
   ARTIFACT_MARKER,
+  PYPI_PROBE_URL,
+  PYPI_MIRROR,
   sourceBuildSupported,
   sourceBuildDir,
   sourceBuildScript,
