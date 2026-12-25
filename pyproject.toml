@@ -17,6 +17,12 @@ dependencies = [
     # the spec's block kinds and transports, and the SDK is the thing that keeps
     # this side of the wire in step with them.
     "mcp>=2.3.0",
+    # The session terminal (docs/20261225-终端.html): on Windows a pty comes from
+    # pywinpty, because ConPTY has no Python API of its own. Unix needs nothing —
+    # the standard library already has `pty`. A Windows install without it answers
+    # `terminal_open` with an error naming the missing package rather than opening
+    # an empty terminal, so the marker keeps it off every other platform.
+    "pywinpty>=2.0; sys_platform == 'win32'",
 ]
 
 [project.scripts]
