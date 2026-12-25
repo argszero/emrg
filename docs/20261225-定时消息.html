@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EMRG 定时消息 —— 设计文档</title>
+<style>
+  :root{
+    --ink:#191b20; --muted:#5f6570; --rule:#e4e6ea; --head:#d5d8de;
+    --accent:#1b4fd8; --wash:#f6f7f9;
+  }
+  body{
+    margin:0 auto; max-width:860px; padding:34px 26px 60px; color:var(--ink);
+    font:15px/1.63 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  h1{font-size:25px;line-height:1.34;letter-spacing:-.01em;margin:0 0 12px}
+  .meta{font-size:13px;color:var(--muted);border-bottom:1px solid var(--rule);padding-bottom:13px;margin:0 0 22px}
+  .meta span+span:before{content:"·";margin:0 8px;color:var(--head)}
+  .lead{background:var(--wash);border-left:3px solid var(--accent);padding:13px 15px;margin:0 0 22px;font-size:15px}
+  .lead p{margin:0}
+  nav.toc{border:1px solid var(--rule);border-radius:5px;padding:12px 16px;margin:0 0 26px;background:#fcfcfd}
+  nav.toc h2{font-size:12.5px;letter-spacing:.08em;color:var(--muted);font-weight:600;margin:0 0 8px}
+  nav.toc ol{margin:0;padding-left:20px}
+  nav.toc li{margin:0 0 4px;font-size:14px}
+  nav.toc a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--head)}
+  nav.toc a:hover{border-bottom-color:var(--accent);color:var(--accent)}
+  details{border-top:1px solid var(--rule);padding:0}
+  details:last-of-type{border-bottom:1px solid var(--rule)}
+  details>summary{
+    cursor:pointer;list-style:none;padding:14px 2px;font-size:16.5px;font-weight:600;letter-spacing:.01em;
+    display:flex;gap:9px;align-items:baseline;
+  }
+  details>summary::-webkit-details-marker{display:none}
+  details>summary:before{content:"▸";color:var(--head);font-weight:400;font-size:13px}
+  details[open]>summary:before{content:"▾"}
+  details>summary .n{color:var(--head);font-weight:400}
+  details>section{padding:0 2px 18px 22px}
+  h3{font-size:14px;margin:18px 0 7px;color:#2c313a}
+  p{margin:0 0 10px}
+  ul,ol{margin:0 0 12px;padding-left:21px}
+  li{margin:0 0 5px}
+  table{width:100%;border-collapse:collapse;font-size:13.5px;margin:4px 0 14px}
+  th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+  th{font-weight:600;background:#fafbfc;border-bottom:1px solid var(--head)}
+  td:first-child,th:first-child{padding-left:0}
+  td:last-child,th:last-child{padding-right:0}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.89em;background:#f2f3f5;padding:1px 4px;border-radius:3px}
+  pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f7f8fa;border:1px solid var(--rule);border-radius:4px;padding:11px 13px;margin:2px 0 14px}
+  pre code{background:none;padding:0;font-size:12.5px;line-height:1.55}
+  .note{font-size:13px;color:var(--muted)}
+  .warn{font-size:13.5px;border-left:2px solid #c9ccd3;padding-left:11px;color:#3c414b;margin:0 0 12px}
+  .cap{font-size:12.5px;color:var(--muted);margin:0 0 16px}
+
+  /* 一条消息从创建到投递的路 */
+  .flow{display:flex;align-items:stretch;gap:0;margin:6px 0 14px;font-size:12.5px;line-height:1.4}
+  .flow .box{flex:1;border:1px solid var(--head);border-radius:5px;padding:8px 9px;background:#fff}
+  .flow .box b{display:block;font-size:12px;color:var(--muted);font-weight:600;margin-bottom:2px}
+  .flow .arrow{flex:0 0 26px;display:flex;align-items:center;justify-content:center;color:var(--head)}
+</style>
+</head>
+<body>
+
+<h1>EMRG 定时消息 —— 设计文档</h1>
+<p class="meta"><span>2026-12-25</span><span>会话之间的定时消息</span></p>
+
+<div class="lead">
+<p>定时消息是记在收件机器上的一条待发记录，由那台机器的 daemon 到点写进目标会话的收件箱。创建的那一刻记录就送到收件机器，送不到就在创建时报错。</p>
+</div>
+
+<nav class="toc">
+<h2>目录</h2>
+<ol>
+<li><a href="#s1">定时消息记在收件机器上，到点由那台机器投进收件箱</a></li>
+<li><a href="#s2">一个工具，三种时间形状，模型把话里的时间解析成具体时刻</a></li>
+<li><a href="#s3">一条记录一行 JSON，七个字段</a></li>
+<li><a href="#s4">到点投递：错过多少补多少，全部投完只唤醒一次</a></li>
+<li><a href="#s5">每条消息带两个时间，迟到的补发由两个时间看出来</a></li>
+<li><a href="#s6">跨机器走 relay 的 mail 帧，收件机器不在线就当场失败</a></li>
+<li><a href="#s7">按这个顺序落地</a></li>
+</ol>
+</nav>
+
+<details id="s1" open>
+<summary><span class="n">01</span>定时消息记在收件机器上，到点由那台机器投进收件箱</summary>
+<section>
+<p>宿主说「明天早上 7 点，给这个会话发条消息」，到点投递的是收件那台机器自己，创建者那时候不必在场。</p>
+
+<div class="flow">
+  <div class="box"><b>创建</b>会话里的模型调用定时工具</div>
+  <div class="arrow">→</div>
+  <div class="box"><b>落盘</b>收件机器的记录文件</div>
+  <div class="arrow">→</div>
+  <div class="box"><b>到点</b>那台机器的 daemon 醒来</div>
+  <div class="arrow">→</div>
+  <div class="box"><b>投递</b>写进目标会话的 <code>inbox.jsonl</code>，唤醒一次</div>
+</div>
+
+<p>记录落在收件机器的 <code>~/.emrg/global/scheduled-messages.jsonl</code>。创建时创建方的 daemon 把记录送过去；那台机器不在线，工具当场返回错误，两台机器上都不留东西。</p>
+<p>到点那一刻没有跨机器通话：收件机器的 daemon 读自己的文件，把消息追加进目标会话已有的 <code>inbox.jsonl</code>，再走现有的唤醒路径叫醒会话。由此有四点：</p>
+<ul>
+  <li>收件机器关机期间到期的每条都记着原定时刻，开机后一起补，补发不需要创建者在场。</li>
+  <li>撤销、改时间与创建走同一条链路，收件机器离线时同样失败。</li>
+  <li>到点投递只是一次本机文件写入，不需要重试机制。</li>
+  <li>同机的会话之间没有「离线」，这条路径永远走得通。</li>
+</ul>
+</section>
+</details>
+
+<details id="s2">
+<summary><span class="n">02</span>一个工具，三种时间形状，模型把话里的时间解析成具体时刻</summary>
+<section>
+<p><code>schedule_message</code> 收的是带时区偏移的具体时刻，「明天早上 7 点」「每周末」这种说法由模型自己解析。</p>
+
+<table>
+<tr><th>参数</th><th>类型</th><th>说明</th></tr>
+<tr><td><code>user_id</code> <code>mid</code> <code>aid</code> <code>sid</code></td><td>string</td><td>收件会话地址的四段。四段都留空就是发给当前会话。</td></tr>
+<tr><td><code>message</code></td><td>string</td><td>正文，只有文字。</td></tr>
+<tr><td><code>at</code></td><td>string</td><td>一次性：<code>2026-12-26T07:00:00+08:00</code></td></tr>
+<tr><td><code>start</code> <code>end</code> <code>every_minutes</code></td><td>string, string, int</td><td>区间重复。起点和终点都算，间隔从起点起算。</td></tr>
+<tr><td><code>weekdays</code> <code>time_of_day</code></td><td>int 数组, string</td><td>按星期重复，<code>1</code> 是周一、<code>7</code> 是周日，时刻写 <code>HH:MM</code>。一直重复到撤销。</td></tr>
+<tr><td><code>intent</code></td><td>string</td><td>为什么发这条消息。</td></tr>
+</table>
+
+<p>三组时间参数（<code>at</code>、<code>start</code> 那组、<code>weekdays</code> 那组）恰好出现一组，一组都没有或出现两组，工具拒绝。</p>
+
+<table>
+<tr><th>宿主的话</th><th>调用里写什么</th></tr>
+<tr><td>明天早上 7 点</td><td><code>at="2026-12-26T07:00:00+08:00"</code></td></tr>
+<tr><td>今晚 8 点到明早 9 点，每小时</td><td><code>start="2026-12-25T20:00:00+08:00"</code>、<code>end="2026-12-26T09:00:00+08:00"</code>、<code>every_minutes=60</code>，投 20:00、21:00 … 08:00、09:00 共 14 条</td></tr>
+<tr><td>每周末早上 8 点</td><td><code>weekdays=[6,7]</code>、<code>time_of_day="08:00"</code></td></tr>
+</table>
+
+<p>按标题发送由模型自己查人：本机跑 <code>emrg send --list</code> 印出会话 id、标题和目录，同一个账号其他机器的会话标题随机器列表返回。模型查到之后把四段填进 <code>user_id</code> <code>mid</code> <code>aid</code> <code>sid</code>，工具不认标题。</p>
+
+<p>另外两个工具：<code>list_scheduled</code> 按地址列出那个会话的定时消息（<code>schedule_id</code>、下一次时刻、规则、正文开头），<code>cancel_scheduled</code> 按 <code>schedule_id</code> 撤销一条。</p>
+</section>
+</details>
+
+<details id="s3">
+<summary><span class="n">03</span>一条记录一行 JSON，七个字段</summary>
+<section>
+<p>记录文件是收件机器上的 <code>~/.emrg/global/scheduled-messages.jsonl</code>，收件机器的 daemon 是唯一写者，整文件重写走 <code>atomic_write_bytes</code>，和 <code>emrg/server/inbox.py</code> 一样。</p>
+
+<table>
+<tr><th>字段</th><th>内容</th></tr>
+<tr><td><code>schedule_id</code></td><td>uuid4 串，创建时由创建方的 daemon 生成，跨机器不变。</td></tr>
+<tr><td><code>session_id</code></td><td>收件的会话 id。</td></tr>
+<tr><td><code>sender</code></td><td>发件会话的地址，投递时写进标记行。</td></tr>
+<tr><td><code>message</code></td><td>正文，不含标记行。</td></tr>
+<tr><td><code>rule</code></td><td>时间规则，三种之一，见下。</td></tr>
+<tr><td><code>next_at</code></td><td>下一次要投的时刻；这条已经走完时为空。</td></tr>
+<tr><td><code>created_at</code></td><td>创建时刻。</td></tr>
+</table>
+
+<pre><code>{"kind": "once",   "at": "2026-12-26T07:00:00+08:00"}
+{"kind": "window", "start": "2026-12-25T20:00:00+08:00", "end": "2026-12-26T09:00:00+08:00", "every_minutes": 60}
+{"kind": "weekly", "weekdays": [6, 7], "time_of_day": "08:00", "tz_offset": "+08:00"}</code></pre>
+
+<p class="note">按周的记录把创建那一刻的时区偏移写死在 <code>tz_offset</code> 里。主机换了时区，这条消息的时刻不变。</p>
+</section>
+</details>
+
+<details id="s4">
+<summary><span class="n">04</span>到点投递：错过多少补多少，全部投完只唤醒一次</summary>
+<section>
+<p>一次醒来处理所有 <code>next_at</code> 已经过去的记录：每条记录有几个过期时刻就投几封，一个会话的行全部写完之后才唤醒一次。</p>
+
+<ol>
+<li>读记录，取 <code>next_at &lt;= now</code> 的行，按 <code>next_at</code>、<code>schedule_id</code> 排序。</li>
+<li>对每条记录列出已经过期的每个时刻：<code>once</code> 一条；<code>window</code> 是从起点开始每 <code>every_minutes</code> 一个、直到 <code>end</code> 以内；<code>weekly</code> 是到此刻为止错过的每个星期。每个时刻投一封。</li>
+<li>一封就是一行 inbox 行：<code>request_id</code> 由 <code>schedule_id</code> 和原定时刻算出（uuid5），<code>timestamp</code> 写原定时刻，<code>prompt</code> 是标记行加正文，<code>sender</code> 是记录里的发件地址，<code>recipient</code> 是收件会话地址，<code>touched</code> 先不填。</li>
+<li>一个会话的行全部 append 完，调一次 <code>mark_all_touched</code>；会话空闲就走 <code>_start_turn</code> 起一轮，正在跑就等它在下一个轮次边界收下（<code>_inject_pending_messages</code>）。</li>
+<li>投完了才推进记录：<code>next_at</code> 移到下一个还没到的时刻；<code>once</code> 和走完的 <code>window</code> 删掉整条记录；<code>weekly</code> 算下一次。</li>
+<li>回到第 1 步，睡到最近的 <code>next_at</code>，最长睡 60 秒。</li>
+</ol>
+
+<p>投递排在推进之前，是因为 <code>append_row</code> 按 <code>request_id</code> 去重（<code>emrg/server/inbox.py:115</code>）：投到一半崩了，重来的那一遍算出同一批 <code>request_id</code>，重复的 append 是空操作。反过来先推进后投递，中间崩掉就丢一封。</p>
+
+<p>计时是 daemon 事件循环里的一个协程，<code>asyncio.create_task</code> 起在 <code>self._scheduler.load_and_start()</code>（<code>emrg/server/daemon.py:1699</code>）旁边，停在同一个关闭流程里。没有新进程。</p>
+</section>
+</details>
+
+<details id="s5">
+<summary><span class="n">05</span>每条消息带两个时间，迟到的补发由两个时间看出来</summary>
+<section>
+<p>会话之间送到的消息，模型读到的第一行给出发送时间与投递时间；宿主在本会话里打的字，正文前面多一个方括号时间。</p>
+
+<pre><code>[message from &lt;发件会话地址&gt;, sent 2026-12-25 20:00, now 2026-12-26 09:05 — a different conversation, which cannot see this one]</code></pre>
+
+<table>
+<tr><th>时间</th><th>取值</th></tr>
+<tr><td><code>sent</code></td><td>原定时刻；立即发送的消息就是发送那一刻。定时消息补发时仍是原定时刻。</td></tr>
+<tr><td><code>now</code></td><td>这一封被写进收件箱的时刻。</td></tr>
+</table>
+
+<p>两个时间在投递那一刻写定，跟着正文进历史，之后每一轮读到的都是同一行。迟到的补发不加别的字样：两个时间一比就知道。这行由 <code>_delivered_prompt</code>（<code>emrg/server/daemon.py:9632</code>）生成。</p>
+
+<p>宿主在本会话打的字，模型读到的正文是：</p>
+
+<pre><code>[2026-12-25 18:04] 把那个按钮改成蓝色</code></pre>
+
+<p>时间取记录自己的 <code>timestamp</code>，也就是客户端显示消息时间用的同一个串。前缀加在 <code>records_to_messages</code>（<code>emrg/session.py:187</code>）里：只给 <code>type == "message"</code> 且 <code>role == "user"</code> 的记录加，正文已经以 <code>[message from </code> 开头的原样输出。记录的 <code>content</code> 不改，客户端的气泡还是原文。</p>
+
+<p>每轮现算的钟不变，还是 <code>[context] Current time:</code> 那一行（<code>emrg/server/daemon.py:7109</code>）。消息行上的 <code>now</code> 是投递那一刻的读数，不会跟着时间走。</p>
+
+<p class="warn">给 user 消息加前缀会改到已有会话：升级后第一次重建历史，整段 user 消息的文本变了，缓存失效一次，之后稳定。</p>
+</section>
+</details>
+
+<details id="s6">
+<summary><span class="n">06</span>跨机器走 relay 的 mail 帧，收件机器不在线就当场失败</summary>
+<section>
+<p>收件会话在同一个账号的另一台机器上时，记录用现有的 <code>mail</code> 帧送过去，帧和应答的 <code>type</code> 都不变，只多三个 <code>kind</code>。</p>
+
+<table>
+<tr><th><code>kind</code></th><th>帧里带的字段</th><th>收件机器做什么</th><th>应答</th></tr>
+<tr><td><code>schedule_create</code></td><td><code>recipient</code> <code>sender</code> <code>prompt</code> <code>rule</code> <code>schedule_id</code></td><td>写进自己的记录文件</td><td><code>ok</code></td></tr>
+<tr><td><code>schedule_list</code></td><td><code>recipient</code></td><td>读自己的记录文件，列出这个会话的记录</td><td>一行一条，<code>schedule_id</code> 开头</td></tr>
+<tr><td><code>schedule_cancel</code></td><td><code>recipient</code> <code>schedule_id</code></td><td>删掉这条记录</td><td><code>ok</code>，找不到时是错误</td></tr>
+</table>
+
+<p>路由还是 <code>_mail_locate</code>（<code>emrg/server/daemon.py:9647</code>）：本机的会话直接写文件，别的机器走 relay（<code>emrg/server/relay.py:394</code> 收到，<code>mail_result</code> 答回）。</p>
+
+<p>收件机器离线、relay 10 秒内没有应答、地址指向别的账号：工具当场返回错误，任何一台上都没有新记录。</p>
+</section>
+</details>
+
+<details id="s7">
+<summary><span class="n">07</span>按这个顺序落地</summary>
+<section>
+<ol>
+<li>消息时间：<code>_delivered_prompt</code> 加 <code>sent</code> 与 <code>now</code>，<code>records_to_messages</code> 给 user 消息加方括号时间。这两处不依赖别的改动，先发。</li>
+<li><code>emrg/server/scheduled_messages.py</code>：记录文件的读写、三种规则的时刻展开、<code>request_id</code> 的算法。</li>
+<li>到点投递与计时协程，挂在 daemon 的起停处。</li>
+<li>三个工具与 daemon 里的 runner，先做本机分支；注册接在 <code>tools.register(...)</code> 那一组后面（<code>emrg/server/daemon.py:1264</code>）。</li>
+<li>跨机器的三个 <code>kind</code>，以及 <code>_handle_mail_frame</code> 里的分派。</li>
+<li>bump 一个版本发出去。</li>
+</ol>
+</section>
+</details>
+
+<script>
+document.querySelectorAll("nav.toc a").forEach(function (a) {
+  a.addEventListener("click", function () {
+    var t = document.querySelector(a.getAttribute("href"));
+    if (t && t.tagName === "DETAILS") t.open = true;
+  });
+});
+addEventListener("beforeprint", function () {
+  document.querySelectorAll("details").forEach(function (d) { d.open = true; });
+});
+</script>
+</body>
+</html>
