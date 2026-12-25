@@ -96,6 +96,7 @@ from emrg.mcp import McpManager, McpConfig, load_mcp_config
 from emrg.mcp.config import save_mcp_config
 from emrg.server import content_risk_probe
 from emrg.server import remote_config as config_service
+from emrg.server import scheduled_messages
 from emrg.server.tool_schedule import BATCH_NUM_PARAM, plan_batches
 from emrg.server.tool_types import ToolResult
 from emrg.server.usage_ledger import UsageLedger
@@ -1700,6 +1701,11 @@ class EmrgServer:
         self._scheduler = TaskScheduler(self.identity)
         self._scheduler.load_and_start()
 
+        # Scheduled messages: one timer in this event loop, reading the record file this
+        # machine owns (host design 2026-12-25, docs/20261225-定时消息.html §04). No new
+        # process — the delivery is a file write into an inbox this daemon already serves.
+        self._scheduled_timer_task = asyncio.create_task(self._scheduled_timer())
+
         # Agents registered before the id column existed get one here, once: an upgrade
         # needs no host action and no separate migration step (see `ensure_ids`).
         try:
@@ -1822,6 +1828,7 @@ class EmrgServer:
             (self._skills_ttl_task, "skills-ttl loop"),
             (self._port_keepalive_task, "port-keepalive loop"),
             (self._relay_task, "relay link"),
+            (self._scheduled_timer_task, "scheduled-message timer"),
         ):
             try:
                 if task is not None:
@@ -9865,6 +9872,171 @@ class EmrgServer:
         if self._history_has_request_id(session, request_id):
             return {"text": f"{request_id} was already delivered into the conversation — it cannot be recalled."}
         return {"text": f"no letter {request_id} in that inbox."}
+
+    # ── Scheduled messages: the tick that delivers what came due (design §04) ──
+
+    #: The longest the timer sleeps between two looks at the record file.
+    _SCHEDULED_MAX_SLEEP_S = 60.0
+
+    #: The shortest — a record whose moment has passed must not become a hot loop.
+    _SCHEDULED_MIN_SLEEP_S = 0.05
+
+    def _scheduled_session(self, session_id: str) -> Optional[Session]:
+        """The session a record targets on this machine, or ``None`` when it is gone."""
+        if not session_id:
+            return None
+        cwd = self._canonical_session_cwd(session_id) or self._session_cwd_from_meta(session_id)
+        if not cwd:
+            return None
+        return self._get_or_create_session(session_id, Path(cwd))
+
+    def _scheduled_sleep_seconds(self, now: Optional[datetime] = None) -> float:
+        """How long to sleep: the nearest ``next_at`` ahead, at most 60 seconds."""
+        moment = now or datetime.now().astimezone()
+        try:
+            records = scheduled_messages.read_records()
+        except (scheduled_messages.ScheduleError, OSError) as exc:
+            logger.warning("scheduled messages: could not read the record file: %s", exc)
+            return self._SCHEDULED_MAX_SLEEP_S
+        soonest: Optional[datetime] = None
+        for record in records:
+            try:
+                at = scheduled_messages.parse_instant(record.get("next_at"), what="next_at")
+            except scheduled_messages.ScheduleError:
+                continue
+            if soonest is None or at < soonest:
+                soonest = at
+        if soonest is None:
+            return self._SCHEDULED_MAX_SLEEP_S
+        delta = (soonest - moment).total_seconds()
+        return max(self._SCHEDULED_MIN_SLEEP_S, min(self._SCHEDULED_MAX_SLEEP_S, delta))
+
+    async def _deliver_due_scheduled(self, now: Optional[datetime] = None) -> int:
+        """One pass: write a row per due moment, wake each session once, advance the record.
+
+        Three orderings are the whole of it:
+
+        * **rows first, the record after** — ``append_row`` drops a repeat ``request_id``,
+          so a pass interrupted halfway repeats with the same ids and writes nothing
+          twice; advancing first would lose the letter a crash in between did not write;
+        * **one wake per session** — every row of a session is appended before
+          ``mark_all_touched``, and only an idle session gets a turn; a busy one reads
+          the marked rows at its next round boundary as every queued letter does;
+        * **a record advances by what was delivered** — a moment is skipped, with a
+          warning, only when the session it names is no longer on this machine, because
+          nobody can deliver it and keeping the moment would spin the timer.
+
+        Answers how many rows were written.
+        """
+        moment = now or datetime.now().astimezone()
+        try:
+            records = scheduled_messages.read_records()
+        except (scheduled_messages.ScheduleError, OSError) as exc:
+            logger.warning("scheduled messages: no pass: %s", exc)
+            return 0
+        due = scheduled_messages.due_records(records, moment)
+        if not due:
+            return 0
+        sessions: dict[str, Session] = {}
+        rows_by_session: dict[str, list[dict]] = {}
+        advanced: dict[str, Optional[dict]] = {}
+        for record in due:
+            schedule_id = str(record.get("schedule_id") or "")
+            try:
+                moments = scheduled_messages.due_moments(record, moment)
+            except scheduled_messages.ScheduleError as exc:
+                logger.warning("scheduled messages: record %s skipped: %s", schedule_id, exc)
+                continue
+            session = self._scheduled_session(str(record.get("session_id") or ""))
+            if session is None:
+                logger.warning(
+                    "scheduled messages: record %s names session %s, which is not on "
+                    "this machine — its %d due moment(s) are skipped and the schedule "
+                    "moves on",
+                    schedule_id, record.get("session_id"), len(moments),
+                )
+            else:
+                sessions[session.session_id] = session
+                sender = str(record.get("sender") or "")
+                recipient = self._session_address(session)
+                for instant in moments:
+                    rows_by_session.setdefault(session.session_id, []).append({
+                        "request_id": scheduled_messages.request_id_for(schedule_id, instant),
+                        "prompt": self._delivered_prompt(
+                            str(record.get("message") or ""), sender,
+                            sent=instant, now=moment,
+                        ),
+                        "images": None,
+                        "sandbox": None,
+                        "tools": None,
+                        "timestamp": instant.isoformat(),
+                        "sender": sender,
+                        "recipient": recipient,
+                        "input_history": True,
+                        "touched": False,
+                    })
+            advanced[schedule_id] = scheduled_messages.advance_record(record, moment)
+
+        written = 0
+        failed: set[str] = set()
+        for session_id, rows in rows_by_session.items():
+            path = inbox_store.inbox_path(sessions[session_id]._dir)
+            try:
+                for row in rows:
+                    if inbox_store.append_row(path, row):
+                        written += 1
+                inbox_store.mark_all_touched(path)
+            except (
+                inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError,
+            ) as exc:
+                failed.add(session_id)
+                logger.warning(
+                    "scheduled messages: could not write the inbox of %s: %s",
+                    session_id, exc,
+                )
+
+        kept: list[dict] = []
+        for record in records:
+            schedule_id = str(record.get("schedule_id") or "")
+            if schedule_id not in advanced:
+                kept.append(record)
+                continue
+            if str(record.get("session_id") or "") in failed:
+                kept.append(record)  # its rows are not written; try again next pass
+                continue
+            moved = advanced[schedule_id]
+            if moved is not None:
+                kept.append(moved)
+        try:
+            scheduled_messages.write_records(kept)
+        except scheduled_messages.ScheduleError as exc:
+            logger.warning("scheduled messages: could not rewrite the record file: %s", exc)
+
+        for session_id, session in sessions.items():
+            if session_id in failed:
+                continue
+            if not self._session_busy.get(session_id):
+                try:
+                    row = inbox_store.earliest_touched(inbox_store.inbox_path(session._dir))
+                except (inbox_store.InboxNotRegular, OSError):
+                    row = None
+                if row is not None:
+                    self._start_turn(session, self._req_from_row(session, row))
+            await self._broadcast_inbox(session)
+        return written
+
+    async def _scheduled_timer(self) -> None:
+        """The one timer: deliver what is due, then sleep to the nearest ``next_at``."""
+        while True:
+            try:
+                written = await self._deliver_due_scheduled()
+                if written:
+                    logger.info("scheduled messages: delivered %d letter(s)", written)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("scheduled messages: a delivery pass failed", exc_info=True)
+            await asyncio.sleep(self._scheduled_sleep_seconds())
 
     async def _handle_mail_frame(self, frame: dict) -> None:
         """A `mail` frame routed here by the configuration service: check, act, answer.

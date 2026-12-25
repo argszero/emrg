@@ -181,6 +181,7 @@
 <li>一个会话的行全部 append 完，调一次 <code>mark_all_touched</code>；会话空闲就走 <code>_start_turn</code> 起一轮，正在跑就等它在下一个轮次边界收下（<code>_inject_pending_messages</code>）。</li>
 <li>投完了才推进记录：<code>next_at</code> 推到 <code>now</code> 之后最早的那个时刻；所有规则都不再有时刻，就删掉整条记录。</li>
 <li>回到第 1 步，睡到最近的 <code>next_at</code>，最长睡 60 秒。</li>
+<li>记录点名的会话已经不在本机（索引和 meta 都找不到）：记一条警告，这一次的时刻跳过，记录照常往前走。没有人能投这一封，留着时刻只会让计时协程每秒空转。</li>
 </ol>
 
 <p>投递排在推进之前，是因为 <code>append_row</code> 按 <code>request_id</code> 去重（<code>emrg/server/inbox.py:115</code>）：投到一半崩了，重来的那一遍算出同一批 <code>request_id</code>，重复的 append 是空操作。反过来先推进后投递，中间崩掉就丢一封。</p>
