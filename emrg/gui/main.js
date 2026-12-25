@@ -1365,7 +1365,7 @@ function main() {
         const plan = sourceBuildScript({ tag, dir, platform: process.platform });
         const scriptPath = path.join(dir, plan.name);
         fs.writeFileSync(scriptPath, plan.text, { encoding: "utf8", mode: 0o755 });
-        installLog(`building ${tag} from source (git clone, dependencies, local compile)`);
+        installLog(`building ${tag} from source (git clone, dependencies, local compile) — log: ${log}`);
         const how = sourceBuildSpawn(process.platform, scriptPath);
         const output = await new Promise((resolve, reject) => {
           const child = spawn(how.command, how.args, { cwd: dir, env: process.env });

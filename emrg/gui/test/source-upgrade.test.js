@@ -103,7 +103,7 @@ test("the build clones the tag, refreshes dependencies and only then builds", ()
     assert.ok(i >= 0, `the script must contain: ${needle}`);
     return i;
   };
-  const clone = at("git clone --depth 1 --branch 'v0.4.37'");
+  const clone = at("git clone --progress --depth 1 --branch 'v0.4.37'");
   const guiDeps = at("npm --prefix emrg/gui ci");
   const rendererDeps = at("npm --prefix emrg/gui/renderer ci");
   const runtime = at("bash packaging/build-runtime.sh");
@@ -151,7 +151,7 @@ test("the Windows build is a PowerShell script that packs the install tree, not 
     assert.ok(i >= 0, `the Windows script must contain: ${needle}`);
     return i;
   };
-  const clone = at("git clone --depth 1 --branch 'v0.4.37'");
+  const clone = at("git clone --progress --depth 1 --branch 'v0.4.37'");
   const guiDeps = at("npm --prefix emrg/gui ci");
   const rendererDeps = at("npm --prefix emrg/gui/renderer ci");
   const runtime = at("packaging\\build-runtime.ps1");
@@ -196,4 +196,37 @@ test("the artifact path is read off the marker line only", () => {
   assert.strictEqual(src.parseArtifactLine("[emrg] source build finished\n"), null);
   assert.strictEqual(src.parseArtifactLine(""), null);
   assert.strictEqual(src.parseArtifactLine(`${src.ARTIFACT_MARKER}\n`), null);
+});
+
+test("every build step is numbered and timed, so the host can see which command is running", () => {
+  // 宿主 2026-12-25：源码编译要跑好几分钟，界面上只有一句「正在编译」等于卡死。
+  // 每一步都打一行 `[emrg] ===== step N/TOTAL: 命令`，跑完打一行耗时。
+  const tag = "v0.4.47";
+  const posix = src.sourceBuildScript({ tag, dir: "/tmp/d", log: "/tmp/d/build.log", platform: "darwin" }).text;
+  const win = src.sourceBuildScript({ tag, dir: "C:\\t", platform: "win32" }).text;
+
+  const total = Number((posix.match(/^TOTAL=(\d+)$/m) || [])[1]);
+  assert.ok(total > 0, "the posix script declares its step count");
+  assert.strictEqual([...posix.matchAll(/^step '/gm)].length, total, "every posix step is announced exactly once");
+  assert.strictEqual([...posix.matchAll(/^done_step$/gm)].length, total, "and closed exactly once");
+
+  const winTotal = Number((win.match(/^\$script:Total = (\d+)$/m) || [])[1]);
+  assert.strictEqual(winTotal, total, "both platforms plan the same number of steps");
+  assert.strictEqual([...win.matchAll(/^Step '/gm)].length, total, "every Windows step is announced exactly once");
+  assert.strictEqual([...win.matchAll(/^DoneStep$/gm)].length, total, "and closed exactly once");
+
+  // 步号行必须在它那一步的真实命令之前，命令本身照跑的那一条写，克隆带 --progress。
+  const cloneAt = posix.indexOf("git clone --progress --depth 1 --branch 'v0.4.47'");
+  const cloneStep = posix.indexOf("step 'git clone --progress --depth 1 --branch v0.4.47");
+  assert.ok(cloneStep >= 0 && cloneStep < cloneAt, "the clone is announced before it runs, with --progress on");
+  const winCloneAt = win.indexOf("git clone --progress --depth 1 --branch 'v0.4.47'");
+  const winCloneStep = win.indexOf("Step 'git clone --progress --depth 1 --branch v0.4.47");
+  assert.ok(winCloneStep >= 0 && winCloneStep < winCloneAt, "same on Windows");
+  assert.ok(posix.includes('echo "[emrg] ===== step $STEP/$TOTAL: $1"'), "the line names the step and its command");
+  assert.ok(
+    win.includes('"[emrg] ===== step " + $script:Step + "/" + $script:Total + ": " + $text'),
+    "the Windows line has the same shape",
+  );
+  assert.ok(posix.includes("done in $((SECONDS-T0))s"), "each step reports how long it took");
+  assert.ok(win.includes('" done in " + $s + "s"'), "and so does Windows");
 });

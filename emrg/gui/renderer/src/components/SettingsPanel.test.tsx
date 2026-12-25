@@ -777,6 +777,43 @@ describe("SettingsPanel — version reading (issue #3212)", () => {
     expect(lines.join(" | ")).toContain("downloading EMRG-0.4.6-macos-arm64.pkg");
   });
 
+  it("keeps the newest build line in view inside a scrolling log box (host, 2026-12-25)", async () => {
+    const checkUpdate = vi
+      .fn()
+      .mockResolvedValue(reading({ tag: "v0.4.6", version: "0.4.6", isNewer: true }));
+    const installUpdate = vi.fn().mockImplementation(() => new Promise(() => {}));
+    let push: (st: unknown) => void = () => {};
+    const onUpdateInstall = vi.fn((cb: (st: unknown) => void) => {
+      push = cb;
+      return () => {};
+    });
+    const updateInstallState = vi.fn().mockResolvedValue(null);
+    setup(
+      { checkUpdate, installUpdate, onUpdateInstall, updateInstallState },
+      { version: "0.4.5" },
+    );
+    fireEvent.click(screen.getByTestId("settings-tab-about"));
+    fireEvent.click(screen.getByTestId("settings-check-update"));
+    await waitFor(() => expect(screen.getByTestId("settings-install-update-source")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("settings-install-update-source"));
+    act(() => {
+      push({ tag: "v0.4.6", version: "0.4.6", log: ["[emrg] source build started"], done: false });
+    });
+    const box = screen.getByTestId("about-update-log");
+    // jsdom 不排版：给滚动高度一个真值，下一帧日志落地时组件必须把滚动条推到底。
+    Object.defineProperty(box, "scrollHeight", { configurable: true, value: 400 });
+    act(() => {
+      push({
+        tag: "v0.4.6",
+        version: "0.4.6",
+        log: ["[emrg] source build started", "[emrg] ===== step 1/8: git clone --progress --depth 1"],
+        done: false,
+      });
+    });
+    expect(box.scrollTop).toBe(400);
+    expect(box.textContent).toContain("step 1/8");
+  });
+
   it("restores the download's progress after the page is left and reopened (host, 2026-12-17)", async () => {
     const checkUpdate = vi
       .fn()

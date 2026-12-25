@@ -2480,3 +2480,18 @@ button.conn-chip.model-chip.own {
 .doc-image-drag {
   border-style: dashed;
 }
+/* 宿主 2026-12-25：源码编译要跑几分钟，日志一多就把设置页撑长，刚打的「step 3/8」也滚出
+   视野。固定高度的滚动框，最新的行总在底部。 */
+.react-shell .update-log {
+  max-height: 180px;
+  overflow-y: auto;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-secondary);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}

@@ -72,10 +72,13 @@ function psq(s) {
  * @returns {{name: string, text: string}} the file to write and what goes in it
  */
 function sourceBuildScriptWindows({ tag, dir }) {
-  const fail = (cmd) => [cmd, "if ($LASTEXITCODE -ne 0) { exit 1 }"];
-  const ps = (file) => [
-    `powershell -NoProfile -ExecutionPolicy Bypass -File ${file}`,
+  // 宿主 2026-12-25：界面上要看得出「执行了什么命令、跑到第几步」。每一真实命令前打一行
+  // `[emrg] ===== step 3/8: <命令>`，跑完打一行 `done in Ns`，进度框照这些行走。
+  const cmd = (text, run = text) => [
+    `Step ${psq(text)}`,
+    run,
     "if ($LASTEXITCODE -ne 0) { exit 1 }",
+    "DoneStep",
   ];
   const lines = [
     "$ErrorActionPreference = 'Stop'",
@@ -90,14 +93,26 @@ function sourceBuildScriptWindows({ tag, dir }) {
     `New-Item -ItemType Directory -Path ${psq(dir)} -Force | Out-Null`,
     `Set-Location ${psq(dir)}`,
     "if (Test-Path src) { Remove-Item src -Recurse -Force }",
-    `Write-Output "[emrg] cloning ${REPO_URL} at ${tag}"`,
-    `git clone --depth 1 --branch ${psq(tag)} ${psq(REPO_URL)} src`,
-    "if ($LASTEXITCODE -ne 0) { exit 1 }",
+    "$script:Total = 8",
+    "$script:Step = 0",
+    "$script:T0 = Get-Date",
+    "function Step($text) {",
+    "  $script:Step++",
+    "  $script:T0 = Get-Date",
+    '  Write-Output ""',
+    '  Write-Output ("[emrg] ===== step " + $script:Step + "/" + $script:Total + ": " + $text)',
+    "}",
+    "function DoneStep {",
+    "  $s = [int](((Get-Date) - $script:T0).TotalSeconds)",
+    '  Write-Output ("[emrg] ===== step " + $script:Step + "/" + $script:Total + " done in " + $s + "s")',
+    "}",
+    ...cmd(
+      `git clone --progress --depth 1 --branch ${tag} ${REPO_URL} src`,
+      `git clone --progress --depth 1 --branch ${psq(tag)} ${psq(REPO_URL)} src`,
+    ),
     "Set-Location src",
-    'Write-Output "[emrg] refreshing dependencies (emrg/gui)"',
-    ...fail("npm --prefix emrg/gui ci"),
-    'Write-Output "[emrg] refreshing dependencies (emrg/gui/renderer)"',
-    ...fail("npm --prefix emrg/gui/renderer ci"),
+    ...cmd("npm --prefix emrg/gui ci"),
+    ...cmd("npm --prefix emrg/gui/renderer ci"),
     // 宿主 2026-12-25：连不上 pypi.org 时不让人去配 pip，脚本自己探一次再决定源；
     // 宿主已经配过源（PIP_INDEX_URL 或 pip.conf）就不插手。
     "if (-not $env:PIP_INDEX_URL -and -not (Test-Path (Join-Path $env:USERPROFILE '.config\\pip\\pip.conf')) -and -not (Test-Path (Join-Path $env:USERPROFILE '.pip\\pip.conf'))) {",
@@ -110,16 +125,11 @@ function sourceBuildScriptWindows({ tag, dir }) {
     '    Write-Output "[emrg] pypi.org does not answer - pip uses the Tsinghua mirror"',
     "  }",
     "}",
-    'Write-Output "[emrg] building the runtime (standalone python, pip deps, source)"',
-    ...ps("packaging\\build-runtime.ps1"),
-    'Write-Output "[emrg] generating icon assets"',
-    ...ps("packaging\\gen-assets.ps1"),
-    'Write-Output "[emrg] building the renderer"',
-    ...fail("npm --prefix emrg/gui/renderer run build"),
-    'Write-Output "[emrg] running electron-builder"',
-    ...fail("npm --prefix emrg/gui run dist"),
-    'Write-Output "[emrg] packing the install tree"',
-    ...ps("packaging\\pack-install-tree.ps1"),
+    ...cmd("powershell -NoProfile -ExecutionPolicy Bypass -File packaging\\build-runtime.ps1"),
+    ...cmd("powershell -NoProfile -ExecutionPolicy Bypass -File packaging\\gen-assets.ps1"),
+    ...cmd("npm --prefix emrg/gui/renderer run build"),
+    ...cmd("npm --prefix emrg/gui run dist"),
+    ...cmd("powershell -NoProfile -ExecutionPolicy Bypass -File packaging\\pack-install-tree.ps1"),
     "$zip = Get-ChildItem -Path (Join-Path $PWD 'dist\\artifacts') -Filter 'EMRG-*-windows-x64-files.zip' -ErrorAction SilentlyContinue | Select-Object -First 1",
     "if (-not $zip) {",
     '  Write-Output "EMRG_NEEDS_TOOL=none: the build finished but produced no installer package under dist/artifacts"',
@@ -155,6 +165,12 @@ function sourceBuildScript({ tag, dir, platform = process.platform }) {
     // lines instead.
     "set -u",
     "echo '[emrg] source build started'",
+    // 宿主 2026-12-25：界面上要看得出「执行了什么命令、跑到第几步」。每一真实命令前打一行
+    // `[emrg] ===== step 3/8: <命令>`，跑完打一行 `done in Ns`，进度框照这些行走。
+    "TOTAL=8",
+    "STEP=0",
+    'step() { STEP=$((STEP+1)); T0=$SECONDS; echo; echo "[emrg] ===== step $STEP/$TOTAL: $1"; }',
+    'done_step() { echo "[emrg] ===== step $STEP/$TOTAL done in $((SECONDS-T0))s"; }',
     // The host may have these anywhere — asdf shims, ~/.local/bin, Homebrew — and a
     // non-interactive shell does not read the rc files that put them on PATH.
     'export PATH="$HOME/.local/bin:$HOME/.asdf/shims:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
@@ -167,15 +183,18 @@ function sourceBuildScript({ tag, dir, platform = process.platform }) {
     `mkdir -p ${q(dir)} || exit 1`,
     `cd ${q(dir)} || exit 1`,
     `rm -rf src`,
-    `echo "[emrg] cloning ${REPO_URL} at ${tag}"`,
-    `git clone --depth 1 --branch ${q(tag)} ${q(REPO_URL)} src || exit 1`,
+    `step ${q(`git clone --progress --depth 1 --branch ${tag} ${REPO_URL} src`)}`,
+    `git clone --progress --depth 1 --branch ${q(tag)} ${q(REPO_URL)} src || exit 1`,
+    "done_step",
     `cd src || exit 1`,
     // Dependencies first: the GUI's own devDependencies (electron, electron-builder) and
     // the renderer's (vite, typescript) are what the build below runs on.
-    'echo "[emrg] refreshing dependencies (emrg/gui)"',
+    `step ${q("npm --prefix emrg/gui ci")}`,
     "npm --prefix emrg/gui ci || exit 1",
-    'echo "[emrg] refreshing dependencies (emrg/gui/renderer)"',
+    "done_step",
+    `step ${q("npm --prefix emrg/gui/renderer ci")}`,
     "npm --prefix emrg/gui/renderer ci || exit 1",
+    "done_step",
     // 宿主 2026-12-25：连不上 pypi.org 时不让人去配 pip，脚本自己探一次再决定源；
     // 宿主已经配过源（PIP_INDEX_URL 或 pip.conf）就不插手。探测带 8 秒上限。
     'if [ -z "${PIP_INDEX_URL:-}" ] && [ ! -f "$HOME/.config/pip/pip.conf" ] && [ ! -f "$HOME/.pip/pip.conf" ]; then',
@@ -186,16 +205,21 @@ function sourceBuildScript({ tag, dir, platform = process.platform }) {
     '    echo "[emrg] pypi.org does not answer - pip uses the Tsinghua mirror"',
     "  fi",
     "fi",
-    'echo "[emrg] building the runtime (standalone python, pip deps, source)"',
+    `step ${q("bash packaging/build-runtime.sh")}`,
     "bash packaging/build-runtime.sh || exit 1",
-    'echo "[emrg] generating icon assets"',
+    "done_step",
+    `step ${q("bash packaging/gen-assets.sh")}`,
     "bash packaging/gen-assets.sh || exit 1",
-    'echo "[emrg] building the renderer"',
+    "done_step",
+    `step ${q("npm --prefix emrg/gui/renderer run build")}`,
     "npm --prefix emrg/gui/renderer run build || exit 1",
-    'echo "[emrg] running electron-builder"',
+    "done_step",
+    `step ${q("npm --prefix emrg/gui run dist")}`,
     "npm --prefix emrg/gui run dist || exit 1",
-    'echo "[emrg] building the installer package"',
+    "done_step",
+    `step ${q(`bash packaging/make-installer.sh ${platform === "darwin" ? "darwin" : "linux"}`)}`,
     `bash packaging/make-installer.sh ${q(platform === "darwin" ? "darwin" : "linux")} || exit 1`,
+    "done_step",
     `ARTIFACT="$(ls dist/artifacts/EMRG-*.pkg dist/artifacts/EMRG-*.AppImage 2>/dev/null | head -1)"`,
     'if [ -z "$ARTIFACT" ]; then',
     '  echo "EMRG_NEEDS_TOOL=none: the build finished but produced no installer package under dist/artifacts"',

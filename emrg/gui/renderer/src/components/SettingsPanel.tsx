@@ -261,6 +261,14 @@ function VersionReading({
   // 宿主 2026-12-23：两步 —— 下完核对过的那一份停在 "ready"，这才出现「升级到」按钮。
   const ready = progress?.phase === "ready";
   const applying = progress?.phase === "applying";
+  // 宿主 2026-12-25：源码编译的日志一多就把设置页撑长，刚打的「step 3/8」滚出视野。
+  // 日志框固定高度，新的一行落地就滚到底。
+  const logRef = useRef<HTMLDivElement>(null);
+  const logCount = progress?.log?.length ?? 0;
+  useEffect(() => {
+    const el = logRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [logCount]);
   const state = checking
     ? "checking"
     : !reading
@@ -360,11 +368,13 @@ function VersionReading({
           {typeof progress.percent === "number" ? (
             <span data-testid="about-update-percent"> {progress.percent}%</span>
           ) : null}
-          {(progress.log || []).map((line, i) => (
-            <div key={i} data-testid="about-update-log-line">
-              {line}
-            </div>
-          ))}
+          <div className="update-log" data-testid="about-update-log" ref={logRef}>
+            {(progress.log || []).map((line, i) => (
+              <div key={i} data-testid="about-update-log-line">
+                {line}
+              </div>
+            ))}
+          </div>
         </div>
       ) : null}
       {installError ? (
