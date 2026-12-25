@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EMRG 会话终端 —— 设计文档</title>
+<style>
+  :root{
+    --ink:#191b20; --muted:#5f6570; --rule:#e4e6ea; --head:#d5d8de;
+    --accent:#1b4fd8; --wash:#f6f7f9;
+  }
+  body{
+    margin:0 auto; max-width:860px; padding:34px 26px 60px; color:var(--ink);
+    font:15px/1.63 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  h1{font-size:25px;line-height:1.34;letter-spacing:-.01em;margin:0 0 12px}
+  .meta{font-size:13px;color:var(--muted);border-bottom:1px solid var(--rule);padding-bottom:13px;margin:0 0 22px}
+  .meta span+span:before{content:"·";margin:0 8px;color:var(--head)}
+  .lead{background:var(--wash);border-left:3px solid var(--accent);padding:13px 15px;margin:0 0 22px;font-size:15px}
+  .lead p{margin:0}
+  nav.toc{border:1px solid var(--rule);border-radius:5px;padding:12px 16px;margin:0 0 26px;background:#fcfcfd}
+  nav.toc h2{font-size:12.5px;letter-spacing:.08em;color:var(--muted);font-weight:600;margin:0 0 8px}
+  nav.toc ol{margin:0;padding-left:20px}
+  nav.toc li{margin:0 0 4px;font-size:14px}
+  nav.toc a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--head)}
+  nav.toc a:hover{border-bottom-color:var(--accent);color:var(--accent)}
+  details{border-top:1px solid var(--rule);padding:0}
+  details:last-of-type{border-bottom:1px solid var(--rule)}
+  details>summary{
+    cursor:pointer;list-style:none;padding:14px 2px;font-size:16.5px;font-weight:600;letter-spacing:.01em;
+    display:flex;gap:9px;align-items:baseline;
+  }
+  details>summary::-webkit-details-marker{display:none}
+  details>summary:before{content:"▸";color:var(--head);font-weight:400;font-size:13px}
+  details[open]>summary:before{content:"▾"}
+  details>summary .n{color:var(--head);font-weight:400}
+  details>section{padding:0 2px 18px 22px}
+  h3{font-size:14px;margin:18px 0 7px;color:#2c313a}
+  p{margin:0 0 10px}
+  ul,ol{margin:0 0 12px;padding-left:21px}
+  li{margin:0 0 5px}
+  table{width:100%;border-collapse:collapse;font-size:13.5px;margin:4px 0 14px}
+  th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+  th{font-weight:600;background:#fafbfc;border-bottom:1px solid var(--head)}
+  td:first-child,th:first-child{padding-left:0}
+  td:last-child,th:last-child{padding-right:0}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.89em;background:#f2f3f5;padding:1px 4px;border-radius:3px}
+  pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f7f8fa;border:1px solid var(--rule);border-radius:4px;padding:11px 13px;margin:2px 0 14px}
+  pre code{background:none;padding:0;font-size:12.5px;line-height:1.55}
+  .note{font-size:13px;color:var(--muted)}
+  .warn{font-size:13.5px;border-left:2px solid #c9ccd3;padding-left:11px;color:#3c414b;margin:0 0 12px}
+  .cap{font-size:12.5px;color:var(--muted);margin:0 0 16px}
+
+  /* 界面示意图：绝对定位的真实尺寸方块 */
+  .mock{position:relative;width:760px;max-width:100%;height:404px;border:1px solid var(--head);border-radius:6px;
+        overflow:hidden;background:#fff;font-size:11px;line-height:1.45;margin:4px 0 7px}
+  .m-side{position:absolute;left:0;top:0;width:158px;height:100%;border-right:1px solid var(--rule);background:#fbfbfc}
+  .m-sidehead{position:absolute;left:10px;top:9px;font-size:10px;color:var(--muted);letter-spacing:.06em}
+  .m-row{position:absolute;left:8px;width:142px;height:24px;border-radius:4px;padding:4px 8px;box-sizing:border-box;
+         white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#2c313a}
+  .m-row.on{background:#e8edfb;color:#14327f;font-weight:600}
+  .m-menu{position:absolute;left:154px;top:84px;width:112px;background:#fff;border:1px solid var(--head);border-radius:5px;
+          box-shadow:0 3px 10px rgba(20,30,60,.12);padding:4px 0;z-index:3}
+  .m-menu div{padding:5px 10px;white-space:nowrap;background:#e8edfb;color:#14327f}
+  .m-chat{position:absolute;left:159px;top:0;right:0;height:214px}
+  .m-bub{position:absolute;border:1px solid var(--rule);border-radius:8px;background:#fafbfc}
+  .m-bub.me{background:#eef2fc;border-color:#dbe3f8}
+  .m-composer{position:absolute;left:14px;right:14px;top:174px;height:32px;border:1px solid var(--head);border-radius:6px;
+              padding:8px 10px;box-sizing:border-box;color:#9aa0aa}
+  .m-handle{position:absolute;left:159px;right:0;top:214px;height:6px;background:#f2f3f5}
+  .m-handle:after{content:"";position:absolute;left:50%;top:2px;width:44px;margin-left:-22px;height:2px;border-radius:2px;background:var(--head)}
+  .m-term{position:absolute;left:159px;right:0;top:220px;bottom:0;background:#fff}
+  .m-tabs{position:relative;height:27px;border-bottom:1px solid var(--rule);background:#fbfbfc}
+  .m-tab{position:absolute;top:0;height:27px;padding:6px 9px;box-sizing:border-box;border-right:1px solid var(--rule);color:#5f6570}
+  .m-tab.on{background:#fff;color:#191b20;font-weight:600;border-bottom:1px solid #fff}
+  .m-plus{position:absolute;left:96px;top:0;width:26px;height:27px;text-align:center;padding-top:5px;box-sizing:border-box;color:#5f6570;font-size:14px}
+  .m-closetab{position:absolute;right:10px;top:0;height:27px;padding:6px 0;color:#8a9099}
+  .m-body{padding:9px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:#2c313a}
+  .m-body div{white-space:pre}
+  .m-cur{display:inline-block;width:6px;height:12px;background:#191b20;vertical-align:-2px}
+</style>
+</head>
+<body>
+
+<h1>EMRG 会话终端 —— 设计文档</h1>
+<p class="meta"><span>2026-12-25</span><span>承接宿主 8 条需求</span></p>
+
+<div class="lead">
+<p>终端是 daemon 的资源，GUI 只是它的显示器。pty 跑在 daemon 里，所以收起面板、关掉窗口、换一台机器打开同一条会话，shell 都还在。</p>
+</div>
+
+<nav class="toc">
+<h2>目录</h2>
+<ol>
+<li><a href="#s1">终端住在 daemon 里，窗口只是它的显示器</a></li>
+<li><a href="#s2">右键会话或目录打开，面板落在聊天区下方，上面是标签条</a></li>
+<li><a href="#s3">终端帧带 session_id，所以本地和远程走同一条路</a></li>
+<li><a href="#s4">三种关闭粒度，只有关标签会杀进程</a></li>
+<li><a href="#s5">平台差异只有两处：pty 与终端模拟</a></li>
+<li><a href="#s6">分五步做完</a></li>
+</ol>
+</nav>
+
+<details id="s1" open>
+<summary><span class="n">01</span>终端住在 daemon 里，窗口只是它的显示器</summary>
+<section>
+<table>
+<tr><th>东西</th><th>归谁</th><th>活多久</th></tr>
+<tr><td>pty 与 shell 进程</td><td>daemon（新增 <code>emrg/server/terminal.py</code>）</td><td>到 <code>terminal_close</code>、shell 自己退出，或 daemon 退出</td></tr>
+<tr><td>终端列表：id、标题、目录、shell、退出码</td><td>daemon 内存</td><td>同上；daemon 重启后清空</td></tr>
+<tr><td>最近 128 KiB 输出</td><td>daemon 内存</td><td>同上</td></tr>
+<tr><td>面板开合、面板高度、Windows 上次选的 shell</td><td>渲染层的 <code>localStorage</code>，新加三个键</td><td>跨 GUI 重启，只在装了这块窗口盘的机器上</td></tr>
+<tr><td>左栏里打开着哪几条会话</td><td><code>~/.emrg/global/gui_state.json</code></td><td>跨 GUI 重启</td></tr>
+</table>
+<p>VS Code 的终端跟着窗口走，窗口一关，那些 shell 就结束了。我们的挂在 daemon 上：关掉窗口只断一条 WebSocket，pty 继续跑，输出继续进那 128 KiB 缓冲；新窗口连上以后 <code>terminal_attach</code> 把缓冲重放给它。远程会话同一条规则，pty 在那台机器的 daemon 里。</p>
+<p class="warn">终端拿到的是 daemon 进程的权限，和 daemon 进程一样不受工作区限制。不做沙箱，不限制路径。</p>
+<p>终端和 agent 的 bash 工具站在同一个 agent 目录里，跑起来谁也不锁谁——和开两个终端窗口对着一个仓库一样。</p>
+<p>不另设授权：带 token 连上 daemon 的客户端都能开终端，这没有超出它已经能发一条 <code>task</code> 让 agent 跑 bash 的范围。</p>
+</section>
+</details>
+
+<details id="s2" open>
+<summary><span class="n">02</span>右键会话或目录打开，面板落在聊天区下方，上面是标签条</summary>
+<section>
+
+<div class="mock">
+  <div class="m-side">
+    <div class="m-sidehead">会话</div>
+    <div class="m-row" style="top:28px">emrg：终端设计</div>
+    <div class="m-row" style="top:56px">seek：登录排查</div>
+    <div class="m-row on" style="top:84px">aitokenpool：镜像升级</div>
+  </div>
+  <div class="m-menu"><div>打开终端</div></div>
+  <div class="m-chat">
+    <div class="m-bub" style="left:16px;top:16px;width:310px;height:46px"></div>
+    <div class="m-bub me" style="right:16px;top:74px;width:230px;height:36px"></div>
+    <div class="m-composer">输入消息…</div>
+  </div>
+  <div class="m-handle"></div>
+  <div class="m-term">
+    <div class="m-tabs">
+      <div class="m-tab on" style="left:0;width:38px">1</div>
+      <div class="m-tab" style="left:38px;width:38px">2</div>
+      <div class="m-plus">+</div>
+      <div class="m-closetab">收起面板 ×</div>
+    </div>
+    <div class="m-body">
+      <div>argszero@mac emrg % git status</div>
+      <div>On branch master</div>
+      <div>nothing to commit, working tree clean</div>
+      <div>argszero@mac emrg % <span class="m-cur"></span></div>
+    </div>
+  </div>
+</div>
+<p class="cap">右键会话行 →「打开终端」；目录树的任意一行右键也有同一项。面板在聊天区下方，上沿可拖。</p>
+
+<table>
+<tr><th>动作</th><th>结果</th></tr>
+<tr><td>任意会话行右键 →「打开终端」</td><td>打开这条会话的终端面板；它没有活着的终端时，立刻开一个。菜单项挂在三处会话列表的行上：会话栏的 <code>open-session-item</code>、项目会话列表的 <code>agent-session-row</code>、打开会话对话框的 <code>open-session-session</code>（<code>OpenSessionDialog.tsx:166</code>）。这三处现在都没有 <code>onContextMenu</code></td></tr>
+<tr><td>目录树任意一行右键 →「打开终端」</td><td>开在这条会话的面板里，初始目录就是右键的那一行：目录行是它自己，文件行是它的父目录，根行是根。渲染层把这一行的路径原样放进 <code>terminal_open</code> 的 <code>cwd</code>，是目录还是文件由那台机器的 daemon 判（<code>os.path.dirname</code>），客户端不拼路径，也不用管那边的分隔符。没有当前会话时这一项不出现——面板跟着会话，<code>activeSid</code> 是 <code>null</code> 就没有面板可开（<code>Shell.tsx:213</code>，最后一个会话关掉时置空，<code>:1175</code>）。会话行的右键不受这个限：右键的那一行自己就是会话</td></tr>
+<tr><td>标签条上的 <code>+</code></td><td>再开一个，标题用这条会话里最小的空号</td></tr>
+<tr><td>点某个标签</td><td>切到那个终端，xterm 重新 fit 并把新尺寸发给 daemon</td></tr>
+<tr><td>标签上的 ×</td><td>shell 还活着先弹确认框；已经退出的直接关</td></tr>
+<tr><td>面板头部的「收起面板」</td><td>收起面板，pty 一个都不动</td></tr>
+<tr><td>拖面板上沿</td><td>改高度，默认 260 像素，写进 <code>localStorage</code> 的 <code>emrg.terminal.height</code></td></tr>
+<tr><td>双击标签标题</td><td>改名，发 <code>terminal_rename</code></td></tr>
+</table>
+<p class="note">界面状态就别往 <code>gui_state.json</code> 里塞：那个文件只装 <code>openSessions</code> 和 <code>activeSid</code>（<code>emrg/gui/gui-state.js</code> 的开头写着），条目还按 <code>isOpenEntry</code> 过滤，加一种新状态的形状会把它弄脏。列宽已经有先例：<code>LS_LEFT_WIDTH = "emrg.cockpit.leftWidth"</code>（<code>cockpit.ts:52</code>），用 <code>storedColumnWidth</code>／<code>persistColumnWidth</code>（<code>:91</code>／<code>:102</code>）读写 <code>localStorage</code>。终端面板的三个键照这个来，例如 <code>emrg.terminal.height</code>、<code>emrg.terminal.open</code>、<code>emrg.terminal.shell</code>。</p>
+<p>面板跟着它所属的会话：切到另一条会话，显示的是那条会话自己的面板状态。远程会话的面板长相一样，标签条上不区分，网络那头是哪台机器对使用者不可见。</p>
+<p class="note">菜单组件是现成的 <code>ContextMenu.tsx</code>（目录树和编辑器面板在用的那个），给会话行加 <code>onContextMenu</code>。目录树的菜单已经有了：<code>FileTree.tsx</code> 的 <code>menuItems</code> 是三项（复制完整路径、用默认程序打开、刷新），加第四项。要动三处：菜单 id 的类型 <code>FileTreeMenuId = ContextMenuId | "refresh"</code>（<code>:102</code>）再加一个，<code>menuItems</code> 里加一项，<code>pick</code>（<code>:454</code>）里加一个分支——它现在只认 <code>refresh</code> 和 <code>copy</code>，其余都掉进「用默认程序打开」。三棵树都挂在 <code>LeftTrees.tsx</code>（agent 目录、会话目录、额外可写根）里，用的是同一个 <code>FileTree</code>，改一处三棵树都有；根行也走同一个菜单，所以右键根就是拿根当目录。面板挂在 <code>Shell.tsx</code> 主列的 <code>Composer</code> 下面、<code>&lt;/main&gt;</code> 里面。
+拖上沿要另做一条横向分隔条：<code>ResizeHandle.tsx</code> 只有 <code>left</code>/<code>right</code> 两向，拖的是 <code>clientX</code>，光标 <code>col-resize</code>，<code>aria-orientation</code> 写死 <code>vertical</code>；要加一条 <code>bottom</code> 分支，拖 <code>clientY</code>，光标 <code>row-resize</code>，<code>aria-orientation="horizontal"</code>。还有两处跟着横向走：拖起来时它在 <code>body</code> 上挂 <code>col-resizing</code> 把光标钉住、禁掉选字（<code>ResizeHandle.tsx:37</code>，样式在 <code>cockpit.css:520</code>），横向那条要配一个 <code>row-resizing</code>；尺寸夹取用的是 <code>resizedWidth</code>（<code>cockpit.ts:80</code>），算式只对宽度有意义，高度要有自己的上下限。</p>
+</section>
+</details>
+
+<details id="s3" open>
+<summary><span class="n">03</span>终端帧带 session_id，所以本地和远程走同一条路</summary>
+<section>
+
+<h3>上行，客户端发给 daemon</h3>
+<table>
+<tr><th>帧</th><th>字段</th><th>回来的帧</th></tr>
+<tr><td><code>terminal_list</code></td><td>session_id</td><td><code>terminal_list_result</code></td></tr>
+<tr><td><code>terminal_open</code></td><td>session_id, cols, rows, shell, cwd（可选）</td><td><code>terminal_opened</code></td></tr>
+<tr><td><code>terminal_attach</code></td><td>session_id, terminal_id</td><td><code>terminal_attached</code></td></tr>
+<tr><td><code>terminal_input</code></td><td>session_id, terminal_id, data（base64）</td><td>无</td></tr>
+<tr><td><code>terminal_resize</code></td><td>session_id, terminal_id, cols, rows</td><td>无</td></tr>
+<tr><td><code>terminal_rename</code></td><td>session_id, terminal_id, title</td><td><code>terminal_renamed</code></td></tr>
+<tr><td><code>terminal_close</code></td><td>session_id, terminal_id</td><td><code>terminal_closed</code></td></tr>
+</table>
+
+<h3>下行，daemon 推给客户端</h3>
+<table>
+<tr><th>帧</th><th>字段</th></tr>
+<tr><td><code>terminal_list_result</code></td><td>session_id, terminals[ ]：terminal_id, title, cwd, shell, cols, rows, alive, exit_code</td></tr>
+<tr><td><code>terminal_opened</code></td><td>session_id, terminal_id, title, cwd, shell, cols, rows</td></tr>
+<tr><td><code>terminal_attached</code></td><td>session_id, terminal_id, title, cols, rows, alive, exit_code, replay（base64）</td></tr>
+<tr><td><code>terminal_output</code></td><td>session_id, terminal_id, data（base64）</td></tr>
+<tr><td><code>terminal_exit</code></td><td>session_id, terminal_id, code</td></tr>
+<tr><td><code>terminal_renamed</code></td><td>session_id, terminal_id, title</td></tr>
+<tr><td><code>terminal_closed</code></td><td>session_id, terminal_id</td></tr>
+</table>
+
+<p><code>terminal_opened</code> 和 <code>terminal_attached</code> 把发起那条连接订到这个终端，输出只推给订阅者。连接断开，订阅跟着消失，pty 不动。摘这一条的地方是 daemon 每条连接断开时的收尾段（<code>daemon.py:2474</code>–<code>:2480</code>：从 <code>_session_subscribers</code> 摘掉这条连接、<code>_all_connections.discard(ws)</code>、<code>_relay.clients.drop_client(ws)</code>）；终端订阅表要在这同一段里摘，否则一个已经断掉的连接留在表里，每条终端每 16 毫秒都对着它发一帧。</p>
+<p>换会话碰不到它：客户端切到别的会话时，那段代码（<code>daemon.py:2243</code>）只在 <code>SESSION_ATTACHING_MESSAGE_TYPES</code> 里更新 <code>_session_subscribers</code>；终端帧不在那个集合里，订阅也是另一张表。所以切走再切回来，终端标签和它的订阅都还在。</p>
+<p>两个窗口看着同一个终端，看到的得是同一份。输出本来就推给每个订阅者；改名和关闭也一样，不是只回给发起者：daemon 把 <code>terminal_renamed</code>、<code>terminal_closed</code> 发给订着这个终端的每条连接，发起者那份被他自己那条命令的回答认领（<code>_resolvePending</code>，<code>daemon_client.js:1157</code>），其他窗口那份按名字转发当事件。形状现成——<code>rewind_result</code> 就是这么走的：daemon 发给每个订阅者（<code>daemon.py:5115</code>），客户端按名字转发（<code>daemon_client.js:1396</code>），注释还写着发起者的那份由主进程自己补。关标签时另一个窗口也会收到 <code>terminal_exit</code>：进程组被杀，pty 读到 EOF。尺寸没得商量：pty 只有一个 cols/rows，谁最后发 <code>terminal_resize</code> 就听谁的，两个窗口大小不同时后动的那一个说了算。</p>
+<p>输出不走 <code>_broadcast</code>，用 <code>ws.send</code> 直接推给订阅的那几条连接：<code>_broadcast</code> 是发给所有客户端的，终端输出不该跑进没订这个终端的窗口。这一点有守卫盯着——<code>emrg/gui/test/daemon_client.test.js:1171</code> 那条用例解析 <code>daemon.py</code> 里每个 <code>_broadcast(…)</code> 载荷的 <code>type</code>，中间层不转发的类型必须具名写进 <code>NOT_FORWARDED</code>（现在是空表）。哪天有人把 <code>terminal_output</code> 改成 <code>_broadcast</code>，这条守卫当场变红，同时要求中间层加上转发分支。</p>
+
+<h3>远程不用新通道</h3>
+<p>每条终端帧都带 <code>session_id</code>。远程会话的 id 是 <code>remote|machine|session</code>，daemon 在分派任何消息之前就先看这个字段：</p>
+<pre><code># emrg/server/daemon.py:2219
+_remote = _relay_split_remote(str(data.get("session_id") or ""))
+if _remote is not None and self._relay is not None:
+    await self._relay.carry(ws, _remote[0], _remote[1], data)
+    continue</code></pre>
+<p>这一钩子把帧原样交给 <code>relay.py:270</code> 的 <code>carry</code>，由隧道送到那台机器的 daemon，隧道出口把前缀剥掉，那台机器按自己的 <code>session_id</code> 分派。回程 <code>ClientTunnel.pump</code>（<code>relay.py:534</code>）把 <code>session_id</code> 改回 <code>remote|machine|session</code>，并把 <code>session_id</code> 不是 <code>remote|</code> 开头的帧丢掉。所以终端帧的会话字段必须叫 <code>session_id</code>。从目录树右键开的终端带一个 <code>cwd</code>，跟 <code>task</code>、<code>resume_session</code> 带的是同一个名字。这个路径出自那台机器——目录树列的是 <code>origin</code> 那一侧的目录（<code>Shell.tsx:895</code> 的 <code>bridge.listDir(p, origin)</code>，远程会话的 <code>origin</code> 是 <code>remote|&lt;sid&gt;</code>），送到那边存在。不带 <code>cwd</code> 时（会话行右键、标签条上的 <code>+</code>），初始目录由持有那条会话的机器自己解析。</p>
+<p>隧道今天会把这个 <code>cwd</code> 换掉：去程 <code>ClientTunnel.forward</code> 无条件删掉 <code>cwd</code>（<code>relay.py:597</code>），到了那台机器 <code>TunnelSocket._with_cwd</code>（<code>relay.py:126</code>）又给任何「有 <code>session_id</code> 且没 <code>cwd</code>」的帧补上会话目录（<code>_open_tunnel</code> 从 <code>_locate</code> 拿的那个，<code>:418</code>）。这一删一补是给「<code>cwd</code> 是本机的」那些帧准备的：别的机器上的会话，客户端解出来的路径在那边不存在，该由持有会话的机器说了算——客户端自己也已按这个道理走，远程会话的 <code>targetPath</code> 就是空串（<code>main.js:962</code>），等隧道补上。终端帧不是这个情形：它的目录本来就在那边，被删掉只剩会话目录顶替，右键的那一行没了，人在错的目录里敲命令。所以这条隧道规则改成本来的样子：只给没带 <code>cwd</code> 的帧补，自带的一律原样送到，把那个 <code>pop</code> 删掉。删它之前先找齐还带本机 <code>cwd</code> 的远程命令——<code>task</code>、<code>resume_session</code>、<code>compact</code>、<code>clear_session</code> 在 <code>main.js</code> 里发的是 <code>resolveSessionCwd(sid)</code>——它们该发空串或干脆不发。这一改和终端在同一个 PR 里做，第 4 步，配一条用例：一条带 <code>cwd</code> 的终端帧穿过隧道，<code>cwd</code> 一字不变。</p>
+<p>两台机器之间不开端口、不建 SSH、不要求互信：隧道已经由服务端和那台机器自己的 token 认证过，终端帧只是它上面的又一种帧。</p>
+<p>隧道是每个远程会话一条，对话帧和终端输出共用它，所以下面那个 16 毫秒的合批对远程终端不是可选优化。</p>
+<p>终端帧不进 <code>SESSION_ATTACHING_MESSAGE_TYPES</code>（<code>daemon.py:520</code>）：它不切换连接的视图，订阅由终端自己那张表管。</p>
+
+<h3>输出合批，输入分片</h3>
+<p>合批：pty 读到的字节先攒，距上次发送满 16 毫秒或攒到 64 KiB 就发一帧，一帧不超过 128 KiB。背压就是 <code>await ws.send</code>：发不出去，读暂停，pty 缓冲满，进程自己阻塞。一个字节都不丢。它的阈值是现成的：<code>serve()</code>（<code>daemon.py:1659</code>）只传 <code>max_size</code> 和 <code>ping_timeout=300</code>，没传 <code>write_limit</code>，所以是 websockets 默认的 32 KiB——那条连接的写缓冲越过 32 KiB，<code>send()</code> 里的 <code>drain()</code> 就等着，<code>await</code> 不返回，读线程跟着慢下来。</p>
+<p>输入分片：<code>terminal_input</code> 的 <code>data</code> 是 base64，一次粘贴可能很大。帧的上限三处都是 16 MiB——daemon 的 <code>serve()</code> 传 <code>max_size=16 * 1024 * 1024</code>（<code>daemon.py:1662</code>），隧道两端同样（<code>relay.py:245</code>、<code>:532</code>），客户端 <code>MAX_PAYLOAD</code>（<code>daemon_client.js:120</code>，<code>:858</code> 交给 <code>new WebSocket</code>）。超过 <code>max_size</code> 的帧，websockets 17.4 以 1009 关掉这条连接（<code>frames.py:63</code> 的 <code>MESSAGE_TOO_BIG</code>）——一次大粘贴会把这条连接上的会话推送和终端订阅一起断掉。所以渲染层发送前先切片：一片 64 KiB，按 base64 之前的原始字节算，顺序发。同一条 WebSocket 保序，pty 那头收到的还是原来那串字节。</p>
+<p>谁发：pty 的读线程不碰 <code>ws</code>。daemon 现在所有发送都在事件循环里（<code>_send</code>，<code>daemon.py:2722</code>，不持锁），读线程要把字节交回循环，现成的形状是 <code>asyncio.run_coroutine_threadsafe</code>（<code>daemon.py:8463</code>）；每条终端一个发送协程，16 毫秒的合批和 <code>await ws.send</code> 都在它身上。读线程和它之间是一个有界缓冲：缓冲满了读线程就停，pty 缓冲跟着满，进程自己阻塞——上面那句背压就是这样一路传到底的。一个连接上订了几个终端，就是几条协程往同一个 <code>ws</code> 上发整帧，这不撞：websockets 17.4 的 <code>send()</code> 只在发分片消息时才排队等前一片，实测两个协程各发 200 个 JSON 帧到同一连接，400 个全到，没有异常。</p>
+<p>尺寸：<code>terminal_open</code> 带初始 cols/rows，之后每次 fit 发 <code>terminal_resize</code>。</p>
+<p>失败时回一个 <code>error</code> 帧，形状和 <code>session_roots</code> 的回答一样：<code>type</code> 加 <code>error</code>。这里的 <code>type</code> 填的是应答帧的名字，不是命令名——<code>terminal_open</code> 失败带 <code>terminal_opened</code>，<code>terminal_list</code> 失败带 <code>terminal_list_result</code>。主进程的 <code>_resolvePending</code>（<code>daemon_client.js:1157</code>）就是按应答帧名去挂着的等待队列里找那一条命令：它的注释写着 daemon 造的 116 条带 <code>type</code> 的错误帧里没有一条填命令名。填成命令名，那条命令会一直等到超时。同形的一对：<code>list_sessions</code> 缺 <code>cwd</code> 时回的错帧带 <code>"type": "sessions_list"</code>（<code>daemon.py:4039</code>）。</p>
+</section>
+</details>
+
+<details id="s4" open>
+<summary><span class="n">04</span>三种关闭粒度，只有关标签会杀进程</summary>
+<section>
+<table>
+<tr><th>动作</th><th>pty</th><th>标签</th><th>记在哪</th></tr>
+<tr><td>收起面板</td><td>继续跑</td><td>还在 daemon 的列表里</td><td>渲染层 <code>localStorage</code> 的 <code>emrg.terminal.open</code></td></tr>
+<tr><td>关掉 GUI 窗口</td><td>继续跑</td><td>还在 daemon 的列表里</td><td>下次连上 <code>terminal_list</code> 重新列出</td></tr>
+<tr><td>关标签（×）</td><td>杀掉整个进程组</td><td>消失</td><td>daemon</td></tr>
+<tr><td>shell 自己退出</td><td>已经结束</td><td>留在面板上，显示退出码</td><td>daemon 记 <code>exit_code</code></td></tr>
+</table>
+<ul>
+<li>每条会话最多 8 个终端。第 9 个 <code>terminal_open</code> 回 <code>error</code> 帧，文字说先关一个。</li>
+<li>已经退出的终端还留在列表里，带着退出码和那 128 KiB 输出，照样占名额；关掉它的标签就腾出来。</li>
+<li>标题是这条会话里最小的空号；改名不超过 64 个字符。</li>
+<li>输出缓冲 128 KiB；溢出时从头部丢到下一个换行之后。</li>
+<li>daemon 重启后终端列表是空的。面板打开发现是空的，就显示「<code>+</code> 开一个」。</li>
+</ul>
+<h3>会话没了，它的终端跟着走</h3>
+<p>删会话（<code>delete_session</code>，<code>daemon.py:4803</code>）删掉的是会话目录（<code>Session.delete</code>，<code>:4826</code>，实现是 <code>emrg/session.py:2054</code>）。终端表按 <code>session_id</code> 挂，和 <code>_session_subscribers</code>（<code>daemon.py:1497</code>）一样是 daemon 上的一张表：删成功那一段（<code>:4840</code> 的 <code>logger.info("session deleted: …")</code> 前面）把这条会话的终端全关掉——杀进程组，订着的连接各收一条 <code>terminal_exit</code> 和一条 <code>terminal_closed</code>，表项清空。留下的 shell 没有界面再碰得到，只会白占内存。</p>
+<p>清空和回退不碰终端：<code>clear_session</code>（<code>:4782</code>）清的是历史和 inbox，<code>rewind_session</code>（<code>:5083</code>）截的是历史；终端不看对话记录，进程和目录都还在。</p>
+</section>
+</details>
+
+<details id="s5" open>
+<summary><span class="n">05</span>平台差异只有两处：pty 与终端模拟</summary>
+<section>
+<table>
+<tr><th>位置</th><th>用什么</th><th>为什么</th></tr>
+<tr><td>终端模拟（renderer）</td><td><code>@xterm/xterm</code> 与 <code>@xterm/addon-fit</code>，进 <code>emrg/gui/renderer/package.json</code> 的 dependencies，<code>package-lock.json</code> 同一个 PR 里刷（<code>test.yml:213</code> 和 <code>build-release.yml:361</code> 都跑 <code>npm ci</code>，lock 与 <code>package.json</code> 不同步就当场失败）</td><td>VS Code 用的同一个组件。Vite 打进 dist，不走 <code>emrg/gui/scripts/build-vendor.js</code>（<code>emrg/gui/package.json</code> 的 <code>vendor</code> 脚本那个）。它自带的样式表跟别的依赖一样，在 <code>main.tsx</code> 里 <code>import "@xterm/xterm/css/xterm.css"</code>。这条 import 今天过不了 <code>tests/test_gui_page_rebuild.py</code>：那条用例把入口 import 的每张样式表都当成 renderer 自己写的，要求它们与磁盘上 renderer 目录里的 <code>*.css</code> 双向相等，还把张数钉死（<code>len(shipped) == 9</code>）——而它扫磁盘时本来就跳过 <code>node_modules</code>，只有 import 那一侧没跟着分。改的是这条守卫：解析到 <code>node_modules</code> 下的 import 不算「renderer 带的表」，张数那个数删掉——集合相等已经说完这件事，一个能从磁盘数出来的数写在测试里是同一件事的第二个读数，每加一张表都要改它</td></tr>
+<tr><td>POSIX 的 pty</td><td>Python 标准库 <code>pty</code></td><td>零依赖</td></tr>
+<tr><td>Windows 的 pty</td><td><code>pywinpty</code>，写进 <code>pyproject.toml</code>，标记 <code>sys_platform == "win32"</code>；版本下限等在那台 Windows 上装好再写，<code>uv.lock</code> 要一起刷：<code>build-release.yml:270</code> 走 <code>uv sync --frozen</code>，lock 和 <code>pyproject.toml</code> 不同步就构建失败</td><td>Windows 只有 ConPTY，标准库没有；macOS 与 Linux 不装。这台机器连 PyPI 超时，下限没法在这里核</td></tr>
+<tr><td>pty 的读</td><td>每个终端一个线程读：POSIX 读 master fd，Windows 读 ConPTY</td><td>Windows 的读是阻塞的，两边用同一个形状，省一套代码</td></tr>
+</table>
+
+<h3>起哪个 shell</h3>
+<table>
+<tr><th>平台</th><th>起什么</th></tr>
+<tr><td>macOS / Linux</td><td><code>$SHELL</code>，没有就 <code>pwd.getpwuid(os.getuid()).pw_shell</code>，再没有 <code>/bin/sh</code>；参数 <code>-l</code></td></tr>
+<tr><td>Windows</td><td><code>powershell.exe -NoLogo</code> 或 <code>cmd.exe</code>，在面板的 <code>+</code> 上选</td></tr>
+</table>
+<p>环境固定加 <code>TERM=xterm-256color</code>、<code>COLORTERM=truecolor</code>。没带 <code>cwd</code> 时初始目录是所属 agent 目录，取法与会话自己用的一样：<code>_canonical_session_cwd(session_id)</code>（<code>daemon.py:10262</code>）；索引认不出这条会话就不开，回 <code>error</code> 帧。带了 <code>cwd</code> 时用它：是存在的目录就用它，是存在的文件就用它的父目录，两者都不是或不是绝对路径就回 <code>error</code> 帧、不开终端——不悄悄退回 agent 目录，免得人在错的目录里敲命令。</p>
+<p>Windows 上的 <code>+</code> 是一个两项菜单（PowerShell / cmd），选过的那个记在 <code>localStorage</code> 的 <code>emrg.terminal.shell</code>，下次还用它。其他平台 <code>+</code> 直接开。</p>
+
+<h3>主进程要改三处：下行两类帧，上行一个通道加一个发送口</h3>
+<p>七个下行帧按「发给谁」分两类，主进程对它们的处置不同：</p>
+<table>
+<tr><th>帧</th><th>怎么到渲染层</th></tr>
+<tr><td>只发给发起者的三个回答：<code>terminal_list_result</code>、<code>terminal_opened</code>、<code>terminal_attached</code></td><td>它们只是命令的回答，不进转发分支。命令名与回答帧名的配对要在 <code>RESPONSE_TYPES</code>（<code>daemon_client.js:190</code>）里写全五行：<code>terminal_list: "terminal_list_result"</code>、<code>terminal_open: "terminal_opened"</code>、<code>terminal_attach: "terminal_attached"</code>、<code>terminal_rename: "terminal_renamed"</code>、<code>terminal_close: "terminal_closed"</code>（后两条命令的回答也在这张表里，即使那两帧同时是推给别人的事件）。表的键是上行命令名，值是回答帧的类型；缺一行，<code>sendCommandAndWait</code> 就按命令名去等一个永远不会来的帧（<code>resolve_session_cwd</code> 就是这么缺过一次）</td></tr>
+<tr><td>推给订着这个终端的每条连接的四帧：<code>terminal_output</code>、<code>terminal_exit</code>、<code>terminal_renamed</code>、<code>terminal_closed</code></td><td><code>daemon_client.js</code> 按名字转发下行帧（<code>:1396</code> 起那一串分支），不在名单上的只落一行 <code>unknown frame type=</code> 日志（<code>:1455</code>），到不了渲染层；这四帧各加一条分支。后两帧在发起者那条连接上先进 <code>_resolvePending</code> 当回答，在别的窗口上走这条分支当事件——一个帧两种去向，是 <code>rewind_result</code> 已经在走的路</td></tr>
+</table>
+<p>命令名和应答帧名在两边各写一份：daemon 发那个帧的地方，和客户端的 <code>RESPONSE_TYPES</code>（<code>daemon_client.js:190</code>）。<code>emrg/gui/test/daemon_client.test.js:2496</code> 那条 #3103 用例管的就是这两处不错位，它今天用正则扫两处正文：<code>main.js</code> 里的 <code>sendCommandAndWait("…")</code> 字面量枚举命令名，<code>daemon.py</code> 里的 <code>"type": "…"</code> 字面量枚举帧名，逐个配对。于是「名字必须写成字面量、不能放变量」成了一条额外的写法约束——那是它的读法带来的，不是设计要的。守卫该比的是两张表：daemon 把「命令 → 应答帧名」收在一处、发帧也读那一处，客户端那张 <code>RESPONSE_TYPES</code> 已经是表；守卫比这两张，主进程把命令名放变量里转发就照常写。</p>
+<p>帧到渲染层走的是那一条通用通道：主进程 <code>win.webContents.send("emrg:event", {type, data, sid})</code>（<code>main.js:2536</code>），渲染层 <code>onEvent</code>（<code>preload.js:191</code>）订阅它，<code>daemonBridge.ts</code> 的 <code>handleFrame</code>（<code>:1334</code>）按 <code>type</code> 分派。下行这条路不用新开。</p>
+<p>上行不用为七个命令开七对 IPC。渲染层碰不到 daemon，每条命令是 <code>main.js</code> 里一个 <code>ipcMain.handle("emrg:…")</code> 加 <code>preload.js</code> 暴露的一个方法（现在 95 对）；终端的七个命令的校验都在 daemon 那边——会话在不在、终端 id 属不属于这条会话、目录合不合法——主进程只是转发，所以一个通道就够：<code>emrg:terminal</code>，载荷带命令名与参数，回帧走 <code>sendCommandAndWait</code>。<code>preload.js</code> 的方法名单是冻结的（<code>emrg/gui/test/preload-api.test.js</code> 的 <code>EXPECTED_INVOKE_METHODS</code>，多一个少一个都红），加一个方法就是加一行，方法名 <code>terminal</code> 正好让频道是 <code>emrg:terminal</code>（那条用例要求频道是 <code>emrg:&lt;方法名&gt;</code>）。</p>
+<p>第二条口是「发了不等回帧」：<code>terminal_input</code> 和 <code>terminal_resize</code> 没有回答，而 <code>main.js</code> 里只有 <code>sendCommandAndWait</code> 的三个口（<code>:204</code> 60 秒，<code>:689</code>、<code>:1121</code> 20 秒）——拿它发按键，每敲一下留一条 20 秒后才 reject 的等待项。<code>daemon_client.js</code> 早就有不要回帧的 <code>sendCommand</code>（<code>:1090</code>），<code>main.js</code> 的 <code>cancel</code> 也在用它（<code>:2455</code>），缺的只是把它暴露成一条 IPC：加一个不等的发送口，终端的按键和 resize 走它。</p>
+<p>TUI 客户端（<code>emrg/client/app.py</code>）不做终端面板，它收到不认识的帧只记一行，这边不用改。</p>
+</section>
+</details>
+
+<details id="s6" open>
+<summary><span class="n">06</span>分五步做完</summary>
+<section>
+<table>
+<tr><th>步</th><th>做什么</th><th>改哪里</th></tr>
+<tr><td>1</td><td>daemon 的终端后端：pty、订阅、缓冲、七个上行帧的分派</td><td>新增 <code>emrg/server/terminal.py</code>；<code>emrg/server/daemon.py</code> 的分派；<code>tests/test_terminal.py</code></td></tr>
+<tr><td>2</td><td>面板、标签条、xterm、右键入口、三个界面状态键</td><td>新增 <code>TerminalPanel.tsx</code>、<code>terminal.css</code>；改 <code>main.tsx</code>（<code>terminal.css</code> 与 <code>xterm.css</code> 都在入口 <code>import</code> 才随产物发出，组件里引会被 <code>tests/test_gui_page_rebuild.py</code> 读成一张没发出去的样式表，<code>main.tsx:23</code> 的注释写着这条；那条用例同一次改：<code>node_modules</code> 下的 import 不算 renderer 带的表，张数那个数删掉）、<code>renderer/package.json</code> 与 <code>renderer/package-lock.json</code>（加 xterm 两包）、<code>SessionColumn.tsx</code>、<code>WorkspaceView.tsx</code>、<code>OpenSessionDialog.tsx</code>、<code>FileTree.tsx</code>、<code>Shell.tsx</code>、<code>ResizeHandle.tsx</code>、<code>daemonBridge.ts</code>、<code>i18n-dicts.ts</code>、<code>cockpit.ts</code>（三个 <code>localStorage</code> 键的常量）</td></tr>
+<tr><td>3</td><td>接线：五行 <code>RESPONSE_TYPES</code>、四条推给订阅者的帧各加一条转发分支、一个 <code>emrg:terminal</code> 通道加一个不等回帧的发送口；#3103 那条守卫改成比两边两张表</td><td><code>emrg/gui/daemon_client.js</code>、<code>emrg/gui/main.js</code>、<code>emrg/gui/preload.js</code></td></tr>
+<tr><td>4</td><td>远程终端：隧道那条 <code>cwd</code> 规则改成只补不删（带着本机 <code>cwd</code> 的那几条远程命令改成不发），补一条终端帧穿隧道后 <code>cwd</code> 不变的用例，再拿两台机器实测</td><td><code>tests/test_relay_link.py</code></td></tr>
+<tr><td>5</td><td>Windows 的 cmd 与 PowerShell</td><td><code>pyproject.toml</code>、<code>uv.lock</code>、<code>terminal.py</code> 的 Windows 分支、面板的 shell 菜单</td></tr>
+</table>
+<p>五步都在 master 上做，做完 bump 一个版本发出去。</p>
+<p class="note">步 2 和步 3 会新增渲染层与 GUI 的测试文件，而 <code>Agent.md</code> 里那两行 Node 计数（总数 <code>scripts/check-node-test-count.py --write</code> 写、CI 在 <code>test.yml:229</code> 核，逐文件 <code>tests/test_doc_counts.py</code> 数）现在顶在 <code>Agent.md</code> 的 7,999 / 8,000 字符上限上（<code>tests/test_agent_md_prompt_cap.py</code> 守这个数，超了 daemon 只取前 8000、尾部丢掉）。为两行计数删掉一句提示词，是把脚本答得出来的数塞进宿主给的提示词预算；这两行计数该搬出 <code>Agent.md</code>，<code>tests/test_doc_counts.py</code> 改成读脚本的输出。</p>
+<p class="note">面板和菜单的文案进 <code>i18n-dicts.ts</code>，中英两本都写。<code>i18n.test.ts</code> 断言两本词典的键集合逐字对齐，还把条数钉在 <code>709</code>——那个数是从词典自己数出来的，「两本一样长」已经由对齐那条管着；把数删掉，加文案就不必改测试。</p>
+</section>
+</details>
+
+<script>
+document.querySelectorAll("nav.toc a").forEach(function (a) {
+  a.addEventListener("click", function () {
+    var t = document.querySelector(a.getAttribute("href"));
+    if (t && t.tagName === "DETAILS") t.open = true;
+  });
+});
+addEventListener("beforeprint", function () {
+  document.querySelectorAll("details").forEach(function (d) { d.open = true; });
+});
+</script>
+</body>
+</html>
