@@ -99,7 +99,7 @@ export type OpenFile = (req: {
 }) => void;
 
 /** The tree's menu ids: the shared pair, plus re-reading the directory it was opened on. */
-type FileTreeMenuId = ContextMenuId | "refresh";
+type FileTreeMenuId = ContextMenuId | "refresh" | "terminal";
 
 export interface FileTreeProps {
   /** Absolute path the tree is rooted at; `null` = no session to root at. */
@@ -112,6 +112,11 @@ export interface FileTreeProps {
   origin?: string | null;
   /** A file row was clicked; omitted = this tree is a reading only. */
   onOpenFile?: OpenFile;
+  /**
+   * A row's "open terminal" (docs/20261225-终端.html §02): the row's own path goes out,
+   * and the daemon turns a file's path into its directory. Omitted = no such menu item.
+   */
+  onOpenTerminal?: (path: string) => void;
   /** test-id prefix, so the two trees in one panel stay distinguishable. */
   testId: string;
   /**
@@ -272,6 +277,7 @@ export function FileTree({
   expanded,
   onExpandedChange,
   onOpenFile,
+  onOpenTerminal,
   refreshKey = 0,
 }: FileTreeProps) {
   const { t } = useI18n();
@@ -457,6 +463,7 @@ export function FileTree({
     // One level, so a single directory answers without rebuilding the panel (#3226).
     if (id === "refresh") void read(path);
     else if (id === "copy") void copyPath(path);
+    else if (id === "terminal") onOpenTerminal?.(path);
     else void openWithDefault(path);
   };
 
@@ -482,8 +489,17 @@ export function FileTree({
         label: t("inspector.treeRefresh"),
         testId: `${testId}-menu-refresh`,
       },
+      ...(onOpenTerminal
+        ? [
+            {
+              id: "terminal" as const,
+              label: t("terminal.openMenu"),
+              testId: `${testId}-menu-terminal`,
+            },
+          ]
+        : []),
     ],
-    [copyState, t, testId],
+    [copyState, t, testId, onOpenTerminal],
   );
 
   // A press anywhere but the menu dismisses it; the menu's own items stop that press
@@ -680,6 +696,8 @@ export interface FileTreeRootsProps {
   onExpandedChange?: (next: Set<string>) => void;
   /** A file row was clicked; forwarded to every root this wrapper draws. */
   onOpenFile?: OpenFile;
+  /** The row's "open terminal"; forwarded to every root this wrapper draws. */
+  onOpenTerminal?: (path: string) => void;
   /** Forwarded to every tree it draws; see `FileTreeProps.depthOffset`. */
   depthOffset?: number;
   /** Forwarded to every tree it draws; see `FileTreeProps.refreshKey`. */
@@ -694,6 +712,7 @@ export function FileTreeRoots({
   expanded,
   onExpandedChange,
   onOpenFile,
+  onOpenTerminal,
   depthOffset,
   refreshKey,
 }: FileTreeRootsProps) {
@@ -729,6 +748,7 @@ export function FileTreeRoots({
         expanded={openSet}
         onExpandedChange={setOpenSet}
         onOpenFile={onOpenFile}
+        onOpenTerminal={onOpenTerminal}
         depthOffset={depthOffset}
         refreshKey={refreshKey}
       />
@@ -748,6 +768,7 @@ export function FileTreeRoots({
           expanded={openSet}
           onExpandedChange={setOpenSet}
           onOpenFile={onOpenFile}
+          onOpenTerminal={onOpenTerminal}
           refreshKey={refreshKey}
         />
       ))}

@@ -172,6 +172,11 @@ const api = {
   configDeleteProfile: (payload) => ipcRenderer.invoke("emrg:configDeleteProfile", payload),
   configSaveKey: (payload) => ipcRenderer.invoke("emrg:configSaveKey", payload),
   configLogout: () => ipcRenderer.invoke("emrg:configLogout"),
+  // Session terminals (docs/20261225-终端.html §03): one invoke for the five commands with
+  // a reply, one fire-and-forget for the two without (`terminal_input` / `terminal_resize`).
+  // The channel name is `emrg:<method>` — the frozen list in `test/preload-api.test.js`.
+  terminal: (payload) => ipcRenderer.invoke("emrg:terminal", payload),
+  terminalSend: (payload) => ipcRenderer.invoke("emrg:terminalSend", payload),
   cancel: (sessionId) => ipcRenderer.invoke("emrg:cancel", sessionId),
   // issue #3204：撤掉**一条**排队消息。此前每条删除路径都 pop 整个列表，客户端只能表达
   // 「整队丢掉」——所以界面上连一个删除控件都没有：按钮没有协议可发，就是按下去什么

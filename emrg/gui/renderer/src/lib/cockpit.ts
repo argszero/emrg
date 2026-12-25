@@ -52,6 +52,37 @@ export const BODY_MIN = 0;
 export const LS_LEFT_WIDTH = "emrg.cockpit.leftWidth";
 export const LS_RIGHT_WIDTH = "emrg.cockpit.rightWidth";
 
+/**
+ * The terminal panel's three pieces of interface state (docs/20261225-终端.html §02).
+ *
+ * They live in localStorage, never in `gui_state.json`: that file holds `openSessions`
+ * and `activeSid` only, and a third shape in it would dirty a store whose reader filters
+ * entries by `isOpenEntry`. Same precedent as `LS_LEFT_WIDTH` above.
+ */
+export const LS_TERMINAL_HEIGHT = "emrg.terminal.height";
+export const LS_TERMINAL_OPEN = "emrg.terminal.open";
+export const LS_TERMINAL_SHELL = "emrg.terminal.shell";
+
+export const TERMINAL_HEIGHT_DEFAULT = 260;
+export const TERMINAL_HEIGHT_MIN = 80;
+
+/**
+ * How tall the panel may be: at least {@link TERMINAL_HEIGHT_MIN}, and never so tall that
+ * the chat above it has less than 160px left to live in. The column bounds' arithmetic
+ * (`resizedWidth`) only means something for a width, so the height gets its own pair.
+ */
+export function terminalHeightBounds(windowHeight: number): ColumnBounds {
+  const max = Math.max(TERMINAL_HEIGHT_MIN, Math.round(windowHeight) - 160);
+  return { min: TERMINAL_HEIGHT_MIN, max };
+}
+
+/** Round and clamp a stored or dragged terminal height into today's window. */
+export function clampTerminalHeight(px: number, windowHeight: number): number {
+  const bounds = terminalHeightBounds(windowHeight);
+  if (!Number.isFinite(px)) return Math.min(bounds.max, TERMINAL_HEIGHT_DEFAULT);
+  return Math.min(bounds.max, Math.max(bounds.min, Math.round(px)));
+}
+
 export interface ColumnBounds {
   min: number;
   /** The widest this column may get: what the window leaves the body. */

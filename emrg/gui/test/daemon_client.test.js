@@ -2539,6 +2539,35 @@ test("issue #3103：每个等待回包的命令名都配到一个 daemon 真的�
   assert.deepStrictEqual(faults, [], `命令与回包名对不上（issue #3103）：\n${faults.join("\n")}`);
 });
 
+// 终端的命令→应答名在 daemon 侧收在一处（`emrg/server/terminal.py::REPLY_TYPES`），
+// 客户端那张表就是 `RESPONSE_TYPES`。#3103 那条用正则扫两边正文的字面量，等于把
+// 「命令名必须写成字面量」当成了额外约束；这条比的是两张表，主进程把命令名放
+// 变量里转发也照常写。
+test("终端：daemon 的 REPLY_TYPES 与客户端 RESPONSE_TYPES 逐条一致", () => {
+  const guiDir = path.resolve(__dirname, "..");
+  const clientSrc = fs.readFileSync(path.join(guiDir, "daemon_client.js"), "utf8");
+  const termSrc = fs.readFileSync(path.resolve(guiDir, "..", "server", "terminal.py"), "utf8");
+
+  const block = clientSrc.slice(clientSrc.indexOf("const RESPONSE_TYPES = {"));
+  const tableSrc = block.slice(0, block.indexOf("\n};"));
+  const table = new Map(
+    [...tableSrc.matchAll(/^\s+([a-z_]+):\s*"([a-z_]+)"/gm)].map((m) => [m[1], m[2]]),
+  );
+
+  const tblock = termSrc.slice(termSrc.indexOf("REPLY_TYPES = {"));
+  const tsrc = tblock.slice(0, tblock.indexOf("\n}"));
+  const pairs = [...tsrc.matchAll(/"([a-z_]+)":\s*"([a-z_]+)"/g)].map((m) => [m[1], m[2]]);
+  assert.ok(pairs.length >= 5, `未能从 terminal.py 读出 REPLY_TYPES（读到 ${pairs.length} 条）`);
+
+  for (const [cmd, frame] of pairs) {
+    assert.strictEqual(
+      table.get(cmd),
+      frame,
+      `${cmd} 在 daemon 答应 ${frame}，客户端表里写的是 ${table.get(cmd)}`,
+    );
+  }
+});
+
 test("issue #3103：五条回包真的被等待它的调用方认领", async () => {
   const client = new DaemonClient();
   await connectClient(client);

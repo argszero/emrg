@@ -47,6 +47,21 @@ const DaemonBridgeContext = createContext<DaemonBridgeContextValue | null>(null)
 /** preload.js 暴露的 window.emrg 最小形状（init/onEvent/sendMessage 三个通道） */
 interface EmrgWindow {
   emrg?: {
+    /**
+     * 会话终端的两个通道（docs/20261225-终端.html §03）。在这里点名，理由与上面每个
+     * 通道相同：preload.js 已经暴露了 `terminal` / `terminalSend`，名字缺在这份字面量
+     * 里就变成 `undefined`，桥把它答成「这条通道没有」，面板于是永远打不开终端。
+     */
+    terminal?: (p: {
+      sessionId: string;
+      command: string;
+      params?: Record<string, unknown>;
+    }) => Promise<unknown>;
+    terminalSend?: (p: {
+      sessionId: string;
+      command: string;
+      params?: Record<string, unknown>;
+    }) => Promise<unknown>;
     init?: () => Promise<InitResult>;
     onEvent?: (cb: (evt: DaemonEventFrame) => void) => () => void;
     sendMessage?: (p: SendMessagePayload) => Promise<{ requestId?: string }>;
@@ -335,6 +350,19 @@ export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
           const emrg = (window as unknown as EmrgWindow).emrg;
           if (!emrg?.sessionRoots) throw new Error("sessionRoots unavailable");
           return emrg.sessionRoots(p);
+        },
+        // 会话终端的两个通道（docs/20261225-终端.html §03），照上面同一套：每次调用重读
+        // `window.emrg`，缺通道就 throw——桥把它折成 `null`（有应答的五个）或沉默（两个
+        // 不等应答的），面板因此显示「打不开」而不是显示一个空终端。
+        terminal: async (p) => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.terminal) throw new Error("terminal unavailable");
+          return emrg.terminal(p);
+        },
+        terminalSend: async (p) => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.terminalSend) throw new Error("terminalSend unavailable");
+          return emrg.terminalSend(p);
         },
         // The 24-hour window, on the same terms and for the same reason: read
         // `window.emrg` per call, and throw when the channel is missing rather than

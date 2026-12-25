@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { TerminalContextMenu } from "./TerminalContextMenu";
 import { useI18n } from "../lib/i18n";
 import {
   formatElapsed,
@@ -38,6 +39,11 @@ export interface SessionColumnProps {
   onClose?: (sid: string) => void;
   onSearch?: () => void;
   onNew?: () => void;
+  /**
+   * 行右键的「打开终端」（docs/20261225-终端.html §02）。不传就没有这一项：开终端是
+   * 调用方的能力，这一层不猜后台有没有。
+   */
+  onOpenTerminal?: (sid: string) => void;
   /** 可注入的标题格式化函数（测试用；默认 sessionLabel） */
   labelFn?: (agent: string, title: string, sid: string) => string;
   /** 每会话 turn 开始时刻（epoch ms；busy 会话显示 [m:ss] 计时） */
@@ -63,7 +69,10 @@ export function SessionColumn({
   labelFn = sessionLabel,
   turnStartBySid = {},
   onReorder,
+  onOpenTerminal,
 }: SessionColumnProps) {
+  // 右键菜单的锚点与它那一行（一次只开一个）。
+  const [termMenu, setTermMenu] = useState<{ x: number; y: number; sid: string } | null>(null);
   const { t } = useI18n();
   // issue #3022：不排序 —— 主进程给的数组顺序就是显示顺序（opens 先后 + 拖拽）。
   const entries = openSessions;
@@ -168,6 +177,11 @@ export function SessionColumn({
                 data-sid={entry.sid}
                 data-testid="open-session-item"
                 onClick={() => onSelect && onSelect(entry.sid)}
+                onContextMenu={(e) => {
+                  if (!onOpenTerminal) return;
+                  e.preventDefault();
+                  setTermMenu({ x: e.clientX, y: e.clientY, sid: entry.sid });
+                }}
               >
                 {timer ? <span className="session-run-dot" data-testid="open-session-run-dot" /> : null}
                 <span className="session-label">{label}</span>
@@ -191,6 +205,18 @@ export function SessionColumn({
                     <path d="M6 6l12 12M18 6L6 18" />
                   </svg>
                 </button>
+              ) : null}
+              {termMenu?.sid === entry.sid ? (
+                <TerminalContextMenu
+                  anchor={{ x: termMenu.x, y: termMenu.y }}
+                  testId="session-row-menu"
+                  onOpenTerminal={() => {
+                    const sid = entry.sid;
+                    setTermMenu(null);
+                    onOpenTerminal?.(sid);
+                  }}
+                  onDismiss={() => setTermMenu(null)}
+                />
               ) : null}
             </div>
           );

@@ -52,6 +52,7 @@ from emrg.config import (
 from emrg.connect import EMRGD_PORT, cleanup_server, is_server_running_sync
 from emrg.server.abort_runs import AbortRuns
 from emrg.server.agents import AgentRegistry
+from emrg.server import terminal as session_terminal
 from emrg.server.atomic import atomic_write_bytes
 from emrg.server.config_apply import (
     ApplyOutcome,
@@ -1495,6 +1496,9 @@ class EmrgServer:
         # → 错误 cwd 的客户端（GUI 幽灵连接）与真实连接同组，实时消息串线。改为
         # session_id → {ws: cwd}，广播时按运行中任务的 cwd 过滤（见 _session_task_cwds）。
         self._session_subscribers: dict[str, dict] = {}  # session_id → {ws: cwd_str}
+        # Session terminals (docs/20261225-终端.html): the pty table. Memory only — a
+        # daemon restart starts with no terminals.
+        self._terminals = session_terminal.TerminalRegistry()
         # In-flight approval questions, `request_id → (Future, session_id)`. The
         # daemon asks, a client answers, and the answer resolves the future the
         # asker is awaiting (rant 2026-09-29T15:52:38.987951+08:00, requirement 1:
@@ -2474,6 +2478,9 @@ class EmrgServer:
             if last_session_id:
                 self._session_subscribers.get(last_session_id, {}).pop(ws, None)
             self._all_connections.discard(ws)
+            # A connection that stays in a terminal's watcher list would be sent a frame
+            # every 16 ms for the rest of the daemon's life; the pty itself stays running.
+            self._terminals.unsubscribe(ws)
             # Its remote conversations go with it: a tunnel left open would keep the other
             # machine streaming into a window that no longer exists.
             if self._relay is not None:
@@ -4166,6 +4173,11 @@ class EmrgServer:
                 return
             await self._handle_resolve_session_cwd(session_id, msg.get("cwd", ""), ws)
 
+        elif msg_type in session_terminal.COMMAND_TYPES:
+            # Session terminals (docs/20261225-终端.html). They never move this
+            # connection's session subscription: the subscriber table is the terminal's own.
+            await session_terminal.handle(self, msg_type, msg, ws)
+
         elif msg_type == "session_roots":
             session_id = msg.get("session_id", "")
             if not session_id:
@@ -4837,6 +4849,9 @@ class EmrgServer:
                     "queue": [],
                     "dropped": dropped,
                 })
+                # The session is gone: its terminals go with it (docs/20261225-终端.html).
+                # A shell left behind has no window left to reach it.
+                await self._terminals.close_session(session_id)
                 logger.info("session deleted: %s", session_id)
             else:
                 await self._send(ws, {

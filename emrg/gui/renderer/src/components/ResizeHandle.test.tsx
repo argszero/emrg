@@ -61,4 +61,31 @@ describe("ResizeHandle", () => {
     fireEvent.mouseUp(window);
     expect(document.body.classList.contains("col-resizing")).toBe(false);
   });
+
+  it("底部把手：向上拖 → 面板变高，body 带 row-resizing（横向的边不挂 col-resize）", () => {
+    // 终端面板挂在聊天下面，所以同一段位移在这里意味着「向上变高」，与栏宽那一对
+    // 相反：这个符号写错就是把面板往反方向拖（docs/20261225-终端.html §02）。
+    const onResize = vi.fn();
+    render(
+      <ResizeHandle
+        side="bottom"
+        width={260}
+        bounds={bounds}
+        onResize={onResize}
+        onReset={vi.fn()}
+      />,
+    );
+    const handle = screen.getByTestId("col-handle-bottom");
+    expect(handle).toHaveAttribute("aria-orientation", "horizontal");
+
+    fireEvent.mouseDown(handle, { clientY: 400 });
+    expect(document.body.classList.contains("row-resizing")).toBe(true);
+    expect(document.body.classList.contains("col-resizing")).toBe(false);
+    fireEvent.mouseMove(window, { clientY: 360 });
+    expect(onResize).toHaveBeenLastCalledWith(300);
+    fireEvent.mouseMove(window, { clientY: 5000 });
+    expect(onResize).toHaveBeenLastCalledWith(bounds.min);
+    fireEvent.mouseUp(window);
+    expect(document.body.classList.contains("row-resizing")).toBe(false);
+  });
 });

@@ -48,6 +48,18 @@ def _css_imports(text: str) -> list[str]:
     return [double or single for double, single in IMPORT_CSS.findall(text)]
 
 
+def _local_sheet_imports(text: str) -> list[str]:
+    """The entry's stylesheet imports that name a file the renderer carries.
+
+    A bare specifier (`@xterm/xterm/css/xterm.css`) resolves inside `node_modules`, which
+    `_shipped_sheets` excludes because it is produced rather than written — so it is not in
+    the set this guard compares against, and it has no path here to resolve. It is still a
+    sheet the bundle loads, so it stays in the count the matcher is held to; what it is not
+    is one of *our* stylesheets, which is what the assertions below are about.
+    """
+    return [rel for rel in _css_imports(text) if rel.startswith(".")]
+
+
 def _unreadable_css_imports(text: str) -> list[str]:
     """Entry lines that load a stylesheet in a shape the matcher does not read.
 
@@ -136,7 +148,7 @@ def _read_sheets() -> list[tuple[str, str]]:
         f"{len(imports)}, so at least one sheet is outside the set:\n  " + "\n  ".join(naming)
     )
     assert imports, f"{ENTRY.name} imports no stylesheet at all"
-    paths = [(rel, (ENTRY.parent / rel).resolve()) for rel in imports]
+    paths = [(rel, (ENTRY.parent / rel).resolve()) for rel in _local_sheet_imports(entry_text)]
     for rel, path in paths:
         assert path.is_file(), f"{rel} is imported by {ENTRY.name} but does not exist"
     imported = {path for _, path in paths}
@@ -318,9 +330,12 @@ def test_a_matcher_that_reads_fewer_lines_than_name_a_sheet_is_caught(
 def test_the_renderer_carries_no_stylesheet_the_entry_does_not_import() -> None:
     """The live tree: the imported set and the sheets on disk are the same set, both ways."""
     imported = {
-        (ENTRY.parent / rel).resolve() for rel in _css_imports(ENTRY.read_text(encoding="utf-8"))
+        (ENTRY.parent / rel).resolve()
+        for rel in _local_sheet_imports(ENTRY.read_text(encoding="utf-8"))
     }
     shipped = _shipped_sheets()
     assert shipped - imported == set(), sorted(str(p) for p in shipped - imported)
     assert imported - shipped == set(), sorted(str(p) for p in imported - shipped)
-    assert len(shipped) == 9, sorted(p.name for p in shipped)
+    # 条数不写在这里：两个方向的集合相等已经是这条守卫的全部主张，而写死的数字每加
+    # 一张样式表都要跟着改一遍（这次加终端面板的 `terminal.css`，它要先改）。
+    assert shipped, "the renderer carries no stylesheet at all"

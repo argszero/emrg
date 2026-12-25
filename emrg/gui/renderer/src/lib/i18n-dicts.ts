@@ -733,7 +733,19 @@ export const ZH_DICT: Record<string, string> = {
   "gate.loginStartFailed": "登录没能开始（{kind}）",
   "gate.switchFailed": "切换配置失败（{kind}）",
   "gate.createFailed": "新建配置失败（{kind}）",
-  "gate.saveFailed": "保存 Key 失败（{kind}）"
+  "gate.saveFailed": "保存 Key 失败（{kind}）",
+  "terminal.openMenu": "打开终端",
+  "terminal.collapse": "收起面板",
+  "terminal.newTerminal": "新建终端",
+  "terminal.closeTab": "关闭标签",
+  "terminal.closeConfirmTitle": "关闭终端",
+  "terminal.closeConfirm": "「{title}」里的 shell 还在跑，关掉标签会结束它。",
+  "terminal.closeConfirmOk": "结束",
+  "terminal.openOne": "+ 开一个",
+  "terminal.exited": "[进程已退出，退出码 {code}]",
+  "terminal.renameHint": "双击改名",
+  "terminal.shellPowershell": "PowerShell",
+  "terminal.shellCmd": "cmd"
 };
 
 /** Full en dictionary (port of i18n.js DICTS.en) */
@@ -1457,7 +1469,19 @@ export const EN_DICT: Record<string, string> = {
   "gate.loginStartFailed": "The login could not start ({kind})",
   "gate.switchFailed": "Could not switch the configuration ({kind})",
   "gate.createFailed": "Could not create the configuration ({kind})",
-  "gate.saveFailed": "Could not save the key ({kind})"
+  "gate.saveFailed": "Could not save the key ({kind})",
+  "terminal.openMenu": "Open terminal",
+  "terminal.collapse": "Hide panel",
+  "terminal.newTerminal": "New terminal",
+  "terminal.closeTab": "Close tab",
+  "terminal.closeConfirmTitle": "Close terminal",
+  "terminal.closeConfirm": "The shell in \u201c{title}\u201d is still running \u2014 closing the tab ends it.",
+  "terminal.closeConfirmOk": "End it",
+  "terminal.openOne": "+ Open one",
+  "terminal.exited": "[process exited with code {code}]",
+  "terminal.renameHint": "Double-click to rename",
+  "terminal.shellPowershell": "PowerShell",
+  "terminal.shellCmd": "cmd"
 };
 
 /** Merged dicts keyed by locale (mirrors vanilla DICTS shape) */

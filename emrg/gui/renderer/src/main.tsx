@@ -24,6 +24,11 @@ import "../css/highlight.css";
 // cards beside it. Imported here, with the other sheets — a component-level import would leave it
 // outside the entry's set, which `test_gui_page_rebuild.py` reads as a sheet nothing ships.
 import "./annotation.css";
+// The session terminal (docs/20261225-终端.html §02): the panel's own sheet, and the
+// one xterm ships with. Both are imported here rather than inside the component, because
+// the entry's imports are what `tests/test_gui_page_rebuild.py` reads as the shipped set.
+import "./terminal.css";
+import "@xterm/xterm/css/xterm.css";
 
 const rootEl = document.getElementById("root");
 if (!rootEl) {

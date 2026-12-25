@@ -117,6 +117,10 @@ const EXPECTED_INVOKE_METHODS = [
   "openFile",
   "saveSettings",
   "getSettings",
+  // Session terminals (docs/20261225-终端.html §03): one channel for the seven terminal
+  // commands — five with a reply, and `terminalSend` for the two without.
+  "terminal",
+  "terminalSend",
   "cancel",
   "cancelQueued",
   "pickAgentDir",

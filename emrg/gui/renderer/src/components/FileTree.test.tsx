@@ -571,3 +571,35 @@ it("不认得的错误码仍印 daemon 自己的原话", async () => {
   renderTree(failing);
   await waitFor(() => expect(screen.getByTestId("t-error")).toHaveTextContent("disk on fire"));
 });
+
+it("右键带「打开终端」：这一行的路径交出去，父目录由 daemon 算（docs/20261225-终端.html §02）", async () => {
+  const terminals: string[] = [];
+  const load = tree([e("src", "dir"), e("a.md")]);
+  render(
+    <I18nProvider lang="en">
+      <FileTree
+        testId="t"
+        root="/r"
+        loadDir={load}
+        onOpenTerminal={(path) => terminals.push(path)}
+      />
+    </I18nProvider>,
+  );
+  await waitFor(() => expect(screen.getAllByTestId("t-row")).toHaveLength(2));
+
+  fireEvent.contextMenu(screen.getAllByTestId("t-row")[0], { clientX: 40, clientY: 60 });
+  const item = screen.getByTestId("t-menu-terminal");
+  expect(item).toHaveTextContent("Open terminal");
+
+  // 菜单项在 mouseDown 上执行，不是 click（见上面刷新那一例）
+  fireEvent.mouseDown(item);
+  expect(terminals).toEqual(["/r/src"]);
+});
+
+it("不传 onOpenTerminal 就没有这一项：开终端是调用方的能力，这一层不猜", async () => {
+  const load = tree([e("src", "dir")]);
+  renderTree(load);
+  await waitFor(() => expect(screen.getAllByTestId("t-row")).toHaveLength(1));
+  fireEvent.contextMenu(screen.getAllByTestId("t-row")[0], { clientX: 40, clientY: 60 });
+  expect(screen.queryByTestId("t-menu-terminal")).toBeNull();
+});

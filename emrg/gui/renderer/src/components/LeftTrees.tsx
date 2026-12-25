@@ -43,6 +43,8 @@ export interface LeftTreesProps {
   loadDir?: LoadDir;
   /** A file row was clicked: open it in the right-hand editor. */
   onOpenFile?: OpenFile;
+  /** A row's "open terminal" (docs/20261225-终端.html §02); omitted = no such menu item. */
+  onOpenTerminal?: (path: string) => void;
 }
 
 /** The three groups, in the order they are drawn. */
@@ -75,6 +77,7 @@ export function LeftTrees({
   origin = null,
   loadDir,
   onOpenFile,
+  onOpenTerminal,
 }: LeftTreesProps) {
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState<Record<GroupId, boolean>>(DEFAULT_COLLAPSED);
@@ -169,6 +172,7 @@ export function LeftTrees({
             expanded={openFolders}
             onExpandedChange={setOpenFolders}
             onOpenFile={onOpenFile}
+            onOpenTerminal={onOpenTerminal}
             refreshKey={refreshKey}
           />,
         )}
@@ -184,6 +188,7 @@ export function LeftTrees({
             expanded={openFolders}
             onExpandedChange={setOpenFolders}
             onOpenFile={onOpenFile}
+            onOpenTerminal={onOpenTerminal}
             refreshKey={refreshKey}
           />,
         )}
@@ -208,6 +213,7 @@ export function LeftTrees({
               expanded={openFolders}
               onExpandedChange={setOpenFolders}
               onOpenFile={onOpenFile}
+              onOpenTerminal={onOpenTerminal}
               refreshKey={refreshKey}
             />
           ),

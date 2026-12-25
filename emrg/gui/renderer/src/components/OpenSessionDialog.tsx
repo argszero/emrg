@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useI18n } from "../lib/i18n";
 import { agentRowView, matchesQuery, sessionRowView, type AgentRow, type SessionRow } from "../lib/openSession";
 import { Dialog } from "./Dialog";
 import { DialogActions } from "./HelpDialog";
+import { TerminalContextMenu } from "./TerminalContextMenu";
 
 /**
  * OpenSessionDialog — 两步打开会话对话框（Batch 4 slice 3）。
@@ -32,6 +33,8 @@ export interface OpenSessionDialogProps {
   onDeleteAgent?: (p: AgentRow) => void;
   onNewAgent?: () => void;
   onNewSession?: () => void;
+  /** 会话行右键的「打开终端」（docs/20261225-终端.html §02）：不传就没有这一项。 */
+  onOpenTerminal?: (sid: string) => void;
   onDismiss?: () => void;
 }
 
@@ -48,6 +51,7 @@ export function OpenSessionDialog({
   onDeleteAgent,
   onNewAgent,
   onNewSession,
+  onOpenTerminal,
   onDismiss,
 }: OpenSessionDialogProps) {
   const { t } = useI18n();
@@ -55,6 +59,8 @@ export function OpenSessionDialog({
 
   // 两个列表各一个搜索框，共用一份查询状态：清空即恢复全部（要求 3）。
   const [query, setQuery] = useState("");
+  // 右键菜单的锚点与它那一行（一次只开一个）。
+  const [termMenu, setTermMenu] = useState<{ x: number; y: number; sid: string } | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const searchLabel = step === "agents" ? t("openSession.searchAgents") : t("openSession.searchSessions");
 
@@ -159,17 +165,34 @@ export function OpenSessionDialog({
     return shown.map((s) => {
       const v = sessionRowView(s, currentSid, t);
       return (
-        <button
-          type="button"
-          className="help-row"
-          key={s.session_id}
-          data-testid="open-session-session"
-          onClick={() => onPickSession?.(s)}
-          style={{ width: "100%", textAlign: "left", cursor: "pointer", background: "none", border: "none" }}
-        >
-          <span className="help-cmd">{v.label}</span>
-          <span className="help-hint">{v.marks.join(" · ")}</span>
-        </button>
+        <Fragment key={s.session_id}>
+          <button
+            type="button"
+            className="help-row"
+            data-testid="open-session-session"
+            onClick={() => onPickSession?.(s)}
+            onContextMenu={(e) => {
+              if (!onOpenTerminal) return;
+              e.preventDefault();
+              setTermMenu({ x: e.clientX, y: e.clientY, sid: s.session_id });
+            }}
+            style={{ width: "100%", textAlign: "left", cursor: "pointer", background: "none", border: "none" }}
+          >
+            <span className="help-cmd">{v.label}</span>
+            <span className="help-hint">{v.marks.join(" · ")}</span>
+          </button>
+          {termMenu?.sid === s.session_id ? (
+            <TerminalContextMenu
+              anchor={{ x: termMenu.x, y: termMenu.y }}
+              testId="open-session-row-menu"
+              onOpenTerminal={() => {
+                setTermMenu(null);
+                onOpenTerminal?.(s.session_id);
+              }}
+              onDismiss={() => setTermMenu(null)}
+            />
+          ) : null}
+        </Fragment>
       );
     });
   };

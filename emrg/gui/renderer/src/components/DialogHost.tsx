@@ -116,6 +116,11 @@ export interface DialogHostProps {
    * （单测 / 无 preload）时为 undefined：回退照常生效，只是不回填。
    */
   onRewindPicked?: (text: string) => void;
+  /**
+   * 会话行右键的「打开终端」（docs/20261225-终端.html §02）。对话框这一层只负责先把
+   * 自己关上再交出去：终端面板在主列里，开着对话框看不到它。
+   */
+  onOpenTerminal?: (sid: string) => void;
 }
 
 export interface DialogHostHandle {
@@ -144,7 +149,7 @@ export interface DialogHostHandle {
 }
 
 export const DialogHost = forwardRef<DialogHostHandle, DialogHostProps>(function DialogHost(
-  { sid, sessions, transcript, appState, onSwitchSession, onSandboxRootsOp, onRewindPicked },
+  { sid, sessions, transcript, appState, onSwitchSession, onSandboxRootsOp, onRewindPicked, onOpenTerminal },
   ref,
 ) {
   const { t } = useI18n();
@@ -605,6 +610,10 @@ export const DialogHost = forwardRef<DialogHostHandle, DialogHostProps>(function
         onNewSession={() => {
           closeDialog("sessions");
           openDialog("newSession");
+        }}
+        onOpenTerminal={(sid) => {
+          closeDialog("sessions");
+          onOpenTerminal?.(sid);
         }}
         onDismiss={() => closeDialog("sessions")}
       />

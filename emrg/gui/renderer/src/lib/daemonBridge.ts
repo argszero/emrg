@@ -26,6 +26,39 @@ let lastOpenSids = "";
 
 /* ── 事件帧（与 main.js 广播契约一致：{ type, data, sid }） ── */
 
+/** 一个终端，按 daemon 的 `terminal_list` 描述（docs/20261225-终端.html §03）。 */
+export interface TerminalInfo {
+  terminal_id: string;
+  title: string;
+  cwd?: string;
+  shell?: string;
+  cols: number;
+  rows: number;
+  alive: boolean;
+  exit_code: number | null;
+}
+
+/** `terminal_attach` 的应答：同一份描述，加上回放的那段缓冲。 */
+export interface TerminalAttachReply {
+  terminal_id: string;
+  title?: string;
+  cols?: number;
+  rows?: number;
+  alive: boolean;
+  exit_code: number | null;
+  replay: string;
+}
+
+/** daemon 推给每个在看这个终端的连接的四帧。 */
+export interface TerminalEvent {
+  type: "terminal_output" | "terminal_exit" | "terminal_renamed" | "terminal_closed";
+  session_id?: string;
+  terminal_id?: string;
+  data?: string;
+  code?: number | null;
+  title?: string;
+}
+
 /** sessions 事件载荷（daemon sessions_list → main 重组） */
 export interface SessionsData {
   sessions?: SessionSummary[];
@@ -824,6 +857,21 @@ export interface DaemonBridgeDeps {
     listMachines?(): Promise<unknown>;
     renameMachine?(p: { machineId: string; name: string }): Promise<unknown>;
     deleteMachine?(p: { machineId: string }): Promise<unknown>;
+    /**
+     * 会话终端（docs/20261225-终端.html §03）：五个有应答的命令走 `terminal`，两个不等
+     * 应答的（`terminal_input` / `terminal_resize`）走 `terminalSend`。在这里点名，理由与
+     * 上面每个通道一样：名字缺了就变成 `undefined`，面板读成「问不了」。
+     */
+    terminal?: (p: {
+      sessionId: string;
+      command: string;
+      params?: Record<string, unknown>;
+    }) => Promise<unknown>;
+    terminalSend?: (p: {
+      sessionId: string;
+      command: string;
+      params?: Record<string, unknown>;
+    }) => Promise<unknown>;
     init?(): Promise<InitResult>;
     /**
      * The daemon's rolling 24-hour token window (preload.usageWindow；未接线时为
@@ -999,6 +1047,21 @@ export interface DaemonBridgeDeps {
 }
 
 export interface DaemonBridge {
+  /* ── 会话终端（docs/20261225-终端.html §03）────────────────────────────── */
+  /** 这个会话的终端，没有通道或 daemon 拒绝时答 `null`。 */
+  terminalList(sid: string | null): Promise<TerminalInfo[] | null>;
+  terminalOpen(
+    sid: string,
+    p: { cols: number; rows: number; shell?: string; cwd?: string },
+  ): Promise<TerminalInfo | null>;
+  terminalAttach(sid: string, id: string): Promise<TerminalAttachReply | null>;
+  terminalRename(sid: string, id: string, title: string): Promise<boolean>;
+  terminalClose(sid: string, id: string): Promise<boolean>;
+  /** 键击与尺寸：没有应答，发不出去就是发不出去。 */
+  terminalInput(sid: string, id: string, data: string): Promise<void>;
+  terminalResize(sid: string, id: string, cols: number, rows: number): Promise<void>;
+  /** 订阅四帧；返回值退订。 */
+  onTerminal(cb: (evt: TerminalEvent) => void): () => void;
   /** 宿主 2026-12-16：设置 → 机器。 */
   listMachines?: () => Promise<unknown>;
   /**
@@ -1331,10 +1394,152 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     transcript.setInbox(queue, sid);
   }
 
+  /* ── 会话终端（docs/20261225-终端.html §03）────────────────────────────── */
+
+  const terminalListeners = new Set<(evt: TerminalEvent) => void>();
+
+  function emitTerminal(evt: TerminalEvent): void {
+    for (const cb of terminalListeners) {
+      try {
+        cb(evt);
+      } catch {
+        // 一个听众抛错不是另一个的错。
+      }
+    }
+  }
+
+  /**
+   * 一个要有应答的终端命令，或 `null`。
+   *
+   * `null` 有两种来源，面板对两者做同一件事（不当成发生了）：没有通道可问，或者
+   * daemon 拒绝了——拒绝的帧带 `error`，main 的 `_resolvePending` 会把它变成 reject，
+   * 两个形状在这里合流。
+   */
+  async function terminalCommand(
+    sid: string | null,
+    command: string,
+    params?: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | null> {
+    if (!sid || !emrg.terminal) return null;
+    try {
+      const answer = await emrg.terminal({ sessionId: sid, command, params });
+      if (!answer || typeof answer !== "object") return null;
+      const raw = answer as Record<string, unknown>;
+      if (typeof raw.error === "string") return null;
+      return raw;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 描述读成面板要的形状：没有 id 的就不是终端；缺的列数按 80×24。 */
+  function terminalInfoOf(raw: unknown): TerminalInfo | null {
+    if (!raw || typeof raw !== "object") return null;
+    const r = raw as Record<string, unknown>;
+    const id = typeof r.terminal_id === "string" ? r.terminal_id : "";
+    if (!id) return null;
+    return {
+      terminal_id: id,
+      title: typeof r.title === "string" && r.title ? r.title : id,
+      cwd: typeof r.cwd === "string" ? r.cwd : undefined,
+      shell: typeof r.shell === "string" ? r.shell : undefined,
+      cols: typeof r.cols === "number" && r.cols > 0 ? r.cols : 80,
+      rows: typeof r.rows === "number" && r.rows > 0 ? r.rows : 24,
+      alive: r.alive !== false,
+      exit_code: typeof r.exit_code === "number" ? r.exit_code : null,
+    };
+  }
+
+  async function terminalList(sid: string | null): Promise<TerminalInfo[] | null> {
+    const raw = await terminalCommand(sid, "terminal_list");
+    if (!raw) return null;
+    const list = Array.isArray(raw.terminals) ? raw.terminals : [];
+    return list.map(terminalInfoOf).filter((x): x is TerminalInfo => x !== null);
+  }
+
+  async function terminalOpen(
+    sid: string,
+    p: { cols: number; rows: number; shell?: string; cwd?: string },
+  ): Promise<TerminalInfo | null> {
+    return terminalInfoOf(await terminalCommand(sid, "terminal_open", p));
+  }
+
+  async function terminalAttach(sid: string, id: string): Promise<TerminalAttachReply | null> {
+    const raw = await terminalCommand(sid, "terminal_attach", { terminal_id: id });
+    const info = terminalInfoOf(raw);
+    if (!raw || !info) return null;
+    return {
+      terminal_id: info.terminal_id,
+      title: info.title,
+      cols: info.cols,
+      rows: info.rows,
+      alive: info.alive,
+      exit_code: info.exit_code,
+      replay: typeof raw.replay === "string" ? raw.replay : "",
+    };
+  }
+
+  async function terminalRename(sid: string, id: string, title: string): Promise<boolean> {
+    return (await terminalCommand(sid, "terminal_rename", { terminal_id: id, title })) !== null;
+  }
+
+  async function terminalClose(sid: string, id: string): Promise<boolean> {
+    return (await terminalCommand(sid, "terminal_close", { terminal_id: id })) !== null;
+  }
+
+  /** 两个没有应答的命令：没通道、或连接断了，都是沉默——面板下次 attach 会知道。 */
+  async function terminalFire(
+    sid: string,
+    command: string,
+    params: Record<string, unknown>,
+  ): Promise<void> {
+    if (!sid || !emrg.terminalSend) return;
+    try {
+      await emrg.terminalSend({ sessionId: sid, command, params });
+    } catch {
+      // 断了的连接由下一次 attach 说明。
+    }
+  }
+
+  async function terminalInput(sid: string, id: string, data: string): Promise<void> {
+    return terminalFire(sid, "terminal_input", { terminal_id: id, data });
+  }
+
+  async function terminalResize(
+    sid: string,
+    id: string,
+    cols: number,
+    rows: number,
+  ): Promise<void> {
+    return terminalFire(sid, "terminal_resize", { terminal_id: id, cols, rows });
+  }
+
+  function onTerminal(cb: (evt: TerminalEvent) => void): () => void {
+    terminalListeners.add(cb);
+    return () => {
+      terminalListeners.delete(cb);
+    };
+  }
+
   function handleFrame(frame: DaemonEventFrame): void {
     const { type, data } = frame;
     const sid = frame.sid ?? null;
     switch (type) {
+      case "terminal_output":
+      case "terminal_exit":
+      case "terminal_renamed":
+      case "terminal_closed": {
+        // 会话终端（docs/20261225-终端.html §03）：daemon 把四帧推给每个在看这个会话的
+        // 连接，`data` 就是那一帧本身。不是当前标签的输出由面板丢掉——切回去会重新
+        // attach，`terminal_attached` 回放漏掉的那段，所以丢得掉。
+        const evt = data as unknown as TerminalEvent;
+        emitTerminal({
+          ...evt,
+          type: type as TerminalEvent["type"],
+          session_id: evt?.session_id ?? sid ?? undefined,
+        });
+        break;
+      }
       case "command_result": {
         // 打开会话时 daemon 的轮状态快照（requirement 1：`resume_result` 的 `meta.turn`）。
         // `turn_start` 只在轮**开始的那一刻**广播，所以一个中途打开的会话永远收不到它 ——
@@ -2512,5 +2717,13 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     statFile,
     saveFile,
     sessionRoots,
+    terminalList,
+    terminalOpen,
+    terminalAttach,
+    terminalRename,
+    terminalClose,
+    terminalInput,
+    terminalResize,
+    onTerminal,
   };
 }

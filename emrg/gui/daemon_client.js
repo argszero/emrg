@@ -285,6 +285,15 @@ const RESPONSE_TYPES = {
   // 宿主 2026-12-16：设置页删除一个配置（daemon `delete_profile` → `delete_profile_result`）。
   delete_profile: "delete_profile_result",
   logout: "logout_result",
+  // Session terminals (docs/20261225-终端.html §03): the pty lives in the daemon and the
+  // GUI is only its display. The daemon's table is `emrg/server/terminal.py::REPLY_TYPES`
+  // and `daemon_client.test.js` compares the two tables row by row — a missing row here
+  // means `sendCommandAndWait` waits for a frame name nothing ever emits.
+  terminal_list: "terminal_list_result",
+  terminal_open: "terminal_opened",
+  terminal_attach: "terminal_attached",
+  terminal_rename: "terminal_renamed",
+  terminal_close: "terminal_closed",
 };
 
 /** The response types the renderer reads as a `command_result` (issue #2982).
@@ -1436,6 +1445,21 @@ class DaemonClient {
       // queued_requeue / queued_cancelled / queue_changed）—— 这一条缝断过一次就是
       // 「GUI 的排队标记永远不出现」（#2189）。不转发，它落进下面的兜底只记一行日志，
       // 渲染层永远收不到。按原名转发，负载原样带过去。
+      this._emit(frame.type, frame);
+      return;
+    }
+    if (
+      frame.type === "terminal_output" ||
+      frame.type === "terminal_exit" ||
+      frame.type === "terminal_renamed" ||
+      frame.type === "terminal_closed"
+    ) {
+      // Session terminals (docs/20261225-终端.html §03): four frames the daemon pushes to
+      // every connection watching one terminal. `terminal_renamed` and `terminal_closed`
+      // are also the reply to a command: the caller's own copy is claimed above by
+      // `_resolvePending` and never reaches this line, so the copy another window gets is
+      // a plain event — the same road `rewind_result` takes. `terminal_output` is the
+      // 16 ms batched base64 chunk the renderer writes into its xterm.
       this._emit(frame.type, frame);
       return;
     }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useI18n } from "../lib/i18n";
 import type { MarkdownRenderer } from "../lib/markdown";
 import { countLabel, filterByName, sortByName } from "../lib/cockpit";
@@ -6,6 +6,7 @@ import { MarkdownText } from "./MarkdownText";
 import { SettingsPanel } from "./SettingsPanel";
 import type { UpdateCheckReading } from "../lib/daemonBridge";
 import { sessionRowView, type SessionRow } from "../lib/openSession";
+import { TerminalContextMenu } from "./TerminalContextMenu";
 import {
   buildEvolveAgents,
   preprocessRantMarkdown,
@@ -60,6 +61,8 @@ export interface WorkspaceViewProps {
   version?: string;
   /** Host, 2026-12-16: open a session by id (Settings → install opens emrg-upgrade). */
   onOpenSession?: (sid: string) => void;
+  /** 项目会话行右键的「打开终端」（docs/20261225-终端.html §02）：不传就没有这一项。 */
+  onOpenTerminal?: (sid: string) => void;
   /** Host, 2026-12-17: why an install did not start (Shell's own banner shows it). */
   onInstallFailed?: (text: string | null) => void;
   /** The daemon's last on-demand release reading (issue #3212); null = not asked. */
@@ -104,6 +107,7 @@ export function WorkspaceView({
   latestRelease = null,
   evolutionCount,
   onOpenSession,
+  onOpenTerminal,
   onInstallFailed,
   onSelectAgentSession,
   onViewAgentSessions,
@@ -233,6 +237,7 @@ export function WorkspaceView({
                 currentSid={currentSid}
                 onBack={() => setSessionsProject(null)}
                 onSelect={(sid) => onSelectAgentSession?.(sessionsProject, sid)}
+                onOpenTerminal={onOpenTerminal}
               />
             ) : (
               <>
@@ -472,6 +477,7 @@ function AgentSessions({
   currentSid,
   onBack,
   onSelect,
+  onOpenTerminal,
 }: {
   agent: AgentRec;
   sessions: SessionRow[] | null;
@@ -479,8 +485,10 @@ function AgentSessions({
   currentSid?: string | null;
   onBack: () => void;
   onSelect: (sid: string) => void;
+  onOpenTerminal?: (sid: string) => void;
 }) {
   const { t } = useI18n();
+  const [termMenu, setTermMenu] = useState<{ x: number; y: number; sid: string } | null>(null);
   return (
     <div className="task-list" data-testid="agent-sessions">
       <div className="task-row">
@@ -499,17 +507,34 @@ function AgentSessions({
         sessions.map((s) => {
           const v = sessionRowView(s, currentSid ?? null, t);
           return (
-            <button
-              type="button"
-              className="help-row"
-              key={s.session_id}
-              data-testid="agent-session-row"
-              style={{ width: "100%", textAlign: "left", cursor: "pointer", background: "none", border: "none" }}
-              onClick={() => onSelect(s.session_id)}
-            >
-              <span className="help-cmd">{v.label}</span>
-              <span className="help-hint">{v.marks.join(" · ")}</span>
-            </button>
+            <Fragment key={s.session_id}>
+              <button
+                type="button"
+                className="help-row"
+                data-testid="agent-session-row"
+                style={{ width: "100%", textAlign: "left", cursor: "pointer", background: "none", border: "none" }}
+                onClick={() => onSelect(s.session_id)}
+                onContextMenu={(e) => {
+                  if (!onOpenTerminal) return;
+                  e.preventDefault();
+                  setTermMenu({ x: e.clientX, y: e.clientY, sid: s.session_id });
+                }}
+              >
+                <span className="help-cmd">{v.label}</span>
+                <span className="help-hint">{v.marks.join(" · ")}</span>
+              </button>
+              {termMenu?.sid === s.session_id ? (
+                <TerminalContextMenu
+                  anchor={{ x: termMenu.x, y: termMenu.y }}
+                  testId="agent-session-row-menu"
+                  onOpenTerminal={() => {
+                    setTermMenu(null);
+                    onOpenTerminal?.(s.session_id);
+                  }}
+                  onDismiss={() => setTermMenu(null)}
+                />
+              ) : null}
+            </Fragment>
           );
         })
       )}

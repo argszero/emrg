@@ -286,7 +286,14 @@ class _FakeWS:
         return None
 
 
-def test_a_frame_outcarries_its_session_id_stripped_and_no_local_path():
+def test_a_frame_outcarries_its_session_id_stripped_and_keeps_its_directory():
+    """A directory the dialling machine sent is the remote machine's own fact.
+
+    The terminal frames' cwd comes out of a tree on the machine that owns the session, so
+    the tunnel must carry it through untouched; the commands whose cwd was this machine's
+    own no longer send one (main.js), and `TunnelSocket._with_cwd` fills those in on the
+    way in from the session's own directory.
+    """
     tunnel = relay_mod.ClientTunnel(machine="m-1", session="s_9", client_ws=_FakeWS())
     sent: list[dict] = []
 
@@ -309,11 +316,53 @@ def test_a_frame_outcarries_its_session_id_stripped_and_no_local_path():
         "the remote daemon keys its sessions by its own id; a prefixed one would name a session "
         f"it does not have — {sent}"
     )
-    assert "cwd" not in sent[0], (
-        "a directory on this machine does not exist on that one, and the remote daemon's own "
-        f"index is where its session lives — {sent[0]}"
+    assert sent[0]["cwd"] == "/Users/someone/here", (
+        "the tunnel only fills a missing directory; one that was sent is delivered as it is "
+        f"— {sent[0]}"
     )
     assert sent[0]["prompt"] == "hello"
+
+
+def test_a_terminal_frame_crosses_the_tunnel_with_its_directory_unchanged():
+    """Measured requirement of the terminal design: right-click a tree row, open a terminal.
+
+    The directory of that row is the remote machine's own path. When this end dropped the
+    `cwd`, the daemon there filled in the session directory instead and the host typed
+    commands in the wrong place. The frame that arrives must carry exactly what was sent.
+    """
+    tunnel = relay_mod.ClientTunnel(machine="m-1", session="s_9", client_ws=_FakeWS())
+    sent: list[dict] = []
+
+    class _Remote:
+        async def send(self, data):
+            sent.append(json.loads(data))
+
+        async def close(self):
+            return None
+
+    tunnel._ws = _Remote()
+    _run(tunnel.forward({
+        "type": "terminal_open",
+        "session_id": "remote|m-1|s_9",
+        "cols": 100,
+        "rows": 30,
+        "cwd": "/home/someone/project/src",
+    }))
+
+    assert sent and sent[0]["cwd"] == "/home/someone/project/src", sent
+    assert sent[0]["session_id"] == "s_9" and sent[0]["type"] == "terminal_open", sent[0]
+
+    # And a terminal frame with no directory is still given the session's own on arrival.
+    async def _go():
+        async def _never(_tunnel, _payload):
+            return None
+
+        sock = TunnelSocket(tunnel="t9", send_frame=_never, cwd="/p/agent")
+        sock.deliver('{"type":"terminal_open","session_id":"s_live","cols":80,"rows":24}')
+        return json.loads(await sock.recv())
+
+    filled = _run(_go())
+    assert filled["cwd"] == "/p/agent", filled
 
 
 def test_a_frame_incoming_gets_its_session_id_back_and_a_neighbours_frame_is_dropped():

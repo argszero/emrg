@@ -114,3 +114,29 @@ describe("SessionColumn 的顺序（issue #3022）", () => {
     expect(rowSids()).toEqual(["a", "b"]);
   });
 });
+
+describe("SessionColumn 的右键菜单（docs/20261225-终端.html §02）", () => {
+  it("右键会话行 → 「打开终端」，交出去的是这条会话的 id，菜单自己关掉", () => {
+    const onOpenTerminal = vi.fn();
+    setup({ openSessions: [entry("a", "A", "t1")], onOpenTerminal });
+
+    fireEvent.contextMenu(screen.getAllByTestId("open-session-item")[0], {
+      clientX: 30,
+      clientY: 40,
+    });
+    const item = screen.getByTestId("session-row-menu-terminal");
+    fireEvent.mouseDown(item);
+
+    expect(onOpenTerminal).toHaveBeenCalledWith("a");
+    expect(screen.queryByTestId("session-row-menu")).toBeNull();
+  });
+
+  it("不传 onOpenTerminal 就没有菜单可开（不猜后台有没有这条通道）", () => {
+    setup({ openSessions: [entry("a", "A", "t1")] });
+    fireEvent.contextMenu(screen.getAllByTestId("open-session-item")[0], {
+      clientX: 30,
+      clientY: 40,
+    });
+    expect(screen.queryByTestId("session-row-menu")).toBeNull();
+  });
+});

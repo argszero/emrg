@@ -21,21 +21,27 @@ import { UsageRanking } from "./UsageRanking";
 import type { UsageSegment } from "../lib/usageRanking";
 import { SearchOverlay } from "./SearchOverlay";
 import { ResizeHandle } from "./ResizeHandle";
+import { TerminalPanel, type TerminalPanelHandle } from "./TerminalPanel";
 import {
   HANDLE_WIDTH,
   LEFT_COLUMN_DEFAULT,
   LEFT_COLUMN_MIN,
   LS_LEFT_WIDTH,
   LS_RIGHT_WIDTH,
+  LS_TERMINAL_HEIGHT,
+  LS_TERMINAL_OPEN,
   RAIL_WIDTH,
   RIGHT_COLUMN_DEFAULT,
   RIGHT_COLUMN_MIN,
+  TERMINAL_HEIGHT_DEFAULT,
+  clampTerminalHeight,
   clampWidth,
   columnBounds,
   mergeSessionRows,
   persistColumnWidth,
   sessionHits,
   storedColumnWidth,
+  terminalHeightBounds,
   type SidebarViewId,
 } from "../lib/cockpit";
 import {
@@ -227,6 +233,37 @@ export function Shell() {
   // Nothing remembers this choice — closed is the beginning of every launch, and opening a
   // file from the session column is what opens it.
   const [rightOpen, setRightOpen] = useState(false);
+  // ── 会话终端面板（docs/20261225-终端.html §02）──
+  //
+  // 开合与高度记在这里，理由与三个栏宽相同：面板一收就卸载，宿主下午开的那个 shell
+  // 不该下次开窗时又从头收起。面板按会话挂（`key={activeSid}`），换会话看到的是那个
+  // 会话自己的终端——shell 活在 daemon 里，收起面板不动它们。
+  const [terminalOpen, setTerminalOpen] = useState(() => {
+    try {
+      return localStorage.getItem(LS_TERMINAL_OPEN) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [terminalHeight, setTerminalHeight] = useState(() =>
+    clampTerminalHeight(
+      storedColumnWidth(LS_TERMINAL_HEIGHT, TERMINAL_HEIGHT_DEFAULT),
+      typeof window !== "undefined" ? window.innerHeight : 900,
+    ),
+  );
+  const terminalPanelRef = useRef<TerminalPanelHandle | null>(null);
+  // 右键的可能是此刻没在看的那个会话：请求在这儿等到它成为当前会话（见 openTerminalFor）。
+  const [terminalRequest, setTerminalRequest] = useState<{
+    sid: string;
+    cwd: string | null;
+  } | null>(null);
+  // 请求等到它那个会话成了当前会话，才交给面板。
+  useEffect(() => {
+    if (!terminalRequest || !terminalOpen) return;
+    if (terminalRequest.sid !== activeSid) return;
+    terminalPanelRef.current?.requestOpen(terminalRequest.cwd);
+    setTerminalRequest(null);
+  }, [terminalRequest, terminalOpen, activeSid]);
   const [searchOpen, setSearchOpen] = useState(false);
   // Host, 2026-12-16: machine id → the name the account gave it, so a remote
   // conversation in the list shows "mbp" where the id's first 8 characters stood.
@@ -1037,6 +1074,35 @@ export function Shell() {
     persistColumnWidth(LS_RIGHT_WIDTH, px);
   }
 
+  /** 终端面板的高度：和栏宽一样，一个地方存、一个地方写。 */
+  function resizeTerminal(px: number) {
+    const next = clampTerminalHeight(px, window.innerHeight);
+    setTerminalHeight(next);
+    persistColumnWidth(LS_TERMINAL_HEIGHT, next);
+  }
+
+  function persistTerminalOpen(open: boolean) {
+    setTerminalOpen(open);
+    try {
+      localStorage.setItem(LS_TERMINAL_OPEN, open ? "1" : "0");
+    } catch {
+      /* 存储被拒就只是记不住这次选择 */
+    }
+  }
+
+  /**
+   * 打开这个会话的终端面板（会话行与目录树的右键入口，docs/20261225-终端.html §02）。
+   *
+   * 目录树给的是那一行的路径，文件行给的也是——父目录由 daemon 算；渲染层不拼路径。
+   * 换会话时请求先停在 `terminalRequest`：面板跟着 `activeSid` 挂，换过去才拿得到 ref。
+   */
+  function openTerminalFor(sid: string | null, cwd?: string | null): void {
+    if (!sid) return;
+    persistTerminalOpen(true);
+    setTerminalRequest({ sid, cwd: cwd ?? null });
+    if (sid !== activeSid) void selectSession(sid);
+  }
+
   /** 工作区视图切换（vanilla app.js switchView 语义）：
    *  点当前面板 → toggle 回会话视图；点其他面板 → 切换；点 sessions → 回会话视图 */
   function switchView(view: SidebarViewId): void {
@@ -1584,6 +1650,7 @@ export function Shell() {
                 onReorder={(sids) => void reorderOpenSessionList(sids)}
                 onSearch={() => setSearchOpen(true)}
                 onNew={() => dialogHost.current?.openNewSession()}
+                onOpenTerminal={(sid) => openTerminalFor(sid)}
                 labelFn={(agent, title, sid) => sessionLabel(agent, title, sid, machineNames)}
               />
               {/* The two trees, under the session list (issue #3068): what is running
@@ -1595,6 +1662,7 @@ export function Shell() {
                 origin={roots.origin}
                 loadDir={loadDir}
                 onOpenFile={openFileInEditor}
+                onOpenTerminal={activeSid ? (path: string) => openTerminalFor(activeSid, path) : undefined}
               />
             </aside>
             {/* Both handles are siblings of the columns they resize, never children: a
@@ -1638,6 +1706,7 @@ export function Shell() {
                 onViewAgentSessions={(p) => void loadProjectSessions(p)}
                 onSelectAgentSession={(p, sid) => void selectProjectSession(p, sid)}
                 onOpenSession={(sid) => void selectSession(sid)}
+                onOpenTerminal={(sid) => openTerminalFor(sid)}
                 onInstallFailed={setInstallNotice}
                 onAddAgent={() => void addProject()}
                 onDeleteAgent={(p) => void deleteAgent(p)}
@@ -1736,6 +1805,18 @@ export function Shell() {
                   />
                 }
               />
+              {/* 会话终端（docs/20261225-终端.html §02）：在输入框下面、主列里面，
+                  高度由它自己的上边缘拖出来。 */}
+              {activeSid && terminalOpen ? (
+                <TerminalPanel
+                  key={activeSid}
+                  ref={terminalPanelRef}
+                  sid={activeSid}
+                  height={terminalHeight}
+                  onHeight={resizeTerminal}
+                  onCollapse={() => persistTerminalOpen(false)}
+                />
+              ) : null}
             </>
           )}
         </main>
@@ -1792,6 +1873,8 @@ export function Shell() {
           appState={appState}
           onSwitchSession={selectSession}
           onSandboxRootsOp={(op, path) => void bridge.setSandboxRoots(activeSid, op, path)}
+          // 会话行的右键入口（docs/20261225-终端.html §02）：对话框先关，再开这个会话的终端。
+          onOpenTerminal={(sid) => openTerminalFor(sid)}
           // 回退选中的那条的**原文**交回输入框（issue #2384）：与 TUI 同一个行为，
           // 两端在 rewind 之后的差别只剩下渲染方式。
           onRewindPicked={(text) => {

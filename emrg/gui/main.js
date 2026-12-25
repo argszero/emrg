@@ -276,6 +276,18 @@ function main() {
     return null;
   }
 
+  /** The cwd a session command may carry.
+   *
+   * A remote conversation's directory lives on the machine that owns it. The tunnel
+   * fills it in on the way in (`TunnelSocket._with_cwd`), and now that the tunnel no
+   * longer strips a cwd the client sent, this machine's guess must not travel at all:
+   * it names a path that does not exist over there. Same rule as `targetPath` in
+   * `emrg:switchSession` — the empty string lets the owning machine decide.
+   */
+  function sessionCommandCwd(sessionId) {
+    return isRemoteSessionId(sessionId) ? "" : resolveSessionCwd(sessionId) || DEFAULT_CWD;
+  }
+
   // 会话的真实项目目录：先问 daemon，问不到才退回上面那套本地推断（issue #2484）。
   //
   // 此前 GUI 只读本地 `sessions_index.json`，读不到就由调用方 `|| DEFAULT_CWD` 兜到
@@ -584,7 +596,7 @@ function main() {
       // P5 slice 2：cwd 取该会话所属项目（跨项目会话用其项目路径，非全局 projectDir）
       // issue #2484：候选 cwd 先交给 daemon 判定 —— 它说 index 就以它为准（那是事实），
       // 说 unknown 或问不到才用调用方给的 projectPath，最后才退回本地索引推断。
-      let sessionCwd = resolveSessionCwd(sessionId) || DEFAULT_CWD;
+      let sessionCwd = sessionCommandCwd(sessionId);
       let conn = connManager?.get(sessionId);
       if (!conn || !conn.connected) {
         // issue #2484：这次打开带 resume:false，daemon 的幽灵会话校验
@@ -991,7 +1003,7 @@ function main() {
 
     ipcMain.handle("emrg:deleteSession", async (_e, { sessionId }) => {
       if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
-      await requireConn().sendCommandAndWait("delete_session", { session_id: sessionId, cwd: resolveSessionCwd(sessionId) || DEFAULT_CWD }, 5000);
+      await requireConn().sendCommandAndWait("delete_session", { session_id: sessionId, cwd: sessionCommandCwd(sessionId) }, 5000);
       logger.info(`[gui:delete] sid=${sessionId}`); // item 10
       remoteRoots.delete(sessionId); // 会话没了，它答回的根跟着作废（宿主 2026-12-19）
       connManager?.close(sessionId); // P2：删除会话 → 关闭该会话连接（若打开）
@@ -1005,7 +1017,7 @@ function main() {
       if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
       const clean = String(title || "").trim().slice(0, 80); // 截断超长标题
       if (!clean) throw new Error("empty title");
-      const frame = await requireConn().sendCommandAndWait("rename_session", { session_id: sessionId, cwd: resolveSessionCwd(sessionId) || DEFAULT_CWD, title: clean }, 5000);
+      const frame = await requireConn().sendCommandAndWait("rename_session", { session_id: sessionId, cwd: sessionCommandCwd(sessionId), title: clean }, 5000);
       logger.info(`[gui:rename] sid=${sessionId} title=${frame.title || clean}`); // item 10
       // 跨项目会话重命名成功后立即同步侧边栏标题（rant 12:01:44）
       const v = openSessions.get(sessionId);
@@ -1062,14 +1074,14 @@ function main() {
     ipcMain.handle("emrg:clearSession", async (_e, { sessionId }) => {
       // GUI / 指令 P1：/clear — 清空当前会话（daemon 协议 clear_session 已存在）
       if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
-      await requireConn().sendCommandAndWait("clear_session", { session_id: sessionId, cwd: resolveSessionCwd(sessionId) || DEFAULT_CWD }, 5000);
+      await requireConn().sendCommandAndWait("clear_session", { session_id: sessionId, cwd: sessionCommandCwd(sessionId) }, 5000);
       return { ok: true };
     });
 
     ipcMain.handle("emrg:compactSession", async (_e, { sessionId }) => {
       // GUI / 指令 P1：/compact — 压缩当前会话历史（daemon 协议 compact 已存在）
       if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
-      const frame = await requireConn().sendCommandAndWait("compact", { session_id: sessionId, cwd: resolveSessionCwd(sessionId) || DEFAULT_CWD }, 5000);
+      const frame = await requireConn().sendCommandAndWait("compact", { session_id: sessionId, cwd: sessionCommandCwd(sessionId) }, 5000);
       // 回执里的 `messages_compacted` 决定渲染层说什么（`DialogHost` 的 `/compact`）：
       // 真压了，还是没有可压缩的消息 —— 只回 `{ok:true}` 的话这两件事分不开。
       return {
@@ -1100,7 +1112,7 @@ function main() {
       if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
       // Rant 2026-08-25T17:38:56 根因 1（P0）：历史/记忆命令的 cwd 必须取会话真实
       // 项目路径——硬编码 DEFAULT_CWD 使所有 GUI 会话从 ~/.emrg/sessions/ 读取 → 空历史。
-      const payload = { session_id: sessionId, cwd: resolveSessionCwd(sessionId) || DEFAULT_CWD };
+      const payload = { session_id: sessionId, cwd: sessionCommandCwd(sessionId) };
       if (limit != null) payload.limit = limit;
       if (offset != null) payload.offset = offset;
       // Rant 2026-09-02T10:03:29：includeAssistant=true（历史加载）→ daemon 同时返回
@@ -1136,7 +1148,7 @@ function main() {
       // 2026-08-25T17:38:56): a hardcoded DEFAULT_CWD reads every session from the
       // wrong agent and answers an empty list that looks like "nothing typed yet".
       if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
-      const payload = { session_id: sessionId, cwd: resolveSessionCwd(sessionId) || DEFAULT_CWD };
+      const payload = { session_id: sessionId, cwd: sessionCommandCwd(sessionId) };
       const frame = await requireConn().sendCommandAndWait("list_input_history", payload, 5000);
       // `entries` arrives oldest-first within the returned window (newest last), which
       // is the order the arrow keys walk; hand the renderer the texts only.
@@ -1155,7 +1167,7 @@ function main() {
       }
       const frame = await requireConn().sendCommandAndWait(
         "rewind_session",
-        { session_id: sessionId, cwd: resolveSessionCwd(sessionId) || DEFAULT_CWD, record_index: recordIndex },
+        { session_id: sessionId, cwd: sessionCommandCwd(sessionId), record_index: recordIndex },
         5000
       );
       // The requester's own answer never reaches the renderer as an event:
@@ -1534,6 +1546,50 @@ function main() {
       let sessionRoot = inProject;
       if (!fs.existsSync(inProject) && fs.existsSync(inHome)) sessionRoot = inHome;
       return { agentRoot: cwd, sessionRoot };
+    });
+
+    // Session terminals (docs/20261225-终端.html §03): one channel for every terminal command,
+    // because every check lives in the daemon — whether the session exists, whether the
+    // terminal id belongs to it, whether the directory is legal — and this process only
+    // forwards. `command` picks the frame and `params` carries the rest; the reply frame
+    // comes back as-is (the daemon's error frames name the reply type, so a refusal
+    // arrives as a rejected invoke carrying its own sentence).
+    const TERMINAL_COMMANDS = new Set([
+      "terminal_list",
+      "terminal_open",
+      "terminal_attach",
+      "terminal_rename",
+      "terminal_close",
+    ]);
+
+    ipcMain.handle("emrg:terminal", async (_e, { sessionId, command, params } = {}) => {
+      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      if (!TERMINAL_COMMANDS.has(command)) throw new Error("invalid terminal command");
+      const conn = connManager?.get(sessionId) || connManager?.daemonConn();
+      if (!conn || !conn.connected) return { error: "daemon not connected" };
+      return await conn.sendCommandAndWait(
+        command,
+        { ...(params || {}), session_id: sessionId },
+        10000,
+      );
+    });
+
+    // The two commands with no reply: a keystroke and a resize. `sendCommandAndWait`
+    // would leave one 20-second waiter behind per key press; `sendCommand` sends and
+    // forgets, the same way `emrg:cancel` does.
+    ipcMain.handle("emrg:terminalSend", async (_e, { sessionId, command, params } = {}) => {
+      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      if (command !== "terminal_input" && command !== "terminal_resize") {
+        throw new Error("invalid terminal command");
+      }
+      const conn = connManager?.get(sessionId) || connManager?.daemonConn();
+      if (!conn || !conn.connected) return { ok: false };
+      try {
+        await conn.sendCommand(command, { ...(params || {}), session_id: sessionId });
+      } catch {
+        /* a connection that dropped mid-keystroke is not a renderer error */
+      }
+      return { ok: true };
     });
 
     ipcMain.handle("emrg:readFile", async (_e, { path: p, startLine, lineLimit, origin } = {}) => {

@@ -523,6 +523,22 @@ body.col-resizing * {
   user-select: none !important;
 }
 
+/* The terminal panel's top edge drags a height (docs/20261225-终端.html §02). */
+body.row-resizing,
+body.row-resizing * {
+  cursor: row-resize !important;
+  user-select: none !important;
+}
+
+.col-handle-bottom {
+  cursor: row-resize;
+  width: 100%;
+}
+
+.col-handle-bottom::after {
+  inset: 2px 0;
+}
+
 /* ── Left column: open sessions only (item 5) ───────────────── */
 .session-list {
   display: flex;

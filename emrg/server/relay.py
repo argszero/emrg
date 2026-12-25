@@ -593,8 +593,10 @@ class ClientTunnel:
                 split = split_remote(value)
                 if split is not None:
                     out[key] = split[1]
-        # The directory is the remote machine's business: a path from here does not exist there.
-        out.pop("cwd", None)
+        # A frame that carries its own directory keeps it: the terminal frames' path comes
+        # from a tree on the machine that owns the session, and the dialling side sends none
+        # for the rest (main.js), so what arrives with no cwd is exactly what this machine's
+        # session directory fills in on the way in (`TunnelSocket._with_cwd`).
         try:
             await self._ws.send(json.dumps(out, ensure_ascii=False))
         except (ConnectionClosed, OSError):
