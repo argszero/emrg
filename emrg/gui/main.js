@@ -1354,12 +1354,15 @@ function main() {
       }
       winUpgradeLaunched = true;
       const dir = path.join(os.tmpdir(), `emrg-upgrade-${tag}`);
+      const log = path.join(dir, "build.log");
       startInstallProgress(tag, version);
       try {
         cleanupOldUpgradeDirs();
         fs.mkdirSync(dir, { recursive: true });
-        const log = path.join(dir, "build.log");
-        const plan = sourceBuildScript({ tag, dir, log, platform: process.platform });
+        // 宿主 2026-12-25：构建脚本不再把 stdout 重定向进文件 —— 那样界面上六分钟只有一行。
+        // 现在是这里写 build.log，写的正是推给进度框的那些行，所以文件与界面同一份。
+        fs.writeFileSync(log, "");
+        const plan = sourceBuildScript({ tag, dir, platform: process.platform });
         const scriptPath = path.join(dir, plan.name);
         fs.writeFileSync(scriptPath, plan.text, { encoding: "utf8", mode: 0o755 });
         installLog(`building ${tag} from source (git clone, dependencies, local compile)`);
@@ -1373,19 +1376,24 @@ function main() {
             buffer += chunk;
             const parts = buffer.split(/\r?\n/);
             buffer = parts.pop() || "";
-            for (const line of parts) installLog(line);
+            if (!parts.length) return;
+            fs.appendFileSync(log, parts.join("\n") + "\n");
+            reportInstall({ log: (installProgress?.log || []).concat(parts) });
           };
           child.stdout.on("data", (b) => take(b.toString("utf8")));
           child.stderr.on("data", (b) => take(b.toString("utf8")));
           child.once("error", reject);
           child.once("close", (code) => {
-            if (buffer) installLog(buffer);
+            if (buffer) {
+              fs.appendFileSync(log, buffer + "\n");
+              installLog(buffer);
+            }
             resolve({ code, all: all + buffer });
           });
         });
         if (output.code !== 0) {
-          const said = output.all.split(/\r?\n/).filter((l) => l.trim()).pop() || "";
-          throw new Error(said || `the source build exited ${output.code}`);
+          const said = output.all.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() || "";
+          throw new Error(`${said || `the source build exited ${output.code}`} (full log: ${log})`);
         }
         const artifact = parseArtifactLine(output.all);
         if (!artifact || !fs.existsSync(artifact)) {
@@ -1398,6 +1406,7 @@ function main() {
       } catch (e) {
         winUpgradeLaunched = false;
         logger.warn(`[gui] source build failed: ${e.message}`);
+        try { fs.appendFileSync(log, `failed: ${e.message}\n`); } catch { /* ignore */ }
         installLog(`failed: ${e.message}`);
         reportInstall({ phase: "failed", done: true, ok: false, error: e.message });
         return { ok: false, error: e.message };

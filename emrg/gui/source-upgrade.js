@@ -123,12 +123,15 @@ function sourceBuildScriptWindows({ tag, dir }) {
  *
  * @returns {{name: string, text: string}} the file to write and what goes in it
  */
-function sourceBuildScript({ tag, dir, log, platform = process.platform }) {
+function sourceBuildScript({ tag, dir, platform = process.platform }) {
   if (platform === "win32") return sourceBuildScriptWindows({ tag, dir });
   const q = (s) => "'" + String(s).split("'").join("'\\''") + "'";
   const lines = [
     "#!/bin/bash",
-    `exec >> ${q(log)} 2>&1`,
+    // No `exec >> build.log`: the parent reads this stdout for the progress box, and a
+    // script that sends its own output to a file leaves that box at one line for a build
+    // that takes minutes (host 2026-12-25). `main.js` writes the log file from the same
+    // lines instead.
     "set -u",
     "echo '[emrg] source build started'",
     // The host may have these anywhere — asdf shims, ~/.local/bin, Homebrew — and a

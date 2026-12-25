@@ -9,8 +9,44 @@
  */
 const { test } = require("node:test");
 const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const src = require("../source-upgrade.js");
+
+const MAIN_SRC = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf-8");
+
+test("the posix build leaves its output on stdout, so the progress box has something to show", () => {
+  const text = src.sourceBuildScript({
+    tag: "v0.4.43",
+    dir: "/tmp/emrg-upgrade-v0.4.43",
+    log: "/tmp/emrg-upgrade-v0.4.43/build.log",
+    platform: "darwin",
+  }).text;
+  // 宿主 2026-12-25：`exec >> build.log 2>&1` 让六分钟的构建在界面上只有一行。
+  const redirects = text.split("\n").filter((l) => /^\s*exec\s+\d?>>?/.test(l));
+  assert.deepStrictEqual(
+    redirects,
+    [],
+    "the script must not send its own output to a file: main.js reads this stdout for the progress box",
+  );
+});
+
+test("main.js writes build.log from the same lines it shows", () => {
+  assert.match(MAIN_SRC, /const log = path\.join\(dir, "build\.log"\)/, "the log file lives in the build directory");
+  assert.ok(
+    MAIN_SRC.includes('fs.appendFileSync(log, parts.join("\\n") + "\\n")'),
+    "each chunk's lines are appended to build.log as they arrive",
+  );
+  assert.ok(
+    MAIN_SRC.includes("reportInstall({ log: (installProgress?.log || []).concat(parts) })"),
+    "the same lines go to the progress box, one frame per chunk rather than one per line",
+  );
+  assert.ok(
+    !MAIN_SRC.includes("for (const line of parts) installLog(line)"),
+    "the per-line frame loop is gone",
+  );
+});
 
 test("every desktop platform carries a local source build", () => {
   assert.strictEqual(src.sourceBuildSupported("darwin"), true);
