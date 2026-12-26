@@ -270,7 +270,10 @@ function messageOf(error: unknown): string {
  * nowhere, rather than throwing on the click that turns it on.
  */
 interface BrowserBridge {
-  showBrowser?: (payload: { path: string }) => Promise<{ ok: boolean; error?: string } | null>;
+  showBrowser?: (payload: {
+    path: string;
+    origin?: string | null;
+  }) => Promise<{ ok: boolean; error?: string } | null>;
   hideBrowser?: () => Promise<unknown>;
   /** Host, 2026-12-18: a DOM overlay is open, so the native view must step aside. */
   browserObscured?: (payload: { obscured: boolean }) => Promise<unknown>;
@@ -518,8 +521,9 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   // A page on another machine has no second way to be read: the native view shows this
   // computer's files and cannot reach that machine's bytes, so the toggle would offer a mode
   // that can only fail.
-  const canBrowse =
-    activeFile !== null && activeFile.origin === null && isHtmlPath(activeFile.path);
+  // 宿主 2026-12-26：远程页也有浏览器模式 —— 那台机器的字节由主进程通过它自己的 daemon 送来，
+  // 同目录的 css/js 按相对地址一起加载，所以「哪台机器」不再是这个开关的条件。
+  const canBrowse = activeFile !== null && isHtmlPath(activeFile.path);
 
   // ── annotation mode (host 2026-12-12T13:55) ──────────────────────────────────
   //
@@ -1068,7 +1072,11 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       void api?.hideBrowser?.();
       return;
     }
-    const pending = api?.showBrowser?.({ path: activeFile.path });
+    // 本机文件照旧只给路径；远程标签把 origin 一起带上，主进程据此向那台机器取字节。
+    const pending = api?.showBrowser?.({
+      path: activeFile.path,
+      ...(activeFile.origin ? { origin: activeFile.origin } : {}),
+    });
     if (pending) {
       void pending.then((answer) => {
         setBrowserError(answer?.ok === false ? answer.error ?? "invalid" : null);
@@ -1079,7 +1087,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       // whatever replaced this panel.
       void api?.hideBrowser?.();
     };
-  }, [browserOn, activeFile?.path]);
+  }, [browserOn, activeFile?.path, activeFile?.origin]);
 
   // The cell, reported as the renderer measured it. The main process cannot compute this:
   // the view is painted above the DOM, so only the layout that placed the cell knows its box.

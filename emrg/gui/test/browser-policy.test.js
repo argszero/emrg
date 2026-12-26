@@ -19,7 +19,10 @@ const {
   browserNavPolicy,
   browserRect,
   certificateResult,
+  mimeTypeFor,
   newWindowTarget,
+  parseRemoteUrl,
+  remoteUrlOf,
   pageStillCurrent,
   permissionGranted,
   saveDialogOptions,
@@ -296,4 +299,53 @@ test("only a local page carries the annotation layer", () => {
   assert.strictEqual(annotationAllowed(""), false);
   assert.strictEqual(annotationAllowed(null), false);
   assert.strictEqual(annotationAllowed(undefined), false);
+});
+
+test("远程页的地址把会话键与路径都当数据带着，往返不丢东西（宿主 2026-12-26）", () => {
+  const cases = [
+    ["remote|mac mini|s1", "/p/a b/re#1.html", "/p/a b/re#1.html"],
+    ["remote|mac|s1", "/Users/me/x 100%/index.htm", "/Users/me/x 100%/index.htm"],
+    ["remote|mac|s1", "/中文/页.html", "/中文/页.html"],
+    // Windows 的盘符路径：反斜杠是分隔符，回来时是正斜杠、且不带前导 `/`。
+    ["remote|m|s", "C:\\Users\\me\\a.html", "C:/Users/me/a.html"],
+  ];
+  for (const [sid, path, expected] of cases) {
+    const url = remoteUrlOf(sid, path);
+    assert.match(url, /^emrg-remote:\/\/s\//, "地址的形状是远程 scheme 加一个固定主机名");
+    const back = parseRemoteUrl(url);
+    assert.deepStrictEqual(back, { sid, path: expected }, `${url} 要读回原来那台机器的那条路径`);
+  }
+  // `#` 与 `?` 是文件名里的一部分，不是地址的分隔符：没转义就会被读成锚点，文件打不开。
+  assert.doesNotMatch(remoteUrlOf("remote|m|s", "/p/re#1.html"), /[#?]/);
+  // 不是远程地址的文本读回 null，而不是猜一个 sid。
+  assert.strictEqual(parseRemoteUrl("file:///p/a.html"), null);
+  assert.strictEqual(parseRemoteUrl(null), null);
+  assert.strictEqual(parseRemoteUrl("emrg-remote://other/k/p/a.html"), null);
+  // 相对路径没有立足点：它不属于任何一台机器的盘。
+  assert.strictEqual(remoteUrlOf("remote|m|s", "a/b.html"), null);
+});
+
+test("远程页能导航到自己的 scheme，地址栏里的路径读成那台机器的文件", () => {
+  assert.strictEqual(browserNavPolicy("emrg-remote://s/remote%7Cm%7Cs/p/index.html"), "allow");
+  // 同一个 `remoteSid` 之下，一段本地路径形的文本落在另一台机器上；没有它照旧是本机文件。
+  assert.deepStrictEqual(addressTarget("/p/emrg/a.html", { remoteSid: "remote|m|s" }), {
+    ok: true,
+    url: remoteUrlOf("remote|m|s", "/p/emrg/a.html"),
+  });
+  assert.deepStrictEqual(addressTarget("/p/emrg/a.html"), {
+    ok: true,
+    url: "file:///p/emrg/a.html",
+  });
+});
+
+test("远程取回的字节按扩展名带着类型，css 与 js 才会被执行", () => {
+  assert.strictEqual(mimeTypeFor("/p/site/a.css"), "text/css; charset=utf-8");
+  assert.match(mimeTypeFor("/p/site/a.js"), /^text\/javascript/);
+  assert.strictEqual(mimeTypeFor("/p/site/a.svg"), "image/svg+xml");
+  assert.strictEqual(mimeTypeFor("/p/site/f.wasm"), "application/wasm");
+  assert.strictEqual(mimeTypeFor("/p/site/noextension"), "application/octet-stream");
+});
+
+test("远程页不挂批注层：那不是本机的文件", () => {
+  assert.strictEqual(annotationAllowed("emrg-remote://s/remote%7Cm%7Cs/p/index.html"), false);
 });

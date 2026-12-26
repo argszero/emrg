@@ -39,7 +39,103 @@ const BROWSER_PARTITION = "persist:emrg-browser";
  * that file. `about:` is here because a page opens `about:blank` before it writes into it;
  * refusing that breaks pages that build a document in a frame.
  */
-const NAV_SCHEMES = ["http:", "https:", "file:", "about:"];
+/** 远程机器上的文件所用的方案名（见下面 `remoteUrlOf`）。 */
+const REMOTE_SCHEME = "emrg-remote";
+
+const NAV_SCHEMES = ["http:", "https:", "file:", "about:", `${REMOTE_SCHEME}:`];
+
+/**
+ * 远程机器上那些文件的地址（宿主 2026-12-26）。
+ *
+ * 另一个 tab 里的页面在另一台机器的盘上，`file:` 指不过去，而页面里的 css/js 写的是相对地址。
+ * 所以给它们一个自己的 scheme：主进程按地址里带的那条连接的会话键，向那台机器的 daemon 取字节
+ * 回来（和 VS Code 的 vscode-remote 同形）。地址长这样：
+ *
+ *   emrg-remote://s/<会话键的转义>/<绝对路径>
+ *
+ * 会话键放路径第一段 —— 地址的主机名会被 Chromium 小写化，键里有大写和 `|`，放主机位就变了。
+ * 路径里的 `#`、`?`、`%` 都转义成数据：它们是文件名的一部分，不是 URL 的分隔符。
+ */
+/** 远程地址固定用的主机名：一个占位，真正哪台机器由路径第一段的会话键说。 */
+const REMOTE_HOST = "s";
+
+/** 一条远程地址，或 `null` 当给的东西不是它说的那种。 */
+function remoteUrlOf(sid, absPath) {
+  if (typeof sid !== "string" || sid.length === 0) return null;
+  if (typeof absPath !== "string" || absPath.length === 0) return null;
+  let text = absPath;
+  if (/^[A-Za-z]:[\\/]/.test(text)) {
+    // Windows 的盘符路径：`\\` 是分隔符，正斜杠在那边也认，前导 `/` 让地址有绝对路径的形状。
+    text = `/${text.replace(/\\/g, "/")}`;
+  } else if (!text.startsWith("/")) {
+    return null;
+  }
+  return `${REMOTE_SCHEME}://${REMOTE_HOST}/${encodeURIComponent(sid)}${escapePath(text)}`;
+}
+
+/** 远程地址读回 `{ sid, path }`，不是远程地址就答 `null`。 */
+function parseRemoteUrl(url) {
+  if (typeof url !== "string") return null;
+  const prefix = `${REMOTE_SCHEME}://`;
+  if (url.slice(0, prefix.length).toLowerCase() !== prefix) return null;
+  const rest = url.slice(prefix.length);
+  const slash = rest.indexOf("/");
+  if (slash < 0) return null;
+  if (rest.slice(0, slash) !== REMOTE_HOST) return null;
+  const tail = rest.slice(slash + 1);
+  const cut = tail.indexOf("/");
+  const sidText = cut < 0 ? tail : tail.slice(0, cut);
+  const pathText = cut < 0 ? "" : tail.slice(cut);
+  let sid;
+  let filePath;
+  try {
+    sid = decodeURIComponent(sidText);
+    filePath = decodeURIComponent(pathText);
+  } catch {
+    return null;
+  }
+  if (sid.length === 0 || filePath.length === 0) return null;
+  // 盘符路径是 `/C:/…` 的形状，那头要的是 `C:/…`。
+  if (/^\/[A-Za-z]:/.test(filePath)) filePath = filePath.slice(1);
+  return { sid, path: filePath };
+}
+
+/** 按扩展名给一份文件定内容类型：远程取回来的字节要带对类型，css/js 才会被执行。 */
+const MIME_BY_EXTENSION = {
+  html: "text/html; charset=utf-8",
+  htm: "text/html; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  js: "text/javascript; charset=utf-8",
+  mjs: "text/javascript; charset=utf-8",
+  json: "application/json; charset=utf-8",
+  map: "application/json; charset=utf-8",
+  svg: "image/svg+xml",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  ico: "image/x-icon",
+  woff: "font/woff",
+  woff2: "font/woff2",
+  ttf: "font/ttf",
+  otf: "font/otf",
+  wasm: "application/wasm",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  txt: "text/plain; charset=utf-8",
+  xml: "application/xml; charset=utf-8",
+};
+
+function mimeTypeFor(filePath) {
+  if (typeof filePath !== "string") return "application/octet-stream";
+  const match = /\.([A-Za-z0-9]+)$/.exec(filePath);
+  const ext = match ? match[1].toLowerCase() : "";
+  return MIME_BY_EXTENSION[ext] || "application/octet-stream";
+}
 
 /** Hosts that mean "this machine", which is served over http rather than https. */
 const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]", "0.0.0.0"];
@@ -197,7 +293,7 @@ function fileUrlOf(text) {
  * machine (a page served from a local directory is not usually behind TLS), and a scheme the
  * browser cannot render — `javascript:`, `data:` — is refused rather than repaired.
  */
-function addressTarget(raw) {
+function addressTarget(raw, options) {
   if (typeof raw !== "string") return { ok: false, error: "empty" };
   const text = raw.trim();
   if (text.length === 0) return { ok: false, error: "empty" };
@@ -208,7 +304,17 @@ function addressTarget(raw) {
   // `https:///Users/me/report.html` — an address Chromium parses with host `users`, a name
   // that does not resolve. The navigation then really happened and really failed, which is
   // the blank page: the address bar had no path route at all.
-  if (isLocalPath(text)) return { ok: true, url: fileUrlOf(text) };
+  // 远程页面上的地址栏说的是那一台机器的路径（宿主 2026-12-26）：同样一段文本，落在另一台
+  // 机器上是另一台机器的文件，所以这一支先于 `file:`，由 `remoteSid` 说明是哪一台。
+  const remoteSid = options && typeof options.remoteSid === "string" ? options.remoteSid : null;
+  if (isLocalPath(text)) {
+    if (remoteSid !== null && remoteSid.length > 0) {
+      const remote = remoteUrlOf(remoteSid, text);
+      if (remote === null) return { ok: false, error: "invalid" };
+      return { ok: true, url: remote };
+    }
+    return { ok: true, url: fileUrlOf(text) };
+  }
 
   const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(text);
   const scheme = match ? `${match[1].toLowerCase()}:` : null;
@@ -325,6 +431,10 @@ module.exports = {
   certificateResult,
   fileUrlOf,
   isLocalPath,
+  mimeTypeFor,
+  parseRemoteUrl,
+  remoteUrlOf,
+  REMOTE_SCHEME,
   navAllowed,
   newWindowTarget,
   pageStillCurrent,

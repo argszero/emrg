@@ -173,3 +173,32 @@ test("前进后退走视图自己的历史，界面只知道能不能走（宿�
   assert.match(push, /canGoBack/, "推给界面的答案里要有「能不能退」");
   assert.match(push, /emrg:browserNav/, "还要有一条送到渲染层的路");
 });
+
+test("远程机器的文件由浏览器自己的 scheme 送进视图（宿主 2026-12-26）", () => {
+  // 远程页面里的 css/js 写的是相对地址，`file:` 指不到另一台机器的盘上。方案名与地址换算住在
+  // 纯模块里（browser-policy.test.js 真执行它），这里钉的是接线：特权在 app ready 之前登记，
+  // 处理器装在浏览器自己的分区上，字节来自那台机器连接的 read_file_bytes。
+  assert.match(
+    MAIN,
+    /protocol\.registerSchemesAsPrivileged\(/,
+    "自定义方案要在 app ready 前登记特权，否则页面里的相对资源不被当成同源",
+  );
+  assert.match(MAIN, /REMOTE_SCHEME/, "方案名只有一处声明，两边读同一个常量");
+  const handler = functionRegion("registerIpc");
+  assert.match(
+    handler,
+    /fromPartition\(\s*BROWSER_PARTITION\s*\)\.protocol\.handle\(/,
+    "处理器装在浏览器的分区上，绝不落到默认 session",
+  );
+  assert.match(handler, /parseRemoteUrl\(/, "地址由纯模块解析，这里不自己切字符串");
+  assert.match(handler, /read_file_bytes/, "字节来自拥有那份文件的那台机器的 daemon");
+  assert.doesNotMatch(
+    handler,
+    /protocol\.handle\([^)]*defaultSession/,
+    "这条通道不能落在应用自己的会话上",
+  );
+  // 远程来源的页面不再被一句「打不开」挡回去。
+  const show = functionRegion("showBrowser");
+  assert.match(show, /remoteUrlOf\(/, "远程页的地址是 emrg-remote，而不是本机的 file:");
+  assert.doesNotMatch(show, /error: "remote"/, "远程来源不再是拒绝的理由");
+});

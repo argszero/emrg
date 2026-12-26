@@ -5,7 +5,7 @@
  * 安全：contextIsolation + nodeIntegration:false + sandbox:true（renderer 零网络权限）。
  */
 
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, WebContentsView } = require("electron");
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, session, shell, WebContentsView } = require("electron");
 const fs = require("fs");
 const https = require("https");
 const os = require("os");
@@ -49,6 +49,7 @@ const { externalNavPolicy } = require("./nav-policy");
 // 守卫看、不被单测执行，所以判断住在那个纯模块里，这里只把答案接到 Electron 上。
 const {
   BROWSER_PARTITION,
+  REMOTE_SCHEME,
   addressTarget,
   blocksMainFrameNavigation,
   browserRect,
@@ -58,6 +59,9 @@ const {
   permissionGranted,
   saveDialogOptions,
   annotationAllowed,
+  mimeTypeFor,
+  parseRemoteUrl,
+  remoteUrlOf,
 } = require("./browser-policy");
 const { frameSessionId } = require("./frame-route");
 // 主题的唯一读写（issue #3013）：`[client] theme` 是唯一真源，面板上的 `system` 即 `auto`。
@@ -181,6 +185,17 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   main();
 }
+
+// 宿主 2026-12-26：远程页面（另一台机器上的 html）要能加载它同目录的 css/js。相对资源只能由
+// 一个真正的方案来承载，`file:` 指不到另一台机器上，所以给远程文件自己的 scheme —— 每个请求
+// 都由主进程向那台机器的 daemon 取字节。这三条特权各有去处：`standard` 让相对地址与同源判断
+// 成立，`secure` 让页面不算「不安全来源」，`supportFetchAPI`+`stream` 让 fetch 与流式都走得通。
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: REMOTE_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
+  },
+]);
 
 function main() {
   const logger = createLogger();
@@ -1679,6 +1694,33 @@ function main() {
         errorCode: null,
       };
     };
+
+    // 宿主 2026-12-26：远程页面的相对资源（同目录 css/js/图片、子页）。处理装在两处之一：
+    // 浏览器自己的分区上，请求按地址第一段的会话键找到那台机器的连接，交给 read_file_bytes 回答。
+    // 找不到连接就答 502 —— 不是回落本机的同名文件：两台机器可以有同一个路径，那不是这一份。
+    session.fromPartition(BROWSER_PARTITION).protocol.handle(REMOTE_SCHEME, async (request) => {
+      const parsed = parseRemoteUrl(request.url);
+      if (!parsed) return new Response("bad remote address", { status: 400 });
+      const conn = connManager?.get(parsed.sid);
+      if (!conn || !conn.connected) return new Response("remote machine is not connected", { status: 502 });
+      try {
+        const frame = await readAllChunks(
+          conn,
+          "read_file_bytes",
+          { path: parsed.path, session_id: parsed.sid },
+          30000,
+        );
+        if (frame.error) return new Response(String(frame.error), { status: 404 });
+        const bytes = Buffer.from(typeof frame.data === "string" ? frame.data : "", "base64");
+        return new Response(bytes, {
+          status: 200,
+          headers: { "content-type": mimeTypeFor(parsed.path), "cache-control": "no-store" },
+        });
+      } catch (e) {
+        logger.warn(`[gui] remote file failed: ${e.message}`);
+        return new Response("remote read failed", { status: 502 });
+      }
+    });
 
     ipcMain.handle("emrg:readFileBytes", async (_e, { path: p, origin } = {}) => {
       if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
@@ -3304,7 +3346,8 @@ function main() {
     if (!browserView || !browserUrl) return { ok: false, error: "nothing_loaded" };
     let target = browserUrl;
     if (typeof raw === "string" && raw.trim()) {
-      const parsed = addressTarget(raw);
+      const current = parseRemoteUrl(browserUrl);
+      const parsed = addressTarget(raw, current === null ? undefined : { remoteSid: current.sid });
       if (!parsed.ok) return { ok: false, error: parsed.error };
       target = parsed.url;
     }
@@ -3316,27 +3359,36 @@ function main() {
     return loadBrowserUrl(target);
   }
 
-  /** 打开（或切回）浏览器 tab：`url` 优先，否则是这个 HTML 文件的 file:// 地址。 */
+  /**
+   * 打开（或切回）浏览器 tab：`url` 优先，否则是这个 HTML 文件的地址。
+   *
+   * 宿主 2026-12-26：远程来源也打开了。那台机器上的页面走 `emrg-remote:`，字节由它的 daemon
+   * 送来，所以同目录的 css/js 与图片按相对地址照样加载；仍然不去本机找一个同名文件。
+   */
   async function showBrowser(p, url, origin) {
-    let remote = false;
+    let remoteSid = null;
     try {
-      remote = sidOfOrigin(origin) !== null;
+      remoteSid = sidOfOrigin(origin);
     } catch {
       return { ok: false, error: "invalid" };
     }
-    // 内嵌浏览器只载本机页面：远程文件在那台机器上，原生视图读不到它的字节，相对资源也没有
-    // 立足点。远程来源就明说打不开，不去本机找一个同名的文件（宿主 2026-12-19）。
-    if (remote) return { ok: false, error: "remote" };
+    const options = remoteSid === null ? undefined : { remoteSid };
     let target = null;
     if (typeof url === "string" && url.trim()) {
-      const parsed = addressTarget(url);
+      const parsed = addressTarget(url, options);
       if (!parsed.ok) return { ok: false, error: parsed.error };
       target = parsed.url;
     } else if (typeof p === "string" && p.trim()) {
-      const abs = path.resolve(p.trim());
-      if (!/\.html?$/i.test(abs)) return { ok: false, error: "not_html" };
-      if (!fs.existsSync(abs)) return { ok: false, error: "file_not_found" };
-      target = pathToFileURL(abs).href;
+      if (remoteSid !== null) {
+        if (!/\.html?$/i.test(p.trim())) return { ok: false, error: "not_html" };
+        target = remoteUrlOf(remoteSid, p.trim());
+        if (target === null) return { ok: false, error: "invalid" };
+      } else {
+        const abs = path.resolve(p.trim());
+        if (!/\.html?$/i.test(abs)) return { ok: false, error: "not_html" };
+        if (!fs.existsSync(abs)) return { ok: false, error: "file_not_found" };
+        target = pathToFileURL(abs).href;
+      }
     } else {
       return { ok: false, error: "invalid" };
     }
@@ -3349,7 +3401,9 @@ function main() {
 
   /** 地址栏：把打进去的文本当成地址来读，读不出来就把理由交给界面。 */
   async function navigateBrowser(raw) {
-    const parsed = addressTarget(raw);
+    // 现在的页在哪台机器上，这一段文本就往哪台机器读（远程页里输 `/p/a.html` 说的是那一台）。
+    const current = parseRemoteUrl(browserUrl);
+    const parsed = addressTarget(raw, current === null ? undefined : { remoteSid: current.sid });
     if (!parsed.ok) return { ok: false, error: parsed.error };
     const loaded = await loadBrowserUrl(parsed.url);
     if (!loaded.ok) return loaded;
