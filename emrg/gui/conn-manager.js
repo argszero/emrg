@@ -35,6 +35,7 @@ class ConnManager {
     this.logger = logger;
     this.isPackaged = isPackaged;
     this._conns = new Map(); // sid -> { conn, projectPath }
+    this._opening = new Map(); // sid -> Promise（在途 open，同一会话只许一次）
     this._daemonConn = null; // daemon 级连接（ping/list_sessions 等非会话命令）
     this._openHooks = new Set(); // (sid, conn, projectPath, resumeSnapshot) => void（新会话连接建立时）
     this._recoverHooks = new Set(); // () => void（recoverAll 完成后）
@@ -76,6 +77,27 @@ class ConnManager {
   // resume_session（自动订阅；resume:false 跳过，供新会话首条消息前用）。
   // 已打开的 sid 直接复用现有连接。失败时关闭连接不泄漏。
   async open(sid, projectPath, { resume = true } = {}) {
+    // One open per session at a time. A second call while the first is still connecting used
+    // to build a second DaemonClient for the same conversation; `main.js` bridges every
+    // opened connection to the renderer, so every frame then arrived twice and a streaming
+    // reply read as each chunk written twice (host, 2026-12-26). A remote resume measured
+    // 337ms (GUI log 11:26:13.776 → 11:26:14.113), which is the window that makes it
+    // "sometimes" — a local resume is a few milliseconds.
+    const inflight = this._opening.get(sid);
+    if (inflight) {
+      this.logger.info(`[connMgr] open JOIN in-flight sid=${sid}`);
+      return inflight;
+    }
+    const work = this._open(sid, projectPath, { resume });
+    this._opening.set(sid, work);
+    try {
+      return await work;
+    } finally {
+      if (this._opening.get(sid) === work) this._opening.delete(sid);
+    }
+  }
+
+  async _open(sid, projectPath, { resume = true } = {}) {
     this.logger.info(`[connMgr] open start sid=${sid} projectPath=${projectPath} resume=${resume}`);
     const existing = this._conns.get(sid);
     if (existing) {

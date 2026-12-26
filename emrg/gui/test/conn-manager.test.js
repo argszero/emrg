@@ -14,11 +14,13 @@ const Module = require("node:module");
 let currentMockWs = null;
 
 class MockWs {
+  static created = []; // 本文件内的每条 ws：用来断言「同一会话只建一条连接」
   constructor(url) {
     this.url = url;
     this.sent = [];
     this._listeners = {};
     currentMockWs = this;
+    MockWs.created.push(this);
   }
   on(ev, cb) { (this._listeners[ev] = this._listeners[ev] || []).push(cb); return this; }
   once(ev, cb) {
@@ -127,6 +129,7 @@ async function driveOpen(manager, sid, projectPath) {
 beforeEach(() => {
   setupTempHome();
   currentMockWs = null;
+  MockWs.created = [];
 });
 afterEach(() => {
   ConnManager.destroyAll(); // 清空泄漏实例（退避定时器 + 连接）——onRecovered flake 根因
@@ -608,4 +611,49 @@ test("P6 destroy: 清空退避定时器 + 关闭全部连接（防 unref 定时�
   assert.deepStrictEqual(manager.all(), [], "destroy closes all conns");
   await new Promise((r) => setTimeout(r, 250));
   assert.strictEqual(currentMockWs, before, "no stray connection created after destroy");
+});
+
+test("open 单飞：同一会话在途的第二次 open 复用同一条连接（不建第二条）", async () => {
+  // A remote resume takes hundreds of milliseconds, and a second open of the same session
+  // issued inside that window used to build a second DaemonClient. `main.js` bridges every
+  // opened connection to the renderer, so each frame then arrived twice and a streaming
+  // reply read as each chunk written twice.
+  const lines = [];
+  const logger = {
+    info: (...a) => lines.push(a.map(String).join(" ")),
+    warn: (...a) => lines.push(a.map(String).join(" ")),
+    error: (...a) => lines.push(a.map(String).join(" ")),
+    debug: () => {},
+  };
+  const manager = new ConnManager({ logger });
+  const sid = "remote|m-1|s_9";
+
+  const p1 = manager.open(sid, "");
+  const p2 = manager.open(sid, ""); // 在途窗口内的第二次调用：必须加入第一次，而不是另起一条
+
+  // 判别点必须在这里：修复前第二次 open 会另起一条引导连接，而那条连接永远等不到 auth，
+  // 若只等最终结果，测试会卡住而不是失败（实测 300s 超时被杀）。
+  await new Promise((r) => setTimeout(r, 50));
+  assert.strictEqual(MockWs.created.length, 1,
+    `同一会话在途的两次 open 只许建一条 ws，实得 ${MockWs.created.length}`);
+
+  const bootWs = await waitForWs();
+  await driveAuth(bootWs);
+  await new Promise((r) => setTimeout(r, 10));
+  const sessionWs = await waitForWs(() => currentMockWs !== bootWs);
+  await driveAuth(sessionWs);
+  const deadline = Date.now() + 2000;
+  while (sessionWs.sent.length < 2 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  const resumeFrame = JSON.parse(sessionWs.sent.at(-1));
+  assert.strictEqual(resumeFrame.type, "resume_session", "会话连接必须发 resume_session");
+  assert.strictEqual(resumeFrame.session_id, sid);
+  sessionWs.emit("message", Buffer.from(JSON.stringify({ type: "resume_result", session_id: sid })));
+
+  const [c1, c2] = await Promise.all([p1, p2]);
+  assert.strictEqual(c1, c2, "同一会话的两次 open 必须是同一条连接");
+  assert.strictEqual(currentMockWs, sessionWs, "第二次 open 不得再建一条 ws");
+  const created = lines.filter((l) => l.includes("open create DaemonClient"));
+  assert.strictEqual(created.length, 1, `每个打开会话只许一个 DaemonClient，实得 ${created.length}`);
 });
