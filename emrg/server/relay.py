@@ -521,6 +521,13 @@ class ClientTunnel:
         self.session = session
         self._client = client_ws
         self._ws = None
+        #: The forwarding task. Held so closing the tunnel stops it: a pump left running on
+        #: the old connection keeps sending the remote daemon's frames to the same client
+        #: socket, so every chunk of a reply arrives twice (host, 2026-12-26).
+        self._pump: Optional[asyncio.Task] = None
+        #: Set when the tunnel ends on purpose (replaced, forgotten, or its client left):
+        #: the client is not told the stream ended, because it did not.
+        self._quiet = False
 
     @property
     def alive(self) -> bool:
@@ -531,6 +538,11 @@ class ClientTunnel:
         self._ws = await connect(url, additional_headers=headers, open_timeout=15,
                                  ping_interval=20, ping_timeout=60,
                                  max_size=16 * 1024 * 1024)
+
+    def start_pump(self) -> None:
+        """Start forwarding what the remote daemon says, once."""
+        if self._pump is None:
+            self._pump = asyncio.create_task(self.pump())
 
     async def pump(self) -> None:
         """Everything the remote daemon says, to the client, with its session id restored."""
@@ -555,7 +567,8 @@ class ClientTunnel:
             pass
         finally:
             self.close()
-            await self._tell_client_dropped()
+            if not self._quiet:
+                await self._tell_client_dropped()
 
     async def _tell_client_dropped(self) -> None:
         """The tunnel ended: tell the client so its turn stops showing as running.
@@ -605,7 +618,28 @@ class ClientTunnel:
             return False
         return True
 
-    def close(self) -> None:
+    def close(self, *, quiet: bool = False) -> None:
+        """Stop this tunnel: end its connection and the pump that was forwarding from it.
+
+        Stopping the pump is the point, not a tidy-up. A pump left running on an ended
+        connection keeps sending the remote daemon's frames to the same client socket, so
+        after a redial every chunk of a reply arrives twice (host, 2026-12-26). `quiet`
+        marks a tunnel that ended on purpose — replaced, forgotten, or its client left — so
+        the client is not told the stream ended.
+        """
+        if quiet:
+            self._quiet = True
+        pump, self._pump = self._pump, None
+        if pump is not None and not pump.done():
+            try:
+                current = asyncio.current_task()
+            except RuntimeError:  # no loop: nothing is running, so nothing to cancel
+                current = None
+            if pump is not current:
+                try:
+                    pump.cancel()
+                except RuntimeError:
+                    pass
         ws, self._ws = self._ws, None
         if ws is None:
             return
@@ -622,6 +656,10 @@ class ClientTunnels:
 
     def __init__(self) -> None:
         self._by_client: dict[int, dict[str, ClientTunnel]] = {}
+        #: One dial per client and session at a time. Two frames arriving before the first dial
+        #: returned used to open two connections for one conversation, and each of them
+        #: forwarded every frame to the same client socket (host, 2026-12-26).
+        self._dialing: dict[tuple[int, str], asyncio.Task] = {}
 
     def get(self, client_ws, session_id: str) -> Optional[ClientTunnel]:
         """The live tunnel for this client and session, or None.
@@ -635,30 +673,58 @@ class ClientTunnels:
         tunnel = tunnels.get(session_id) if tunnels else None
         if tunnel is not None and not tunnel.alive:
             tunnels.pop(session_id, None)
+            tunnel.close(quiet=True)
             return None
         return tunnel
 
     def forget(self, client_ws, session_id: str) -> None:
-        """Drop one recorded tunnel (its connection died; the next frame dials again)."""
+        """Drop one recorded tunnel and stop it (the next frame dials again)."""
         tunnels = self._by_client.get(id(client_ws))
-        if tunnels is not None:
-            tunnels.pop(session_id, None)
+        if tunnels is None:
+            return
+        tunnel = tunnels.pop(session_id, None)
+        if tunnel is not None:
+            # Dropping the record alone leaves its pump forwarding the remote daemon's frames
+            # to this client beside the tunnel that replaces it.
+            tunnel.close(quiet=True)
 
     def drop_client(self, client_ws) -> None:
         """A client went away: its own tunnels go with it, or the remote daemon keeps a turn
         running for a window that no longer exists."""
         for tunnel in self._by_client.pop(id(client_ws), {}).values():
-            tunnel.close()
+            tunnel.close(quiet=True)
 
     async def dial(
         self, *, client_ws, machine: str, session: str, url: str,
         headers: Optional[dict[str, str]] = None,
     ) -> ClientTunnel:
         key = remote_session_id(machine, session)
+        slot = (id(client_ws), key)
+        inflight = self._dialing.get(slot)
+        if inflight is not None:
+            return await inflight
+        task = asyncio.ensure_future(self._dial_new(
+            client_ws=client_ws, machine=machine, session=session, url=url,
+            headers=headers, key=key,
+        ))
+        self._dialing[slot] = task
+        try:
+            return await task
+        finally:
+            self._dialing.pop(slot, None)
+
+    async def _dial_new(
+        self, *, client_ws, machine: str, session: str, url: str,
+        headers: Optional[dict[str, str]], key: str,
+    ) -> ClientTunnel:
         tunnel = ClientTunnel(machine=machine, session=session, client_ws=client_ws)
         await tunnel.dial(url, headers=headers)
-        self._by_client.setdefault(id(client_ws), {})[key] = tunnel
-        asyncio.create_task(tunnel.pump())
+        tunnels = self._by_client.setdefault(id(client_ws), {})
+        previous = tunnels.get(key)
+        if previous is not None and previous is not tunnel:
+            previous.close(quiet=True)
+        tunnels[key] = tunnel
+        tunnel.start_pump()
         return tunnel
 
 def link_from_auth(server) -> Optional[RelayLink]:

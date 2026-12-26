@@ -639,3 +639,90 @@ def test_forward_says_when_it_could_not_send():
     assert _run(tunnel.forward({"type": "task", "session_id": "remote|m-1|s_9"})) is False, (
         "a tunnel with no connection must report the failure, not drop the frame in silence"
     )
+
+
+# ── 8. one chunk arriving twice (host, 2026-12-26) ───────────────────────────
+
+
+class _Remote:
+    """One service connection, from a tunnel's side: it stays open and records being closed."""
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    def __aiter__(self):
+        async def _open():
+            await asyncio.Event().wait()  # never yields: the connection stays up
+            if False:
+                yield None
+        return _open()
+
+    async def send(self, data: str) -> None:
+        return None
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def test_a_redial_closes_the_tunnel_it_replaces(monkeypatch):
+    """Host, 2026-12-26: a remote conversation showed every streamed chunk twice.
+
+    Two tunnels for one conversation were alive at once. `dial` put the new one in the map
+    and left the old one's pump still forwarding the remote daemon's frames to the same
+    client socket, so each chunk was delivered twice. A dial now closes what it replaces.
+    """
+    remotes: list[_Remote] = []
+
+    def _connect(url, **kwargs):
+        conn = _Remote()
+        remotes.append(conn)
+
+        async def _open():
+            return conn
+
+        return _open()
+
+    monkeypatch.setattr(relay_mod, "connect", _connect)
+    tunnels = relay_mod.ClientTunnels()
+    client = _FakeWS()
+    key = relay_mod.remote_session_id("m-1", "s_9")
+
+    async def _go():
+        first = await tunnels.dial(
+            client_ws=client, machine="m-1", session="s_9", url="ws://x/relay/session")
+        second = await tunnels.dial(
+            client_ws=client, machine="m-1", session="s_9", url="ws://x/relay/session")
+        await asyncio.sleep(0)
+        # Every assertion is inside the loop on purpose: `asyncio.run` cancels what is still
+        # running when it returns, which would close the replaced tunnel for the wrong reason.
+        assert second is not first, "a redial of one conversation is a new tunnel"
+        assert tunnels.get(client, key) is second, (
+            "the map must hold the tunnel that replaced it, not an empty slot"
+        )
+        assert first.alive is False and remotes[0].closed, (
+            "the replaced tunnel must be closed: a pump left on its connection keeps sending "
+            "the remote daemon's frames to the same client, so every chunk arrives twice"
+        )
+
+    _run(_go())
+
+
+def test_forget_closes_the_tunnel_it_drops():
+    """The same duplication through the other exit: `forget` dropped the record and stopped."""
+    tunnels = relay_mod.ClientTunnels()
+    client = _FakeWS()
+    key = relay_mod.remote_session_id("m-1", "s_9")
+    tunnel = relay_mod.ClientTunnel(machine="m-1", session="s_9", client_ws=client)
+    remote = _Remote()
+    tunnel._ws = remote
+    tunnels._by_client[id(client)] = {key: tunnel}
+
+    async def _go():
+        tunnels.forget(client, key)
+        await asyncio.sleep(0)
+        assert tunnel.alive is False and remote.closed, (
+            "a forgotten tunnel must be closed, not only unrecorded: its pump would go on "
+            "forwarding beside the tunnel that replaces it"
+        )
+
+    _run(_go())
