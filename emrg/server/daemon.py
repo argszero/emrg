@@ -11095,8 +11095,8 @@ class EmrgServer:
         A remote conversation's message names a path on the machine that owns it, and
         the client displaying that message has no such file. This answers those bytes
         and nothing else: the subject must be an image file **inside the session's own
-        directory**, so a tunnel that can display a picture cannot be turned into a way to
-        read arbitrary files.
+        directory or inside its project directory**, so a tunnel that can display a
+        picture cannot be turned into a way to read arbitrary files.
         """
         session_id = msg.get("session_id") or ""
         path_str = msg.get("path") or ""
@@ -11128,11 +11128,25 @@ class EmrgServer:
         # where a tool writes what it was asked to draw. Everything outside stays refused,
         # and so does a file whose bytes are not an image — a tunnel that can show a
         # picture reads no document.
-        if not target.is_relative_to(session_root):
+        # Host, 2026-12-26: the picture an answer embeds is often not in the session's own
+        # directory at all — a session working in a project writes its screenshots there
+        # (`<cwd>/store/screenshots-…/01-first-wish.png`) and embeds that path, so a remote
+        # viewer got "only files inside the session's own directory can be read" for every
+        # one of them. The reach is now the two roots this session's own file panel already
+        # shows (`session_roots`: the project directory and the session directory), and the
+        # subject must still be an image.
+        roots = [session_root]
+        try:
+            project_root = Path(session.cwd).resolve()
+        except (OSError, ValueError):
+            project_root = None
+        if project_root is not None and project_root not in roots:
+            roots.append(project_root)
+        if not any(target.is_relative_to(root) for root in roots):
             await self._send(ws, {
                 "type": "image_content",
                 "session_id": session_id,
-                "error": "read_image: only files inside the session's own directory can be read",
+                "error": "read_image: only files inside the session's own directory or its project directory can be read",
             })
             return
         kind = _non_regular_kind(target)
