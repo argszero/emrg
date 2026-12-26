@@ -256,10 +256,32 @@ describe("sessionHits / searchSessions", () => {
     expect(sids(searchSessions(hits, "mbp", now))).toEqual([remoteSid]);
     expect(sids(searchSessions(hits, "80e51d63", now))).toEqual([remoteSid]);
     expect(sids(searchSessions(hits, "macmini", now))).toEqual([]);
-    // 本机会话没有机器段：按机器名搜不到它
+    // 这一行没有 mid（daemon 没说它落在哪台机器上）：按机器名搜不到它
     const local = sessionHits([{ sid: "s1", title: "本地" }], [], { [mid]: "mbp" });
     expect(sids(searchSessions(local, "mbp", now))).toEqual([]);
     expect(sids(searchSessions(local, "s1", now))).toEqual(["s1"]);
+  });
+
+  it("六段都是搜索词：aid 与本机的 mid 也命中（宿主 2026-12-26）", () => {
+    const mid = "m_261224_1746_2650ea89";
+    const hits = sessionHits(
+      [],
+      [{
+        session_id: "s_261218_0922_4b563c57",
+        title: "emrg-task",
+        agent: "emrg",
+        aid: "a_261023_1420_9f3c1a04",
+        mid,
+      } as SessionInfo],
+      { [mid]: "mbp" },
+    );
+    const now = Date.now();
+    expect(hits[0].aid).toBe("a_261023_1420_9f3c1a04");
+    expect(hits[0].mid).toBe(mid);
+    expect(hits[0].machine).toBe("mbp");
+    expect(sids(searchSessions(hits, "a_261023", now))).toEqual(["s_261218_0922_4b563c57"]);
+    expect(sids(searchSessions(hits, mid, now))).toEqual(["s_261218_0922_4b563c57"]);
+    expect(sids(searchSessions(hits, "mbp", now))).toEqual(["s_261218_0922_4b563c57"]);
   });
 
   it("没有时间的行进「更早」，不假装是今天", () => {

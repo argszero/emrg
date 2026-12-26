@@ -102,12 +102,16 @@ def test_the_listing_carries_titles_and_agents_and_no_messages(tmp_path, monkeyp
     session.append_message({"type": "message", "role": "user", "content": "SECRET-BODY"})
     session.rename("a conversation")
 
-    server = _FakeServer([{"name": "g2", "path": str(workspace)}])
+    server = _FakeServer([{"name": "g2", "path": str(workspace), "aid": "a_261023_1420_9f3c1a04"}])
     listing = _link(server).listing()
 
     assert [a["name"] for a in listing["agents"]] == ["g2"]
+    # Host, 2026-12-26: an address names the agent by `aid` as well as by name, so the
+    # roster publishes it — the other machine's rows have nowhere else to get it.
+    assert listing["agents"][0]["aid"] == "a_261023_1420_9f3c1a04", listing["agents"]
     rows = {row["session_id"]: row for row in listing["sessions"]}
     assert "s_listed" in rows, listing
+    assert rows["s_listed"]["aid"] == "a_261023_1420_9f3c1a04", rows["s_listed"]
     assert rows["s_listed"]["title"] == "a conversation"
     assert rows["s_listed"]["agent"] == "g2"
     assert "SECRET-BODY" not in json.dumps(listing), (

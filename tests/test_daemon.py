@@ -3925,6 +3925,50 @@ def _decode_frames(writer: _FakeWriter) -> list[dict]:
     return [json.loads(f) for f in writer._frames]
 
 
+class _RelayStub:
+    """The two things `_handle_list_all_sessions` reads off the link: its own id, its roster."""
+
+    def __init__(self, machine_id: str, machines: list[dict] | None = None) -> None:
+        self._machine_id = machine_id
+        self.machines = machines or []
+
+
+def test_list_all_sessions_rows_carry_the_address_parts(tmp_path):
+    """Every row carries the six parts of a session address (host, 2026-12-26).
+
+    `base64({"user_id","mid","aid","sid"})@emrg` is the address, and a host reading a row
+    off the search card asked for all of it: the agent's aid comes from the register, the
+    mid from the machine the session lives on. A local row takes this machine's own mid; a
+    remote row takes the roster's machine id and the aid that machine published.
+    """
+    local = tmp_path / "local"
+    local.mkdir()
+    _write_session(local, "s_1")
+
+    server, _ = _server_with_agents(tmp_path, [
+        {"name": "emrg", "path": str(local), "aid": "a_261023_1420_9f3c1a04"},
+    ])
+    server._relay = _RelayStub(
+        "m_261224_1746_2650ea89",
+        [{
+            "machine_id": "m_261224_1756_973c5612",
+            "listing": {"sessions": [{
+                "session_id": "s_2", "agent": "emrg", "aid": "a_261218_0922_4b563c57",
+                "title": "elsewhere", "updated_at": "", "message_count": 0,
+            }]},
+        }],
+    )
+    writer = _FakeWriter()
+    asyncio.run(server._handle_list_all_sessions(writer))
+
+    rows = {r["session_id"]: r for r in _decode_frames(writer)[0]["sessions"]}
+    assert rows["s_1"]["aid"] == "a_261023_1420_9f3c1a04", rows
+    assert rows["s_1"]["mid"] == "m_261224_1746_2650ea89", rows
+    remote = rows["remote|m_261224_1756_973c5612|s_2"]
+    assert remote["aid"] == "a_261218_0922_4b563c57", remote
+    assert remote["mid"] == "m_261224_1756_973c5612", remote
+
+
 def test_remove_agent_removes_matching_entry(tmp_path):
     """Removing an existing agent drops only its agents.yml entry."""
     server, agents_file = _server_with_agents(tmp_path, [

@@ -22,6 +22,10 @@ export interface OpenSessionEntry {
 export interface SessionInfo {
   session_id: string;
   title?: string;
+  /** The agent's own id (`aid`), as `list_all_sessions` reports it; empty when unsent. */
+  aid?: string;
+  /** The machine this session lives on (`mid`); empty when the frame did not say. */
+  mid?: string;
   [k: string]: unknown;
 }
 

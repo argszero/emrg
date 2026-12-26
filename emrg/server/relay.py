@@ -340,7 +340,7 @@ class RelayLink:
             name = entry.get("name", "")
             if not path:
                 continue
-            agents.append({"name": name, "path": path})
+            agents.append({"name": name, "path": path, "aid": str(entry.get("aid") or "")})
             try:
                 rows = Session.list_sessions(Path(path))
             except (OSError, ValueError):
@@ -351,6 +351,7 @@ class RelayLink:
                 sessions.append({
                     "session_id": row.get("session_id", ""),
                     "agent": name,
+                    "aid": str(entry.get("aid") or ""),
                     "title": row.get("title", ""),
                     "updated_at": row.get("updated_at", ""),
                     "message_count": row.get("message_count", 0),

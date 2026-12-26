@@ -86,6 +86,45 @@ describe("SearchOverlay", () => {
     expect(screen.getAllByTestId("search-hit")[0]).toHaveAttribute("data-sid", "s1");
   });
 
+  it("每行印出地址的六段，各带名字（宿主 2026-12-26）", () => {
+    setup({
+      hits: [hit({
+        sid: "remote|m_261224_1756_973c5612|emrg-task",
+        title: "emrg-task",
+        agent: "emrg",
+        aid: "a_261218_0922_4b563c57",
+        mid: "m_261224_1756_973c5612",
+        machine: "mbp",
+      })],
+    });
+    const fields = screen.getByTestId("search-hit-fields");
+    for (const part of [
+      "agent emrg",
+      "aid a_261218_0922_4b563c57",
+      "machine mbp",
+      "mid m_261224_1756_973c5612",
+      "session emrg-task",
+      "sid emrg-task",
+    ]) {
+      expect(fields).toHaveTextContent(part);
+    }
+  });
+
+  it("按 aid 与 mid 也能搜到（宿主 2026-12-26）", () => {
+    setup({
+      hits: [
+        hit({ sid: "s_aid", title: "Alpha", aid: "a_261023_1420_9f3c1a04", mid: "m_11111111" }),
+        hit({ sid: "s_other", title: "Beta", aid: "a_261218_0922_4b563c57", mid: "m_22222222" }),
+      ],
+    });
+    fireEvent.change(screen.getByTestId("search-input"), { target: { value: "a_261023" } });
+    expect(screen.getAllByTestId("search-hit")).toHaveLength(1);
+    expect(screen.getAllByTestId("search-hit")[0]).toHaveAttribute("data-sid", "s_aid");
+    fireEvent.change(screen.getByTestId("search-input"), { target: { value: "m_22222222" } });
+    expect(screen.getAllByTestId("search-hit")).toHaveLength(1);
+    expect(screen.getAllByTestId("search-hit")[0]).toHaveAttribute("data-sid", "s_other");
+  });
+
   it("没有命中 → 明说，而不是一张空卡片", () => {
     setup();
     fireEvent.change(screen.getByTestId("search-input"), { target: { value: "zzz" } });

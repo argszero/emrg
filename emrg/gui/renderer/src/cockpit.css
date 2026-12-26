@@ -1066,12 +1066,13 @@ button.conn-chip.model-chip.own {
   white-space: nowrap;
 }
 
+/* Six named parts (agent, aid, machine, mid, session, sid) — cutting them at one line is
+   what hid the address from the host, so this line wraps rather than truncates. */
 .search-hit-meta {
   font-size: var(--fs-small);
   color: var(--text-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .search-empty {
