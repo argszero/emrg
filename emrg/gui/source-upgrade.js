@@ -31,9 +31,29 @@ function sourceBuildSupported(platform) {
   return platform === "darwin" || platform === "linux" || platform === "win32";
 }
 
-/** The directory the source checkout and its build products live in. */
-function sourceBuildDir(workDir) {
-  return require("node:path").join(workDir, "src");
+/**
+ * 复用的检出目录，所有 tag 共用一份。
+ *
+ * 宿主 2026-12-26：实测 clone 一次 v0.4.51 花 472 秒只传了 6.95 MiB（10–21 KiB/s），而每次
+ * 源码升级都 `rm -rf src` 重新克隆。检出留在这里，第 1 步只 fetch 一个 tag。名字刻意不以
+ * `emrg-upgrade-` 开头：`main.js` 的 `cleanupOldUpgradeDirs()` 会删掉 tmpdir 下所有该前缀
+ * 的目录，检出放在那里等于每次升级开头被删掉。
+ */
+function sourceCheckoutDir() {
+  return require("node:path").join(require("node:os").tmpdir(), "emrg-source-checkout");
+}
+
+/**
+ * 宿主 2026-12-26：日志要看出什么时候执行了什么。每一非空行前缀本地时间
+ * `YYYY-MM-DD HH:MM:SS `，空行原样保留（它是步骤之间的间隔）。
+ * `main.js` 写 build.log 与推给进度框之前都先过这里，所以文件与界面同一份。
+ */
+function stampLines(lines, when = new Date()) {
+  const pad = (n) => String(n).padStart(2, "0");
+  const stamp =
+    `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())} ` +
+    `${pad(when.getHours())}:${pad(when.getMinutes())}:${pad(when.getSeconds())}`;
+  return (lines || []).map((line) => (String(line).trim() ? `${stamp} ${line}` : String(line)));
 }
 
 /**
@@ -71,7 +91,7 @@ function psq(s) {
  *
  * @returns {{name: string, text: string}} the file to write and what goes in it
  */
-function sourceBuildScriptWindows({ tag, dir }) {
+function sourceBuildScriptWindows({ tag, dir, checkout = sourceCheckoutDir() }) {
   // 宿主 2026-12-25：界面上要看得出「执行了什么命令、跑到第几步」。每一真实命令前打一行
   // `[emrg] ===== step 3/8: <命令>`，跑完打一行 `done in Ns`，进度框照这些行走。
   const cmd = (text, run = text) => [
@@ -92,7 +112,6 @@ function sourceBuildScriptWindows({ tag, dir }) {
     "}",
     `New-Item -ItemType Directory -Path ${psq(dir)} -Force | Out-Null`,
     `Set-Location ${psq(dir)}`,
-    "if (Test-Path src) { Remove-Item src -Recurse -Force }",
     "$script:Total = 8",
     "$script:Step = 0",
     "$script:T0 = Get-Date",
@@ -106,10 +125,33 @@ function sourceBuildScriptWindows({ tag, dir }) {
     "  $s = [int](((Get-Date) - $script:T0).TotalSeconds)",
     '  Write-Output ("[emrg] ===== step " + $script:Step + "/" + $script:Total + " done in " + $s + "s")',
     "}",
-    ...cmd(
-      `git clone --progress --depth 1 --branch ${tag} ${REPO_URL} src`,
-      `git clone --progress --depth 1 --branch ${psq(tag)} ${psq(REPO_URL)} src`,
-    ),
+    `$checkout = ${psq(checkout)}`,
+    "New-Item -ItemType Directory -Path $checkout -Force | Out-Null",
+    `Step ${psq(`git clone --progress --depth 1 --branch ${tag} ${REPO_URL} src (reuse the checkout when it is there)`)}`,
+    "$reused = $false",
+    "if (Test-Path (Join-Path $checkout 'src\\.git')) {",
+    `  & git -C (Join-Path $checkout 'src') fetch --progress --depth 1 --force origin ${psq(`+refs/tags/${tag}:refs/tags/${tag}`)}`,
+    "  if ($LASTEXITCODE -eq 0) {",
+    `    & git -C (Join-Path $checkout 'src') -c advice.detachedHead=false checkout --force --detach ${psq(tag)}`,
+    "    if ($LASTEXITCODE -eq 0) { $reused = $true }",
+    "  }",
+    "}",
+    "if ($reused) {",
+    '  Write-Output ("[emrg] reusing the checkout at " + (Join-Path $checkout "src"))',
+    "} else {",
+    '  Write-Output ("[emrg] no reusable checkout at " + (Join-Path $checkout "src") + " - cloning the tag")',
+    "  if (Test-Path (Join-Path $checkout 'src')) { Remove-Item (Join-Path $checkout 'src') -Recurse -Force }",
+    `  & git clone --progress --depth 1 --branch ${psq(tag)} ${psq(REPO_URL)} (Join-Path $checkout 'src')`,
+    "  if ($LASTEXITCODE -ne 0) { exit 1 }",
+    "}",
+    // 上一版的安装包还在 dist\\artifacts 里，而产物是按 EMRG-*-windows-x64-files.zip 挑的。
+    "foreach ($stale in @('dist','emrg\\gui\\dist','emrg\\gui\\renderer\\dist')) {",
+    "  $p = Join-Path (Join-Path $checkout 'src') $stale",
+    "  if (Test-Path $p) { Remove-Item $p -Recurse -Force }",
+    "}",
+    "if (Test-Path src) { Remove-Item src -Recurse -Force }",
+    "New-Item -ItemType Junction -Path src -Target (Join-Path $checkout 'src') | Out-Null",
+    "DoneStep",
     "Set-Location src",
     ...cmd("npm --prefix emrg/gui ci"),
     ...cmd("npm --prefix emrg/gui/renderer ci"),
@@ -154,8 +196,8 @@ function sourceBuildScriptWindows({ tag, dir }) {
  *
  * @returns {{name: string, text: string}} the file to write and what goes in it
  */
-function sourceBuildScript({ tag, dir, platform = process.platform }) {
-  if (platform === "win32") return sourceBuildScriptWindows({ tag, dir });
+function sourceBuildScript({ tag, dir, platform = process.platform, checkout = sourceCheckoutDir() }) {
+  if (platform === "win32") return sourceBuildScriptWindows({ tag, dir, checkout });
   const q = (s) => "'" + String(s).split("'").join("'\\''") + "'";
   const lines = [
     "#!/bin/bash",
@@ -180,11 +222,20 @@ function sourceBuildScript({ tag, dir, platform = process.platform }) {
     "    exit 3",
     "  fi",
     "done",
-    `mkdir -p ${q(dir)} || exit 1`,
+    `CHECKOUT=${q(checkout)}`,
+    `mkdir -p ${q(dir)} "$CHECKOUT" || exit 1`,
     `cd ${q(dir)} || exit 1`,
-    `rm -rf src`,
-    `step ${q(`git clone --progress --depth 1 --branch ${tag} ${REPO_URL} src`)}`,
-    `git clone --progress --depth 1 --branch ${q(tag)} ${q(REPO_URL)} src || exit 1`,
+    `step ${q(`git clone --progress --depth 1 --branch ${tag} ${REPO_URL} src (reuse the checkout when it is there)`)}`,
+    `if [ -d "$CHECKOUT/src/.git" ] && git -C "$CHECKOUT/src" fetch --progress --depth 1 --force origin ${q(`+refs/tags/${tag}:refs/tags/${tag}`)} && git -C "$CHECKOUT/src" -c advice.detachedHead=false checkout --force --detach ${q(tag)}; then`,
+    `  echo "[emrg] reusing the checkout at $CHECKOUT/src"`,
+    "else",
+    `  echo "[emrg] no reusable checkout at $CHECKOUT/src - cloning the tag"`,
+    `  rm -rf "$CHECKOUT/src"`,
+    `  git clone --progress --depth 1 --branch ${q(tag)} ${q(REPO_URL)} "$CHECKOUT/src" || exit 1`,
+    "fi",
+    // 上一版的安装包还躺在 dist/artifacts 里，而产物是 `ls EMRG-*.pkg | head -1` 挑的。
+    `rm -rf "$CHECKOUT/src/dist" "$CHECKOUT/src/emrg/gui/dist" "$CHECKOUT/src/emrg/gui/renderer/dist"`,
+    `rm -rf src && ln -s "$CHECKOUT/src" src || exit 1`,
     "done_step",
     `cd src || exit 1`,
     // Dependencies first: the GUI's own devDependencies (electron, electron-builder) and
@@ -248,7 +299,8 @@ module.exports = {
   PYPI_PROBE_URL,
   PYPI_MIRROR,
   sourceBuildSupported,
-  sourceBuildDir,
+  sourceCheckoutDir,
+  stampLines,
   sourceBuildScript,
   sourceBuildSpawn,
   parseArtifactLine,
