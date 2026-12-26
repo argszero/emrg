@@ -60,17 +60,22 @@ describe("relTime", () => {
 });
 
 describe("formatMessageTime", () => {
-  it("读出记录自己写下的时钟（分秒小数与时区后缀都不影响）", () => {
-    expect(formatMessageTime("2026-10-17T10:27:55.123456+08:00")).toBe("10:27");
-    expect(formatMessageTime("2026-10-17T10:27:55")).toBe("10:27");
-    expect(formatMessageTime("2026-10-17 10:27:55")).toBe("10:27");
+  it("读出记录自己写下的年月日时分秒（分秒小数与时区后缀都不影响）", () => {
+    expect(formatMessageTime("2026-10-17T10:27:55.123456+08:00")).toBe("2026-10-17 10:27:55");
+    expect(formatMessageTime("2026-10-17T10:27:55")).toBe("2026-10-17 10:27:55");
+    expect(formatMessageTime("2026-10-17 10:27:55")).toBe("2026-10-17 10:27:55");
   });
 
-  it("不做时区换算：同一个字符串在两台不同时区的客户端上给出同一个值（与 TUI 同口径）", () => {
+  it("不做时区换算：同一个字符串在两台不同时区的客户端上给出同一个值（两端都这样读）", () => {
     // 若这里改成 `new Date(...)` 再取本地时分，同一个记录在不同时区的机器上就会显示不同的钟
     // ——那正是「时刻只来自 daemon」要杜绝的。
-    expect(formatMessageTime("2026-10-17T10:27:55+00:00")).toBe("10:27");
-    expect(formatMessageTime("2026-10-17T23:59:59Z")).toBe("23:59");
+    expect(formatMessageTime("2026-10-17T10:27:55+00:00")).toBe("2026-10-17 10:27:55");
+    expect(formatMessageTime("2026-10-17T23:59:59Z")).toBe("2026-10-17 23:59:59");
+  });
+
+  it("没写秒的记录按整分读，秒数越界按不可读处理", () => {
+    expect(formatMessageTime("2026-10-17T10:27")).toBe("2026-10-17 10:27:00");
+    expect(formatMessageTime("2026-10-17T10:27:99")).toBe("");
   });
 
   it("缺席或不可读 → 空串：不出现空括号、Invalid Date、NaN", () => {
@@ -79,8 +84,8 @@ describe("formatMessageTime", () => {
     }
   });
 
-  it("完整日期给悬停用；不可读同样是什么都没有", () => {
-    expect(messageTimeTitle("2026-10-17T10:27:55.123456+08:00")).toBe("2026-10-17 10:27");
+  it("完整时刻给悬停用；不可读同样是什么都没有", () => {
+    expect(messageTimeTitle("2026-10-17T10:27:55.123456+08:00")).toBe("2026-10-17 10:27:55");
     expect(messageTimeTitle("")).toBe("");
     expect(messageTimeTitle(undefined)).toBe("");
   });
