@@ -560,6 +560,21 @@ describe("TranscriptView", () => {
     expect(row.querySelector(".tool-time")!.textContent).toBe("· 9.9s");
   });
 
+  it("断流中断的工具行：用自己的短语，不当成失败，也不留 spinner（issue #3492）", () => {
+    const store = createTranscriptStore({ t: (k) => k });
+    store.handleToolStart({ tool_call_id: "t1", tool_name: "bash", request_id: "r1", intent: "run" }, "s1");
+    store.interruptRunningTools("s1");
+    const { container } = setup(store, "s1");
+    const row = container.querySelector(".tool-row")!;
+    expect(row).toHaveClass("interrupted");
+    expect(row).not.toHaveClass("running");
+    // spinner 是「还在跑」的唯一画面：流断了它必须消失，否则卡片永远转圈
+    expect(row.querySelector(".tool-spinner")).toBeNull();
+    // 文案说的是结果未知：这一行没报过错，说成失败是把它没做过的事安在它身上
+    expect(screen.getByText("连接断了，这一步的结果未知")).toBeInTheDocument();
+    expect(screen.queryByText("这一步没成功，我换个方法试试")).toBeNull();
+  });
+
   it("单条工具调用在跑的时候也显示计时，结束后停在 daemon 报的数（宿主 2026-12-07）", () => {
     vi.useFakeTimers();
     try {

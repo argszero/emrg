@@ -28,7 +28,12 @@ import { rewriteImagePaths } from "./remoteImage";
 export interface ToolRow {
   callId: string;
   toolName: string;
-  status: "running" | "done" | "failed";
+  /**
+   * `running` → `done` / `failed` 由 `tool_end` 决定；`interrupted` 只有一种来路：
+   * 这一会话的流断了（`disconnected` 帧），那一行等不到自己的 `tool_end`
+   * （issue #3492）。它既不是成功也不是失败 —— 结果是未知。
+   */
+  status: "running" | "done" | "failed" | "interrupted";
   intent?: string;
   /**
    * 这条调用是同一批（一条 assistant 响应）里的第几个 —— `"(2/3) "`，自带尾随空格；
@@ -281,6 +286,11 @@ export interface TranscriptStore {
   handleToolStart(data: ToolStartData, sid?: string | null): void;
   handleToolEnd(data: ToolEndData, sid?: string | null): void;
   clearTyping(sid?: string | null): void;
+  /**
+   * 把这一会话里还在跑的工具行标成 `interrupted`：流断了，`tool_end` 不会再来，
+   * 留着 `running` 的话卡片一直转圈、秒表冻在断开那一刻（issue #3492）。
+   */
+  interruptRunningTools(sid?: string | null): void;
   clear(sid?: string | null): void;
   /**
    * 追加一条用户消息。`meta.requestId` 让后来到达的 `user_message` 帧认领这一行
@@ -768,6 +778,36 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
     });
   }
 
+  /**
+   * 这一会话的流断了（`disconnected` 帧）：还在跑的工具行不会再有 `tool_end`，把它们的
+   * 状态从 `running` 挪到 `interrupted`（issue #3492）。`running` 是屏幕上唯一还在转的
+   * 东西，流一断它就成了一句已经停止的谎。`done` / `failed` 的行不动 —— 它们的结果已经
+   * 落过。耗时也不在这里补写：daemon 没量过这一段，客户端推算的值只活在运行期间
+   * （rant 2026-11-19T09:31:00），硬填一个数就是把没量过的说成量过的。
+   */
+  function interruptRunningTools(sid?: string | null): void {
+    mutate(() => {
+      const s = st(sid);
+      for (const e of s.entries) {
+        if (e.kind === "tool-row") {
+          if (e.row.status !== "running") continue;
+          e.row.status = "interrupted";
+          touchEntry(e);
+        } else if (e.kind === "tool-group") {
+          let hit = false;
+          for (const row of e.group.rows) {
+            if (row.status !== "running") continue;
+            row.status = "interrupted";
+            hit = true;
+          }
+          if (!hit) continue;
+          updateToolGroup(e.group);
+          touchEntry(e);
+        }
+      }
+    });
+  }
+
   function clear(sid?: string | null): void {
     mutate(() => {
       const s = st(sid);
@@ -830,6 +870,7 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
     handleToolStart,
     handleToolEnd,
     clearTyping,
+    interruptRunningTools,
     clear,
     addUserMessage: (text, sid, meta) => {
       mutate(() => {

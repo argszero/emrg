@@ -1448,6 +1448,17 @@ class DaemonClient {
       this._emit(frame.type, frame);
       return;
     }
+    if (frame.type === "disconnected") {
+      // 这一会话的流断了（issue #3492；daemon 侧是 `relay.py` 的 `_tell_client_dropped`）：
+      // 远端那一轮的 `done` 没有回来的路，这一帧就是「那边不再跑了」的唯一陈述。帧自带
+      // `session_id`（`remote|mid|sid`），`frame-route.js` 因此把它落到对的会话桶。
+      // 渲染层的 `case "disconnected"` 早就在做该做的事（清表头计时、置空闲、收尾还在
+      // 跑的工具卡）—— 此前本层没有分支，它落进下面的兜底只记一行 warning、不发事件，
+      // 于是远端答完十六分钟后本机那一行还写着 `Running [25:54]`。本机日志里这条
+      // `unknown frame type=disconnected` 一共 38 行（首 2026-12-21T04:01:12Z）。
+      this._emit(frame.type, frame);
+      return;
+    }
     if (
       frame.type === "terminal_output" ||
       frame.type === "terminal_exit" ||
