@@ -86,7 +86,9 @@ if (Test-Path (Join-Path $Root 'LICENSE')) {
 
 # ── 4. lib/ (pip --target, full dependency tree R3/R43) ──
 Write-Output "==> installing deps to lib/"
-Invoke-Native { & $pyExe -m pip install --quiet --target (Join-Path $Dist 'lib') rich httpx pyyaml jinja2 websockets }
+# 2026-12-26: without --only-binary pip walks jinja2 back to 2.7.3-2.6 sdists whose
+# setup.py still says `from setuptools import Feature`, which modern setuptools dropped.
+Invoke-Native { & $pyExe -m pip install --quiet --only-binary :all: --target (Join-Path $Dist 'lib') rich httpx pyyaml jinja2 websockets }
 
 # ── 5. assets/LICENSE/version ──
 if (Test-Path (Join-Path $Root 'LICENSE')) {

@@ -68,18 +68,57 @@ test("a machine that cannot reach pypi.org builds through the mirror with nothin
 
 test("main.js writes build.log from the same lines it shows", () => {
   assert.match(MAIN_SRC, /const log = path\.join\(dir, "build\.log"\)/, "the log file lives in the build directory");
+  // 宿主 2026-12-26：日志要有时间戳，否则 116 行看不出什么时候执行了什么。
   assert.ok(
-    MAIN_SRC.includes('fs.appendFileSync(log, parts.join("\\n") + "\\n")'),
-    "each chunk's lines are appended to build.log as they arrive",
+    MAIN_SRC.includes("const stamped = stampLines(parts);"),
+    "each chunk is stamped before it is written anywhere",
   );
   assert.ok(
-    MAIN_SRC.includes("reportInstall({ log: (installProgress?.log || []).concat(parts) })"),
-    "the same lines go to the progress box, one frame per chunk rather than one per line",
+    MAIN_SRC.includes('fs.appendFileSync(log, stamped.join("\\n") + "\\n")'),
+    "each chunk's stamped lines are appended to build.log as they arrive",
+  );
+  assert.ok(
+    MAIN_SRC.includes("reportInstall({ log: (installProgress?.log || []).concat(stamped) })"),
+    "the same stamped lines go to the progress box, one frame per chunk rather than one per line",
   );
   assert.ok(
     !MAIN_SRC.includes("for (const line of parts) installLog(line)"),
     "the per-line frame loop is gone",
   );
+});
+
+test("a log line carries the local time it arrived, and a blank line stays blank", () => {
+  const when = new Date(2026, 11, 26, 20, 39, 5);
+  const out = src.stampLines(["[emrg] ===== step 1/8: git clone", "", "  "], when);
+  assert.strictEqual(out[0], "2026-12-26 20:39:05 [emrg] ===== step 1/8: git clone");
+  assert.strictEqual(out[1], "", "a blank line is the gap between steps, not a stamped line");
+  assert.strictEqual(out[2], "  ", "whitespace-only lines are left alone too");
+  assert.deepStrictEqual(src.stampLines([]), []);
+});
+
+test("the checkout is reused, and only a failed fetch falls back to a fresh clone", () => {
+  // 宿主 2026-12-26：clone 一次 v0.4.51 花了 472 秒只传 6.95 MiB，而每次升级都删掉重克隆。
+  const tag = "v0.4.51";
+  const posix = src.sourceBuildScript({ tag, dir: "/tmp/d", log: "/tmp/d/build.log", platform: "darwin" }).text;
+  const win = src.sourceBuildScript({ tag, dir: "C:\\t", platform: "win32" }).text;
+
+  for (const [name, text] of [["posix", posix], ["windows", win]]) {
+    const reuse = text.indexOf("fetch --progress --depth 1 --force origin");
+    const clone = text.indexOf(`git clone --progress --depth 1 --branch '${tag}'`);
+    assert.ok(reuse > 0, `${name}: the step fetches the tag into the existing checkout`);
+    assert.ok(clone > reuse, `${name}: the clone is the fallback branch, after the fetch attempt`);
+    assert.ok(text.includes("src/.git") || text.includes("src\\.git"), `${name}: reuse is decided by a real git checkout`);
+    assert.ok(
+      text.includes(`+refs/tags/${tag}:refs/tags/${tag}`),
+      `${name}: the fetch asks for the tag by name`,
+    );
+    assert.ok(/reusable checkout/.test(text), `${name}: the fallback says why it cloned`);
+  }
+  // 复用的检出不能放在 `emrg-upgrade-` 前缀下：cleanupOldUpgradeDirs() 会删掉所有该前缀目录。
+  assert.ok(!path.basename(src.sourceCheckoutDir()).startsWith("emrg-upgrade-"));
+  assert.ok(MAIN_SRC.includes('if (!name.startsWith("emrg-upgrade-")) continue;'));
+  // 上一版的产物还在 dist 里，而产物是 glob 挑的第一个文件。
+  assert.ok(posix.includes('rm -rf "$CHECKOUT/src/dist"'), "the stale artifact directory is cleared before building");
 });
 
 test("every desktop platform carries a local source build", () => {
@@ -172,6 +211,23 @@ test("the Windows build is a PowerShell script that packs the install tree, not 
   assert.match(text, /EMRG_NEEDS_TOOL=\$tool/, "a missing tool is reported by its name");
   assert.match(text, /foreach \(\$tool in @\('git','uv','node','npm'\)\)/, "the four build tools are checked");
   assert.ok(text.includes("'C:\\Users\\me\\AppData\\Local\\Temp\\emrg-upgrade-v0.4.37'"), "the build directory is interpolated as a PowerShell literal");
+});
+
+test("a fresh clone is never asked to fall back to a 2014 source package", () => {
+  // 宿主 2026-12-26 的失败现场：pip 把 jinja2 一路退回 2.7.3-2.6 的 sdist，其 setup.py
+  // 还写着 `from setuptools import Feature` ⇒ `Failed to build 'jinja2'`。两平台都要
+  // 只接受 wheel，这样那次退版在这条路径上不可能发生。
+  const root = path.join(__dirname, "..", "..", "..", "packaging");
+  const sh = fs.readFileSync(path.join(root, "build-runtime.sh"), "utf-8");
+  const ps1 = fs.readFileSync(path.join(root, "build-runtime.ps1"), "utf-8");
+  assert.ok(sh.includes("--only-binary :all: --target"), "the posix runtime install accepts wheels only");
+  assert.ok(ps1.includes("--only-binary :all: --target"), "and so does the Windows one");
+  for (const [name, text] of [["sh", sh], ["ps1", ps1]]) {
+    assert.ok(
+      text.includes("rich httpx pyyaml jinja2 websockets"),
+      `${name}: the five runtime packages are still the ones installed`,
+    );
+  }
 });
 
 test("the Windows build is launched with powershell, the others with bash", () => {

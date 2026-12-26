@@ -22,7 +22,7 @@ const { releaseApiUrl, installerPath, sha256File } = require("./win-upgrade");
 const { pickUpdateAsset, applyUpdateScript, applySpawn } = require("./updater");
 // 宿主 2026-12-24：基于源码的升级 —— 不下载二进制，先 git 源码、更新依赖，再本地编译成
 // 安装包；后半段（结束 EMRG、换文件、重启）与下载路径共用同一个 `emrg:applyUpdate`。
-const { sourceBuildSupported, sourceBuildScript, sourceBuildSpawn, parseArtifactLine } = require("./source-upgrade");
+const { sourceBuildSupported, sourceBuildScript, sourceBuildSpawn, parseArtifactLine, stampLines } = require("./source-upgrade");
 // 附件落盘的名字与写盘（宿主 2026-12-04T10:05:35）：这个文件不被单测执行，所以判断住在
 // 那个纯模块里，这里只接 IPC。
 const { saveFromPath: saveAttachmentFromPath, saveFromBase64: saveAttachment } = require("./attachment-save");
@@ -1413,16 +1413,18 @@ function main() {
             const parts = buffer.split(/\r?\n/);
             buffer = parts.pop() || "";
             if (!parts.length) return;
-            fs.appendFileSync(log, parts.join("\n") + "\n");
-            reportInstall({ log: (installProgress?.log || []).concat(parts) });
+            const stamped = stampLines(parts);
+            fs.appendFileSync(log, stamped.join("\n") + "\n");
+            reportInstall({ log: (installProgress?.log || []).concat(stamped) });
           };
           child.stdout.on("data", (b) => take(b.toString("utf8")));
           child.stderr.on("data", (b) => take(b.toString("utf8")));
           child.once("error", reject);
           child.once("close", (code) => {
             if (buffer) {
-              fs.appendFileSync(log, buffer + "\n");
-              installLog(buffer);
+              const tail = stampLines([buffer])[0];
+              fs.appendFileSync(log, tail + "\n");
+              installLog(tail);
             }
             resolve({ code, all: all + buffer });
           });
@@ -1442,8 +1444,9 @@ function main() {
       } catch (e) {
         winUpgradeLaunched = false;
         logger.warn(`[gui] source build failed: ${e.message}`);
-        try { fs.appendFileSync(log, `failed: ${e.message}\n`); } catch { /* ignore */ }
-        installLog(`failed: ${e.message}`);
+        const failedLine = stampLines([`failed: ${e.message}`])[0];
+        try { fs.appendFileSync(log, failedLine + "\n"); } catch { /* ignore */ }
+        installLog(failedLine);
         reportInstall({ phase: "failed", done: true, ok: false, error: e.message });
         return { ok: false, error: e.message };
       }
