@@ -737,11 +737,11 @@ function ImageOverlay({ image, t, onClose }: { image: ImageAttach; t: TranslateF
 }
 
 /**
- * 消息行上的时刻（rant 2026-10-17T10:03:08）：`HH:MM`，值只来自 daemon。
+ * 消息行上的时刻（rant 2026-10-17T10:03:08）：`YYYY-MM-DD HH:MM:SS`，值只来自 daemon
+ * （宿主 2026-12-26：行上要有年月日时分秒，只给时分的行读不出是哪一天）。
  *
  * 缺时刻/坏时刻渲染成**没有这个元素**，而不是空括号、`Invalid Date` 或 `NaN` ——
- * 老记录本就没有时间，而“缺陷只在渲染里看得见”正是空串要避免的。完整日期在 `title` 上，
- * 行上只留时钟（与 TUI 同口径）。
+ * 老记录本就没有时间，而“缺陷只在渲染里看得见”正是空串要避免的。
  */
 function MessageTime({ stamp }: { stamp?: string }) {
   const clock = formatMessageTime(stamp);

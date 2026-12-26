@@ -857,7 +857,7 @@ describe("TranscriptView", () => {
  * 类型上有没有字段、store 里有没有值，都不算 —— 宿主看的是屏幕上那一行。
  */
 describe("消息时刻", () => {
-  it("用户行与助手行各显示 daemon 给的那个 HH:MM", async () => {
+  it("用户行与助手行各显示 daemon 给的那个 YYYY-MM-DD HH:MM:SS", async () => {
     const store = createTranscriptStore({ t: (k) => k });
     store.addUserMessage("hi", "s1", {
       requestId: "req-1",
@@ -868,10 +868,10 @@ describe("消息时刻", () => {
     const { container } = setup(store, "s1");
 
     const times = Array.from(container.querySelectorAll(".msg-time")).map((el) => el.textContent);
-    expect(times).toEqual(["10:27", "10:28"]);
-    // 完整日期挂在悬停上，行上只留时钟
+    expect(times).toEqual(["2026-10-17 10:27:55", "2026-10-17 10:28:09"]);
+    // 悬停标题与行上是同一串完整时刻
     expect(container.querySelector(".msg.user .msg-time")!.getAttribute("title")).toBe(
-      "2026-10-17 10:27",
+      "2026-10-17 10:27:55",
     );
     // 助手正文照旧渲染（时间元素没把消息顶掉）
     await waitFor(() => expect(screen.getByText("hello")).toBeInTheDocument());
