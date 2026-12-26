@@ -10,6 +10,7 @@
  */
 
 import { machineIdOfRemote } from "./sidebar";
+import { sessionSearchText } from "./sessionParts";
 import type { OpenSessionEntry, SessionInfo } from "./sidebar";
 
 /**
@@ -175,6 +176,17 @@ export interface SessionHit {
    * remembers "mbp", not the id behind the conversation.
    */
   machine?: string;
+  /**
+   * The agent's own id (host, 2026-12-26) — the `aid` of the session's address, as
+   * `list_all_sessions` reports it. Empty when nothing said: a remote agent on a build
+   * that does not publish it, or a row this listing never met.
+   */
+  aid?: string;
+  /**
+   * The machine id (`mid`) behind `machine`: the relay's id for a remote session, this
+   * machine's own for a local one. Empty when nothing said.
+   */
+  mid?: string;
   /** Last activity, epoch ms; 0 when nothing said. */
   at: number;
   /** Already open in the left column. */
@@ -206,6 +218,14 @@ function knownAgent(s: SessionInfo): string {
 function knownCwd(s: SessionInfo): string {
   const c = s.cwd;
   return typeof c === "string" ? c : "";
+}
+
+function knownAid(s: SessionInfo): string {
+  return typeof s.aid === "string" ? s.aid : "";
+}
+
+function knownMid(s: SessionInfo): string {
+  return typeof s.mid === "string" ? s.mid : "";
 }
 
 /**
@@ -242,6 +262,8 @@ export function mergeSessionRows(primary: SessionInfo[], all: SessionInfo[]): Se
       title: knownTitle(named) || knownTitle(other),
       agent: knownAgent(named) || knownAgent(other),
       cwd: knownCwd(named) || knownCwd(other),
+      aid: knownAid(named) || knownAid(other),
+      mid: knownMid(named) || knownMid(other),
     });
   }
   return [...bySid.values()];
@@ -254,12 +276,11 @@ export function mergeSessionRows(primary: SessionInfo[], all: SessionInfo[]): Se
  * host has not opened is a *history* row, and keeping the two apart is what stops the
  * left column from growing into the history list it used to be.
  */
-/** What a host calls the machine a remote session lives on: its name, else its id. */
-function machineOf(sid: string, machineNames?: Record<string, string>): string {
-  const machineId = machineIdOfRemote(sid);
-  if (!machineId) return "";
-  const named = machineNames && machineNames[machineId];
-  return named && named.trim() ? named.trim() : machineId;
+/** What a host calls the machine a session lives on: its name, else its id. */
+function machineNameOf(mid: string, machineNames?: Record<string, string>): string {
+  if (!mid) return "";
+  const named = machineNames && machineNames[mid];
+  return named && named.trim() ? named.trim() : mid;
 }
 
 export function sessionHits(
@@ -273,12 +294,15 @@ export function sessionHits(
   for (const entry of openSessions) {
     const k = known.get(entry.sid);
     const at = entry.lastActive ? Date.parse(entry.lastActive) : k ? knownTime(k) : 0;
+    const mid = machineIdOfRemote(entry.sid) || (k ? knownMid(k) : "");
     hits.push({
       sid: entry.sid,
       title: entry.title || (k ? knownTitle(k) : ""),
       agent: entry.projectName || (k ? knownAgent(k) : ""),
       cwd: k ? knownCwd(k) : "",
-      machine: machineOf(entry.sid, machineNames),
+      aid: k ? knownAid(k) : "",
+      mid,
+      machine: machineNameOf(mid, machineNames),
       at: Number.isNaN(at) ? 0 : at,
       open: true,
     });
@@ -286,12 +310,15 @@ export function sessionHits(
   }
   for (const s of knownSessions) {
     if (seen.has(s.session_id)) continue;
+    const mid = knownMid(s) || machineIdOfRemote(s.session_id);
     hits.push({
       sid: s.session_id,
       title: knownTitle(s),
       agent: knownAgent(s),
       cwd: knownCwd(s),
-      machine: machineOf(s.session_id, machineNames),
+      aid: knownAid(s),
+      mid,
+      machine: machineNameOf(mid, machineNames),
       at: knownTime(s),
       open: false,
     });
@@ -310,8 +337,9 @@ function byRecent(a: SessionHit, b: SessionHit): number {
 /**
  * Split the hits into the overlay's three groups and filter them by one query.
  *
- * The query matches title, session id, agent name (issue #2959 item 6) and the machine a
- * remote session lives on — its account name or its id (host, 2026-12-18). An empty query
+ * The query matches every part the row prints — agent name, aid, machine name, mid,
+ * session name and sid (host, 2026-12-26) — plus the raw id behind them, so the field a
+ * host reads off the row is the field they can type back into the box. An empty query
  * keeps everything — the overlay doubles as the history browser.
  */
 export function searchSessions(
@@ -321,9 +349,7 @@ export function searchSessions(
 ): SessionGroups {
   const q = query.trim().toLowerCase();
   const matched = q
-    ? hits.filter((h) =>
-        `${h.title}\n${h.sid}\n${h.agent}\n${h.machine ?? ""}`.toLowerCase().includes(q),
-      )
+    ? hits.filter((h) => sessionSearchText(h).toLowerCase().includes(q))
     : hits;
   const groups: SessionGroups = { open: [], today: [], earlier: [] };
   for (const h of matched) {

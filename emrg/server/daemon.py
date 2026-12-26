@@ -8842,8 +8842,18 @@ class EmrgServer:
         below in `_handle_list_agents`: one agent's slow tree must not stop the daemon
         answering anyone, and one agent's unreadable tree is that agent's silence, never
         the listing's.
+
+        Each row also carries the address of the session it names (host, 2026-12-26) —
+        `agent`/`aid` for the agent, `mid` for the machine, and the session's own
+        `session_id` and `title`. A session address is
+        `base64({"user_id","mid","aid","sid"})@emrg` (`emrg/address.py`), and a client that
+        shows an address has to show those parts as fields: a row that named only the
+        agent left a host unable to say which session, on which machine, a message was
+        for. `aid` is the register row's own; a remote row's comes from the roster's
+        listing, so a machine still on an older build answers `""` rather than a guess.
         """
         entries = self._agents.entries()
+        own = self._relay._machine_id if self._relay is not None else ""
 
         async def _sessions_of(entry: dict) -> list[dict]:
             path = entry.get("path", "")
@@ -8854,8 +8864,9 @@ class EmrgServer:
             except (OSError, ValueError, json.JSONDecodeError):
                 return []
             name = entry.get("name", "")
+            aid = str(entry.get("aid") or "")
             return [
-                {**row, "agent": name, "cwd": path}
+                {**row, "agent": name, "cwd": path, "aid": aid, "mid": own}
                 for row in rows
                 if isinstance(row, dict)
             ]
@@ -8892,6 +8903,8 @@ class EmrgServer:
                 sessions.append({
                     "session_id": _relay_session_id(machine_id, target),
                     "agent": row.get("agent", ""),
+                    "aid": str(row.get("aid") or ""),
+                    "mid": machine_id,
                     "title": row.get("title", ""),
                     "updated_at": row.get("updated_at", ""),
                     "message_count": row.get("message_count", 0),

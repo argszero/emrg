@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../lib/i18n";
 import { useOverlay } from "../lib/overlay";
 import { groupSize, searchSessions, type SessionHit } from "../lib/cockpit";
+import { sessionFieldLine, sessionIdPart } from "../lib/sessionParts";
 
 /**
  * SearchOverlay — one input, three groups (issue #2959 item 6).
@@ -10,6 +11,11 @@ import { groupSize, searchSessions, type SessionHit } from "../lib/cockpit";
  * own: this overlay filters **open / today / earlier** at once and matches on title,
  * session id and agent name. Picking a session in either history group opens it and
  * selects it — which is the same thing the left column does for an open one.
+ *
+ * Each row's second line names the six parts of that session's address — agent, aid,
+ * machine, mid, session, sid (host, 2026-12-26) — and the box matches all six, so what
+ * the host reads off the row is what they can type back. The derivation lives in
+ * `lib/sessionParts.ts`, one place for both.
  *
  * Grouping is `searchSessions`' business (a pure rule with its own test); this file
  * only renders what it is handed and owns the keyboard: Escape closes, a click on the
@@ -57,8 +63,8 @@ export function SearchOverlay({ open, hits, onClose, onPick, nowMs }: SearchOver
       title={h.sid}
       onClick={() => onPick(h.sid)}
     >
-      <span className="search-hit-title">{h.title || h.sid}</span>
-      <span className="search-hit-meta">{h.agent ? `${h.agent} · ${h.sid}` : h.sid}</span>
+      <span className="search-hit-title">{h.title || sessionIdPart(h.sid)}</span>
+      <span className="search-hit-meta" data-testid="search-hit-fields">{sessionFieldLine(h)}</span>
     </button>
   );
 
