@@ -1979,6 +1979,11 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         setInflightRid(sid, null);
         sidDisconnected(sid, true);
         clearTurnTimer(sid);
+        // 流断了就没有下一条了：打字指示与还在跑的工具卡都在等一个不会来的收尾帧
+        // （`done` / `tool_end`），不在这里停下它们，屏幕会一直说「正在跑」——
+        // 而这一帧正是「那边不再跑了」的唯一陈述（issue #3492）。
+        transcript.clearTyping(sid);
+        transcript.interruptRunningTools(sid);
         // 队列留在 daemon 那边（收件箱文件），断连时这里不清标记：它们说的是那边的事实，
         // 重连时 `resume_result.meta.queue` 会把整条队列再报一遍。
         if (!sid) {

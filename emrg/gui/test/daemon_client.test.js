@@ -1082,6 +1082,28 @@ test("会话邮箱：inbox 帧转发（渲染层的排队标记靠它整条重�
   assert.deepStrictEqual(warned.filter((m) => m.includes("unknown frame")), []);
 });
 
+test("disconnected 帧按原名转发给渲染层，不落兜底日志（issue #3492）", async () => {
+  // 远端的流一断就发这一帧（`relay.py::_tell_client_dropped`），它是「那边不再跑了」的
+  // 唯一陈述。中间层此前没有它的分支 ⇒ 落进兜底只记一行 warning、不发事件，渲染层那个
+  // 早就写好的 `case "disconnected"` 因而不可达，于是远端答完十六分钟后本机那一行还写着
+  // `Running [25:54]`，工具卡一直转圈（本机日志 38 行 `unknown frame type=disconnected`）。
+  const warned = [];
+  const client = new DaemonClient({ logger: { info: () => {}, warn: (m) => warned.push(m) } });
+  await connectClient(client);
+  const seen = [];
+  client.onEvent((type, data) => seen.push([type, data]));
+
+  const send = (obj) => currentMockWs.emit("message", Buffer.from(JSON.stringify(obj)));
+  send({ type: "disconnected", session_id: "remote|m_261224_1746_2650ea89|ios-app-task" });
+
+  // ① 按原名转发 —— 渲染层 switch 的就是这个名字
+  assert.deepStrictEqual(seen.map(([t]) => t), ["disconnected"]);
+  // ② 自带的 session_id 原样带过去：`frame-route.js` 按它把帧落到对的会话桶
+  assert.strictEqual(seen[0][1].session_id, "remote|m_261224_1746_2650ea89|ios-app-task");
+  // ③ 不再落入兜底（「只记日志、不发事件」正是本 bug 的形状）
+  assert.deepStrictEqual(warned.filter((m) => m.includes("unknown frame")), []);
+});
+
 test("旧的队列帧名已退场：五个名字都不再转发，只落兜底日志", async () => {
   // `task_queued` / `steer_committed` / `queued_requeue` / `queued_cancelled` /
   // `queue_changed` 都被 `inbox` 取代，daemon 不再广播它们。客户端这边不留兼容分支：

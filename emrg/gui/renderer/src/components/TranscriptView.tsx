@@ -983,7 +983,9 @@ export function toolRowText(row: ToolRow, t: TranslateFn): string {
       ? phrases.doing
       : row.status === "done"
         ? phrases.done
-        : t("tool.failText");
+        : row.status === "interrupted"
+          ? t("tool.interruptedText")
+          : t("tool.failText");
   return `${row.callLabel ?? ""}${row.toolName} ${label}${row.intent ? ` ${row.intent}` : ""}`;
 }
 
@@ -1053,7 +1055,13 @@ function ToolRowView({
 }) {
   const phrases = toolPhrases(row.toolName, t);
   const label =
-    row.status === "running" ? phrases.doing : row.status === "done" ? phrases.done : t("tool.failText");
+    row.status === "running"
+      ? phrases.doing
+      : row.status === "done"
+        ? phrases.done
+        : row.status === "interrupted"
+          ? t("tool.interruptedText")
+          : t("tool.failText");
   const ok = row.status === "done";
   // 运行中的一行自带秒表。一条调用不成组（组要两行才立表头），所以它的时间只可能挂在
   // 自己身上；宿主看到的是「(1/4) subagent 正在…」这一行在跑，却没有任何数字在动。

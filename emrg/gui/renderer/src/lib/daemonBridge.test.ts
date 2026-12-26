@@ -680,6 +680,39 @@ describe("createDaemonBridge", () => {
     expect(st.connected).toBe(false);
   });
 
+  it("disconnected → 清表头计时 + 停打字 + 在跑的工具卡标成 interrupted（issue #3492）", () => {
+    const { emit, bridge, transcript } = setup();
+    bridge.store.update((s) => ({ ...s, busyBySid: { ...s.busyBySid, s1: true } }));
+    bridge.handleFrame({ type: "turn_start", data: { session_id: "s1", started_at: 1000 }, sid: "s1" });
+    bridge.handleFrame({ type: "message_delta", data: { chunks: [{ request_id: "r1", content: "部分" }] }, sid: "s1" });
+    bridge.handleFrame({
+      type: "tool_started",
+      data: { request_id: "r1", tool_call_id: "c1", tool_name: "bash", intent: "run", started_at: 1000 },
+      sid: "s1",
+    });
+    const row = () =>
+      transcript.getEntries("s1").filter((e) => e.kind === "tool-row")[0] as { row: { status: string } };
+    // 前提先钉住：断开前这个会话确实在跑、卡片确实在转 —— 否则下面的断言也可能是空过的
+    expect(bridge.store.get().turnStartBySid["s1"]).toBe(1000000);
+    expect(row().row.status).toBe("running");
+
+    emit({ type: "disconnected", data: {}, sid: "s1" });
+
+    const st = bridge.store.get();
+    expect(st.busyBySid["s1"]).toBe(false);
+    expect(st.disconnectedBySid["s1"]).toBe(true);
+    // 秒表停：`turnStartBySid` 是那一行的计时基准，留在表上表头就还在走
+    expect(st.turnStartBySid["s1"]).toBeUndefined();
+    // 卡片停：等不到 `tool_end` 的那一行不是「还在跑」，也不是「失败」
+    expect(row().row.status).toBe("interrupted");
+    // 打字指示也停：它等的 `done` 同样不会来
+    const segs = transcript
+      .getEntries("s1")
+      .filter((e) => e.kind === "assistant")
+      .flatMap((e) => (e as { segments: { typing?: boolean }[] }).segments);
+    expect(segs.every((s) => !s.typing)).toBe(true);
+  });
+
   it("未知事件类型静默忽略", () => {
     const { emit, transcript } = setup();
     emit({ type: "future_type", data: {}, sid: null });
