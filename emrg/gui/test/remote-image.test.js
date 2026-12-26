@@ -281,3 +281,95 @@ test("saveAttachment：那台机器拒绝时抛出它的原因，不返回假路
     /session s_1 not found/,
   );
 });
+
+// ── 6. 实时答复里的图片：路径 → 本机副本的批量入口（宿主 2026-12-26） ──────────────
+//
+// 宿主的原话：要显示远程图片，当然包含历史和实时，只改历史就是理解偏差（记过一次）。
+// 历史走 `localize`（上面第 3、4 条），实时那一路不经过 listHistory —— 渲染层把收尾答复
+// 正文里的绝对路径递过来，取字节这件事与历史是同一件，所以只有 `localizePaths` 一处。
+
+test("localizePaths：同一张图只取一次，取回的字节能写进缓存，答案按远程路径给本机副本", async (t) => {
+  const cacheRoot = tmpRoot(t);
+  const bridge = createRemoteImages({ cacheRoot });
+  const a = "/Users/x/.emrg/sessions/s1/tmp/wishadmin/pc-top.jpg";
+  const b = "C:\\Users\\x\\.emrg\\sessions\\s1\\tmp\\pc-pool.jpg";
+  // 第二张本机早就有副本（上一次历史加载取回来的）：不再问那台机器
+  const cachedB = cachedPathFor(cacheRoot, b);
+  fs.mkdirSync(cacheRoot, { recursive: true });
+  fs.writeFileSync(cachedB, Buffer.from("already here"));
+
+  const asked = [];
+  const sendCommand = async (type, body) => {
+    asked.push({ type, path: body.path });
+    return { type: "image_content", data: Buffer.from("jpeg-bytes").toString("base64") };
+  };
+
+  const copied = await bridge.localizePaths({ sessionId: REMOTE_SID, paths: [a, b, a], sendCommand });
+
+  assert.deepEqual(asked, [{ type: "read_image", path: a }]);
+  assert.deepEqual(copied, { [a]: cachedPathFor(cacheRoot, a), [b]: cachedB });
+  assert.equal(fs.readFileSync(cachedPathFor(cacheRoot, a), "utf8"), "jpeg-bytes");
+});
+
+test("localizePaths：本机缓存里的路径与相对/外链一律不取（缓存路径再问一遍就是问错地方）", async (t) => {
+  const cacheRoot = tmpRoot(t);
+  const bridge = createRemoteImages({ cacheRoot });
+  const already = cachedPathFor(cacheRoot, "/remote/tmp/a.png");
+  const sendCommand = async () => {
+    throw new Error("should not be called");
+  };
+  const copied = await bridge.localizePaths({
+    sessionId: REMOTE_SID,
+    paths: [already, "rel/a.png", "https://x/a.png", "data:image/png;base64,AA"],
+    sendCommand,
+  });
+  assert.deepEqual(copied, {});
+});
+
+test("localizePaths：本地会话一条都不取（答案空对象）", async (t) => {
+  const cacheRoot = tmpRoot(t);
+  const bridge = createRemoteImages({ cacheRoot });
+  const sendCommand = async () => {
+    throw new Error("should not be called");
+  };
+  const copied = await bridge.localizePaths({
+    sessionId: LOCAL_SID,
+    paths: ["/tmp/a.png"],
+    sendCommand,
+  });
+  assert.deepEqual(copied, {});
+});
+
+test("localizePaths：取不回的那条不出现在答案里，并记一行告警", async (t) => {
+  const cacheRoot = tmpRoot(t);
+  const warnings = [];
+  const bridge = createRemoteImages({ cacheRoot, logger: { warn: (line) => warnings.push(line) } });
+  const sendCommand = async () => ({ type: "image_content", error: "no such file" });
+  const copied = await bridge.localizePaths({
+    sessionId: REMOTE_SID,
+    paths: ["/remote/tmp/gone.png"],
+    sendCommand,
+  });
+  assert.deepEqual(copied, {});
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /gone\.png/);
+});
+
+test("localizePaths 取回的字节让 localize 少走一趟：两边共用同一份缓存", async (t) => {
+  const cacheRoot = tmpRoot(t);
+  const bridge = createRemoteImages({ cacheRoot });
+  const remotePath = "/remote/tmp/same.png";
+  let calls = 0;
+  const sendCommand = async () => {
+    calls += 1;
+    return { type: "image_content", data: Buffer.from("png").toString("base64") };
+  };
+  await bridge.localizePaths({ sessionId: REMOTE_SID, paths: [remotePath], sendCommand });
+  const out = await bridge.localize({
+    sessionId: REMOTE_SID,
+    messages: [{ record_index: 0, role: "assistant", content: `![a](${remotePath})` }],
+    sendCommand,
+  });
+  assert.equal(calls, 1);
+  assert.equal(out[0].content, `![a](${cachedPathFor(cacheRoot, remotePath)})`);
+});

@@ -1135,6 +1135,27 @@ function main() {
       return { messages, hasMore: !!frame.has_more };
     });
 
+    ipcMain.handle("emrg:localizeImages", async (_e, { sessionId, paths } = {}) => {
+      // 宿主 2026-12-26：远程会话正在流式输出的答复不经过 `emrg:listHistory`，而它正文里
+      // 嵌的 `![…](/abs/path.png)` 同样是那台机器上的路径（历史那半边已修，实时那半边没有）。
+      // 答复收尾后渲染层把正文里找到的绝对路径递过来，这里取回字节写进本机缓存，答回
+      // `{ 远程路径: 本机副本路径 }`；取不回的那条不出现在答案里（渲染层原样留下）。
+      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      if (!isRemoteSessionId(sessionId)) return {};
+      const list = (Array.isArray(paths) ? paths : [])
+        .filter((p) => typeof p === "string" && p)
+        .slice(0, 24);
+      if (list.length === 0) return {};
+      // 这条帧说的是 `sessionId` 的正文，所以用它自己的连接（`requireConn` 是当前激活的那条
+      // 会话的连接——后台会话收尾时它可能不是同一条）。
+      const conn = (connManager && connManager.get(sessionId)) || requireConn();
+      return remoteImages.localizePaths({
+        sessionId,
+        paths: list,
+        sendCommand: (type, body) => conn.sendCommandAndWait(type, body, 20000),
+      });
+    });
+
     ipcMain.handle("emrg:listInputHistory", async (_e, { sessionId } = {}) => {
       // Issue #2349 part 2/2 — the GUI half of the daemon-owned input history.
       //

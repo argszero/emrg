@@ -1,5 +1,6 @@
 import type { ImageAttach } from "./composer";
 import type { TranslateFn } from "./utils";
+import { rewriteImagePaths } from "./remoteImage";
 
 /**
  * transcript.ts — 聊天区纯状态机（Batch 2，设计 §5 Batch 2 项 1–3）。
@@ -314,6 +315,22 @@ export interface TranscriptStore {
    * `resume_result.meta.queue`）。`undefined` 是「这一帧没说」，不是「队列空了」。
    */
   setInbox(queue: InboxItem[] | undefined, sid?: string | null): void;
+  /**
+   * 远程会话里刚收尾的助手消息（宿主 2026-12-26）：把主进程取回的本机副本路径换回正文。
+   * 只动 `rid` 那几条（一条回复被工具切成多段时是几条）。返回有没有改动——没有可改的
+   * 就不碰版本，空跑一次 mutate 会让整片聊天区重渲染。
+   */
+  localizeAssistantImages(
+    rid: string | undefined,
+    mapping: Record<string, string>,
+    sid?: string | null,
+  ): boolean;
+  /** 同一件事的用户那一行：正文与 `images[].path` 一起换（别的 GUI 发到远程会话的消息）。 */
+  localizeUserImages(
+    rid: string | undefined,
+    mapping: Record<string, string>,
+    sid?: string | null,
+  ): boolean;
   addSystemMessage(text: string, sid?: string | null): void;
   /**
    * 把一段回放出来的条目整块插到最前（rant 2026-09-20T18:58:44：更早一页由实时 handler
@@ -906,6 +923,54 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
           }
         }
       });
+    },
+    localizeAssistantImages: (rid, mapping, sid) => {
+      if (!mapping || Object.keys(mapping).length === 0) return false;
+      const s = st(sid);
+      const hits: Array<{ entry: AssistantEntry; seg: AssistantSegment; next: string }> = [];
+      for (const e of s.entries) {
+        if (e.kind !== "assistant") continue;
+        // `rid` 缺席（cancelled 帧不带它）就扫这个会话的每一条助手条目。
+        if (rid && e.rid !== rid) continue;
+        for (const seg of e.segments) {
+          const next = rewriteImagePaths(seg.text, mapping);
+          if (next !== seg.text) hits.push({ entry: e, seg, next });
+        }
+      }
+      if (hits.length === 0) return false;
+      mutate(() => {
+        for (const hit of hits) {
+          hit.seg.text = hit.next;
+          touchEntry(hit.entry);
+        }
+      });
+      return true;
+    },
+    localizeUserImages: (rid, mapping, sid) => {
+      if (!rid || !mapping || Object.keys(mapping).length === 0) return false;
+      const s = st(sid);
+      const entry = [...s.entries]
+        .reverse()
+        .find((e): e is UserEntry => e.kind === "user" && e.rid === rid);
+      if (!entry) return false;
+      const nextText = rewriteImagePaths(entry.text, mapping);
+      let imagesChanged = false;
+      const nextImages = Array.isArray(entry.images)
+        ? entry.images.map((image) => {
+            const p = image && typeof image.path === "string" ? image.path : "";
+            const local = p && Object.prototype.hasOwnProperty.call(mapping, p) ? mapping[p] : "";
+            if (!local) return image;
+            imagesChanged = true;
+            return { ...image, path: local };
+          })
+        : undefined;
+      if (nextText === entry.text && !imagesChanged) return false;
+      mutate(() => {
+        entry.text = nextText;
+        if (imagesChanged && nextImages) entry.images = nextImages;
+        touchEntry(entry);
+      });
+      return true;
     },
     addSystemMessage: (text, sid) => {
       mutate(() => {

@@ -20,6 +20,11 @@ import type { ImageAttach } from "./composer";
 import type { TreeEntry } from "./fileTree";
 import type { UsageGroup } from "./usageRanking";
 import { logLine } from "./log";
+import {
+  extractImagePaths,
+  imageAttachmentPaths,
+  isRemoteSessionId,
+} from "./remoteImage";
 
 /** 上一次记过日志的 open_sessions sid 序列，避免同一帧重复写。 */
 let lastOpenSids = "";
@@ -872,6 +877,12 @@ export interface DaemonBridgeDeps {
       command: string;
       params?: Record<string, unknown>;
     }) => Promise<unknown>;
+    /**
+     * 远程会话里流式到达的图片（宿主 2026-12-26；preload.localizeImages，未接线时为
+     * undefined）：正文里的绝对路径交给 main，它用会话自己的连接 `read_image` 取回字节、
+     * 写进本机缓存，答回 `{ 远程路径: 本机副本路径 }`。
+     */
+    localizeImages?(p: { sessionId: string; paths: string[] }): Promise<Record<string, string>>;
     init?(): Promise<InitResult>;
     /**
      * The daemon's rolling 24-hour token window (preload.usageWindow；未接线时为
@@ -1797,6 +1808,7 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
           });
         }
         if (rid) transcript.setQueuedPosition(rid, null, sid);
+        localizeLiveUserImages(sid, rid);
         break;
       }
       case "message_delta":
@@ -1806,6 +1818,7 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         transcript.handleDone(data as DoneData, sid);
         releaseOwnStream(sid, (data as DoneData).request_id, Boolean((data as DoneData).timeout));
         clearTurnTimer(sid);
+        localizeLiveImages(sid, (data as DoneData).request_id);
         break;
       case "tool_started":
         transcript.handleToolStart(data as ToolStartData, sid);
@@ -1823,6 +1836,7 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         transcript.addSystemMessage(tt("chat.interrupted"), sid);
         releaseOwnStream(sid, null, true);
         clearTurnTimer(sid);
+        localizeLiveImages(sid);
         break;
       case "inbox": {
         // 会话邮箱的整条队列（design §03）：收件箱文件一变，daemon 就把**整条**队列广播
@@ -2143,6 +2157,50 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
       ? setInterval(() => { void refreshUsageWindow(); }, USAGE_WINDOW_POLL_MS)
       : null;
   if (usageTimer !== null) void refreshUsageWindow();
+
+  /**
+   * 远程会话里刚收尾（或被停下）的答复：正文里 `![…](/abs/path.png)` 的路径在那台机器上，
+   * 本机渲染出来只剩 alt 文字（宿主 2026-12-26）。`emrg:listHistory` 那一路在 main 里过
+   * `remoteImages.localize`，实时那一路不经过它——所以收尾帧之后把正文里找到的绝对路径
+   * 递给 main 取回字节，拿回本机副本的映射再换回正文。取不回来就原样留着。
+   */
+  function localizeLiveImages(sid: string | null | undefined, rid?: string): void {
+    const ask = emrg.localizeImages;
+    if (typeof ask !== "function" || !isRemoteSessionId(sid)) return;
+    const paths: string[] = [];
+    for (const e of transcript.getEntries(sid)) {
+      if (e.kind !== "assistant") continue;
+      if (rid && e.rid !== rid) continue;
+      for (const seg of e.segments) paths.push(...extractImagePaths(seg.text));
+    }
+    if (paths.length === 0) return;
+    void ask({ sessionId: sid as string, paths })
+      .then((mapping) => {
+        if (mapping && typeof mapping === "object") {
+          transcript.localizeAssistantImages(rid, mapping, sid);
+        }
+      })
+      .catch(() => {
+        /* 取不回来就原样留着：破图胜过把正文改没 */
+      });
+  }
+
+  /** 同一个问题的用户那一行：另一个 GUI 发到远程会话的消息，图也是那台机器上的路径。 */
+  function localizeLiveUserImages(sid: string | null | undefined, rid: string | undefined): void {
+    const ask = emrg.localizeImages;
+    if (typeof ask !== "function" || !isRemoteSessionId(sid) || !rid) return;
+    const entry = transcript.getEntries(sid).find((e) => e.kind === "user" && e.rid === rid);
+    if (!entry || entry.kind !== "user") return;
+    const paths = [...extractImagePaths(entry.text), ...imageAttachmentPaths(entry.images)];
+    if (paths.length === 0) return;
+    void ask({ sessionId: sid as string, paths })
+      .then((mapping) => {
+        if (mapping && typeof mapping === "object") {
+          transcript.localizeUserImages(rid, mapping, sid);
+        }
+      })
+      .catch(() => {});
+  }
 
   const unsubscribe = onEvent((evt) => handleFrame(evt));
   // Teardown takes the bound with it: a timer armed for a question this bridge

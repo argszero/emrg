@@ -85,6 +85,9 @@ const api = {
   // the daemon holds a confined call open until a client answers.
   respondApproval: (payload) => ipcRenderer.invoke("emrg:respondApproval", payload),
   listHistory: (payload) => ipcRenderer.invoke("emrg:listHistory", payload),
+  // 宿主 2026-12-26：远程会话正在流式输出的答复里嵌的图也在那台机器上——收尾后渲染层把
+  // 正文里的绝对路径交给 main 取回本机副本，答回 `{ 远程路径: 本机路径 }`。
+  localizeImages: (payload) => ipcRenderer.invoke("emrg:localizeImages", payload),
   // Issue #2349 part 2/2: the prompts the host typed in this session, owned by the
   // daemon (per session, durable, shared between clients). The composer's up/down
   // arrow recall reads from here rather than from a list of its own.
