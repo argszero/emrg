@@ -131,6 +131,12 @@ interface EmrgWindow {
      */
     listInputHistory?: (p: { sessionId: string }) => Promise<{ entries?: unknown[]; hasMore?: boolean }>;
     /**
+     * 宿主 2026-12-26：远程会话实时答复里的图片。preload.js 已暴露 `localizeImages`，
+     * 名字缺在这份字面量里就变成 undefined，桥把它读成「这条通道没有」——正文里的远程
+     * 路径于是永远停在破图上，和历史那半边修好之前一模一样。
+     */
+    localizeImages?: (p: { sessionId: string; paths: string[] }) => Promise<Record<string, string>>;
+    /**
      * The inspector's two trees (issue #3026): one directory level, and the two roots.
      * Named in *this* literal for the same reason as the four above — a channel missing
      * here reaches the bridge as `undefined`, which it reads as "this build cannot do
@@ -302,6 +308,13 @@ export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
           const emrg = (window as unknown as EmrgWindow).emrg;
           if (!emrg?.listInputHistory) throw new Error("listInputHistory unavailable");
           return emrg.listInputHistory(p);
+        },
+        // 宿主 2026-12-26：远程会话实时答复里的图。每次调用重读 `window.emrg`，缺通道就
+        // throw——桥的 catch 让正文原样留着（破图），而不是把它当成「都换好了」。
+        localizeImages: async (p) => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.localizeImages) throw new Error("localizeImages unavailable");
+          return emrg.localizeImages(p);
         },
         // The inspector's two trees (issue #3026), on the same terms again: read
         // `window.emrg` per call, and throw when the channel is missing so the bridge's

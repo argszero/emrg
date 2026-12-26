@@ -37,18 +37,19 @@ function setup() {
     cb = handler;
     return disposeCb;
   });
+  const localizeImages = vi.fn().mockResolvedValue({});
   const usageWindow = vi.fn().mockResolvedValue({
     input: null, cache: null, output: null, windowStart: null, windowEnd: null,
   });
   const bridge = createDaemonBridge({
     onEvent,
-    emrg: { sendMessage, setSandbox, setSandboxRoots, setModel, listModels, usageWindow },
+    emrg: { sendMessage, setSandbox, setSandboxRoots, setModel, listModels, usageWindow, localizeImages },
     transcript,
     t,
   });
   return {
     bridge, transcript, t, sendMessage, setSandbox, setSandboxRoots, setModel, listModels,
-    usageWindow, onEvent, disposeCb,
+    usageWindow, localizeImages, onEvent, disposeCb,
     emit: (f: DaemonEventFrame) => cb?.(f),
   };
 }
@@ -1546,5 +1547,121 @@ describe("多会话并行：每条更新只进它自己的窗口（rant 2026-11-
     transcript.clear("s1");
     expect(entriesText(transcript, "s1")).toEqual([]);
     expect(entriesText(transcript, "s2").join("|")).toContain("s2 的");
+  });
+});
+
+/**
+ * 远程会话的实时图片（宿主 2026-12-26）。
+ *
+ * 宿主的原话：要显示远程图片，当然包含历史和实时，只改历史就是理解偏差（记过一次）。
+ * 历史那半边由 main 的 `emrg:listHistory` 过 `remoteImages.localize`；实时这半边
+ * （`message_delta` → `done`）不经过它，正文里 `![…](/abs/path.png)` 于是只剩 alt 文字。
+ * 下面钉住：收尾后把路径递给 main、把回来的映射换进正文、本地会话一个字不动。
+ */
+describe("远程会话实时图片", () => {
+  const REMOTE = "remote|m_1|s1";
+
+  it("done 之后：正文里的绝对路径交给 main，回来的映射换进正文（多段同 rid 都算）", async () => {
+    const { emit, transcript, localizeImages } = setup();
+    const remotePath = "/Users/x/.emrg/sessions/s1/tmp/wishadmin/pc-top.jpg";
+    emit({
+      type: "message_delta",
+      data: { chunks: [{ request_id: "r1", content: "看这里\n![PC 顶部](" + remotePath + ")\n" }] },
+      sid: REMOTE,
+    });
+    localizeImages.mockResolvedValue({ [remotePath]: "/cache/2bf30dd9d4aecb61.jpg" });
+    emit({ type: "done", data: { request_id: "r1" }, sid: REMOTE });
+
+    await vi.waitFor(() => {
+      expect(localizeImages).toHaveBeenCalledWith({ sessionId: REMOTE, paths: [remotePath] });
+      const rows = transcript.getEntries(REMOTE) as Array<{ kind: string; segments?: Array<{ text: string }> }>;
+      expect(rows[0].segments?.map((s) => s.text).join("")).toBe(
+        "看这里\n![PC 顶部](/cache/2bf30dd9d4aecb61.jpg)\n",
+      );
+    });
+  });
+
+  it("本地会话：不调用 localizeImages（路径就在本机，不必取）", async () => {
+    const { emit, transcript, localizeImages } = setup();
+    emit({
+      type: "message_delta",
+      data: { chunks: [{ request_id: "r1", content: "![本地](/tmp/a.png)" }] },
+      sid: "s1",
+    });
+    emit({ type: "done", data: { request_id: "r1" }, sid: "s1" });
+    await Promise.resolve();
+    expect(localizeImages).not.toHaveBeenCalled();
+    expect(entriesText(transcript, "s1")).toContain("a:![本地](/tmp/a.png)");
+  });
+
+  it("取不回来（映射是空的）时正文原样——破图胜过把正文改没", async () => {
+    const { emit, transcript, localizeImages } = setup();
+    localizeImages.mockResolvedValue({});
+    const content = "![取不回](/remote/tmp/gone.png)";
+    emit({ type: "message_delta", data: { chunks: [{ request_id: "r1", content }] }, sid: REMOTE });
+    emit({ type: "done", data: { request_id: "r1" }, sid: REMOTE });
+    await vi.waitFor(() => expect(localizeImages).toHaveBeenCalled());
+    expect(entriesText(transcript, REMOTE)).toContain("a:" + content);
+  });
+
+  it("正文里没有图：不调用 localizeImages（不为一条纯文字答复多花一次 IPC）", async () => {
+    const { emit, localizeImages } = setup();
+    emit({ type: "message_delta", data: { chunks: [{ request_id: "r1", content: "纯文字" }] }, sid: REMOTE });
+    emit({ type: "done", data: { request_id: "r1" }, sid: REMOTE });
+    await Promise.resolve();
+    expect(localizeImages).not.toHaveBeenCalled();
+  });
+
+  it("cancelled 帧不带 request_id：扫该会话的助手条目，把它们的远程图取回来", async () => {
+    const { emit, transcript, localizeImages } = setup();
+    emit({
+      type: "message_delta",
+      data: { chunks: [{ request_id: "r1", content: "![半截](/remote/tmp/half.png)" }] },
+      sid: REMOTE,
+    });
+    localizeImages.mockResolvedValue({ "/remote/tmp/half.png": "/cache/half.png" });
+    emit({ type: "cancelled", data: {}, sid: REMOTE });
+    await vi.waitFor(() => {
+      expect(entriesText(transcript, REMOTE)).toContain("a:![半截](/cache/half.png)");
+    });
+  });
+
+  it("另一个 GUI 发到远程会话的消息：images[].path 换成本机副本", async () => {
+    const { emit, transcript, localizeImages } = setup();
+    localizeImages.mockResolvedValue({ "C:\\Users\\x\\images\\shot.png": "/cache/shot.png" });
+    emit({
+      type: "user_message",
+      data: {
+        request_id: "req-9",
+        timestamp: "2026-12-26T18:40:00+08:00",
+        content: "看这张 [📷 shot]",
+        images: [{ path: "C:\\Users\\x\\images\\shot.png", label: "shot", position: 5 }],
+      },
+      sid: REMOTE,
+    });
+    await vi.waitFor(() => {
+      const row = transcript.getEntries(REMOTE)[0] as { kind: string; images?: Array<{ path: string }> };
+      expect(row.kind).toBe("user");
+      expect(row.images?.[0].path).toBe("/cache/shot.png");
+    });
+  });
+
+  it("旧构建没有 localizeImages 通道：正文原样，不抛错", async () => {
+    const transcript = createTranscriptStore({ t: (k: string) => k });
+    let cb: ((evt: DaemonEventFrame) => void) | null = null;
+    const bridge = createDaemonBridge({
+      onEvent: (h) => {
+        cb = h;
+        return () => {};
+      },
+      emrg: { sendMessage: vi.fn() },
+      transcript,
+      t: (k: string) => k,
+    });
+    cb!({ type: "message_delta", data: { chunks: [{ request_id: "r1", content: "![a](/remote/a.png)" }] }, sid: REMOTE });
+    cb!({ type: "done", data: { request_id: "r1" }, sid: REMOTE });
+    await Promise.resolve();
+    expect(entriesText(transcript, REMOTE)).toContain("a:![a](/remote/a.png)");
+    bridge.dispose();
   });
 });

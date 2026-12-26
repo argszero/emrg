@@ -59,6 +59,8 @@ const EXPECTED_INVOKE_METHODS = [
   "compactSession",
   "respondApproval",
   "listHistory",
+  // 宿主 2026-12-26：远程会话流式答复里的图片（收尾后取回本机副本的那条通道）。
+  "localizeImages",
   // 输入历史读取（issue #2349 part 2/2）：Composer 的方向键召回读的就是这一条，
   // 之前 preload 里根本没有这个通道——GUI 因此完全没有召回可言。
   "listInputHistory",

@@ -140,16 +140,14 @@ function createRemoteImages({ cacheRoot, exists = fs.existsSync, logger = consol
     return { path: local, mime: typeof frame.mime === "string" && frame.mime ? frame.mime : mime };
   }
 
-  /**
-   * 历史消息里的图片：记录里是那台机器的路径，换成这台机器能打开的那份副本。
-   * 取不回来的那条原样留下（渲染层画不出来，但记录的形状不因一次网络失败而变）。
-   */
-  async function localize({ sessionId, messages, sendCommand }) {
-    if (!isRemoteSessionId(sessionId) || !Array.isArray(messages)) return messages;
-    // 一页历史里同一张图可能被几条消息引用，一次要取的也可能有十几张：同一条路径只取一次，
-    // 各条一起发出去——慢的只是网络，逐张排队的等待没有道理。返回顺序与消息原样一致。
-    const attempts = new Map(); // remotePath → Promise<boolean>
-    const ensure = (remotePath) => {
+  /** 本机缓存里的那份副本（上一次已经取回来的路径）——不必再去那台机器问一次。 */
+  function isCachedPath(p) {
+    return typeof p === "string" && path.resolve(p).startsWith(path.resolve(cacheRoot) + path.sep);
+  }
+
+  /** 同一张图只取一次；取不回来的记一行告警，返回 false。 */
+  function ensureFor(sessionId, sendCommand, attempts) {
+    return (remotePath) => {
       const local = cachedPathFor(cacheRoot, remotePath);
       if (exists(local)) {
         mark(local, remotePath);
@@ -171,50 +169,83 @@ function createRemoteImages({ cacheRoot, exists = fs.existsSync, logger = consol
       }
       return attempt;
     };
-    // 正文里嵌的图（宿主 2026-12-17）：agent 画完一张图会用 `![…](/…/tmp/out.png)` 嵌进
-    // 答复，那条路径在那台机器上。取回字节写进本机缓存，src 换成副本路径；取不回的、
-    // 不是绝对路径的（相对、http、data:）原样留下。
-    const localizeContent = async (content) => {
-      if (typeof content !== "string" || !content.includes("![")) return content;
-      const targets = [];
-      for (const m of content.matchAll(MD_IMAGE_SRC)) {
-        if (isAbsoluteHostPath(m[2])) targets.push(m[2]);
-      }
-      if (targets.length === 0) return content;
-      const copied = new Map();
-      await Promise.all(
-        targets.map(async (p) => {
-          if (await ensure(p)) copied.set(p, cachedPathFor(cacheRoot, p));
-        }),
-      );
-      if (copied.size === 0) return content;
-      return content.replace(MD_IMAGE_SRC, (whole, alt, src, title) => {
-        const local = copied.get(src);
-        return local ? `![${alt}](${local}${title || ""})` : whole;
-      });
-    };
+  }
 
-    return Promise.all(
-      messages.map(async (message) => {
-        if (!message || typeof message !== "object") return message;
-        const images = Array.isArray(message.images) ? message.images : null;
-        const [copied, content] = await Promise.all([
-          images && images.length > 0
-            ? Promise.all(
-                images.map(async (image) => {
-                  const remotePath = image && typeof image.path === "string" ? image.path : "";
-                  if (!remotePath) return image;
-                  if (!(await ensure(remotePath))) return image;
-                  return { ...image, path: cachedPathFor(cacheRoot, remotePath) };
-                }),
-              )
-            : Promise.resolve(images),
-          localizeContent(message.content),
-        ]);
-        if (content === message.content && copied === images) return message;
-        return { ...message, ...(images ? { images: copied } : {}), content };
+  /**
+   * 一批远程路径 → 本机副本路径（取不回的那条不出现在答案里）。
+   *
+   * 宿主 2026-12-26：历史走 `localize`，而正在流式输出的答复不经过 `listHistory` —— 那条
+   * 答复收尾时渲染层把正文里的绝对路径递过来，取回字节这件事与历史是同一件，所以只有这一处。
+   * 返回值是普通对象，因为它要原样过 IPC。
+   *
+   * @returns {Promise<Record<string, string>>} 远程路径 → 本机副本路径
+   */
+  async function localizePaths({ sessionId, paths, sendCommand }) {
+    const copied = {};
+    if (!isRemoteSessionId(sessionId) || !Array.isArray(paths)) return copied;
+    const attempts = new Map(); // remotePath → Promise<boolean>
+    const ensure = ensureFor(sessionId, sendCommand, attempts);
+    const wanted = [...new Set(paths.filter((p) => isAbsoluteHostPath(p) && !isCachedPath(p)))];
+    await Promise.all(
+      wanted.map(async (p) => {
+        if (await ensure(p)) copied[p] = cachedPathFor(cacheRoot, p);
       }),
     );
+    return copied;
+  }
+
+  /**
+   * 历史消息里的图片：记录里是那台机器的路径，换成这台机器能打开的那份副本。
+   * 取不回来的那条原样留下（渲染层画不出来，但记录的形状不因一次网络失败而变）。
+   */
+  async function localize({ sessionId, messages, sendCommand }) {
+    if (!isRemoteSessionId(sessionId) || !Array.isArray(messages)) return messages;
+    // 一页历史里同一张图可能被几条消息引用，一次要取的也可能有十几张：同一条路径只取一次，
+    // 各条一起发出去——慢的只是网络，逐张排队的等待没有道理。返回顺序与消息原样一致。
+    const wanted = [];
+    for (const message of messages) {
+      if (!message || typeof message !== "object") continue;
+      if (Array.isArray(message.images)) {
+        for (const image of message.images) {
+          if (image && typeof image.path === "string") wanted.push(image.path);
+        }
+      }
+      // 正文里嵌的图（宿主 2026-12-17）：agent 画完一张图会用 `![…](/…/tmp/out.png)` 嵌进
+      // 答复，那条路径在那台机器上。取回字节写进本机缓存，src 换成副本路径；取不回的、
+      // 不是绝对路径的（相对、http、data:）原样留下。
+      if (typeof message.content === "string" && message.content.includes("![")) {
+        for (const m of message.content.matchAll(MD_IMAGE_SRC)) {
+          if (isAbsoluteHostPath(m[2])) wanted.push(m[2]);
+        }
+      }
+    }
+    const copied = await localizePaths({ sessionId, paths: wanted, sendCommand });
+    const localFor = (p) => (Object.prototype.hasOwnProperty.call(copied, p) ? copied[p] : "");
+    if (Object.keys(copied).length === 0) return messages;
+
+    return messages.map((message) => {
+      if (!message || typeof message !== "object") return message;
+      const images = Array.isArray(message.images) ? message.images : null;
+      let imagesChanged = false;
+      const nextImages = images
+        ? images.map((image) => {
+            const remotePath = image && typeof image.path === "string" ? image.path : "";
+            const local = remotePath ? localFor(remotePath) : "";
+            if (!local) return image;
+            imagesChanged = true;
+            return { ...image, path: local };
+          })
+        : images;
+      const content =
+        typeof message.content === "string" && message.content.includes("![")
+          ? message.content.replace(MD_IMAGE_SRC, (whole, alt, src, title) => {
+              const local = localFor(src);
+              return local ? `![${alt}](${local}${title || ""})` : whole;
+            })
+          : message.content;
+      if (content === message.content && !imagesChanged) return message;
+      return { ...message, ...(images ? { images: nextImages } : {}), content };
+    });
   }
 
   /** 界面递回来的路径 → 记录该写的那条。本地会话、或没见过的路径：原样。 */
@@ -222,7 +253,7 @@ function createRemoteImages({ cacheRoot, exists = fs.existsSync, logger = consol
     return recordPathByLocal.get(p) || p;
   }
 
-  return { save, localize, recordPathFor };
+  return { save, localize, localizePaths, recordPathFor };
 }
 
 module.exports = {
