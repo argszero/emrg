@@ -139,7 +139,11 @@ if [ -e "$DIST/bin/python-dist/python.exe" ]; then
 elif [ -e "$DIST/bin/python-dist/python3.13.exe" ]; then
   PY_BIN="$DIST/bin/python-dist/python3.13.exe"
 fi
-"$PY_BIN" -m pip install --quiet --target "$DIST/lib" \
+# 宿主 2026-12-26：什么都不装 wheel 时 pip 会一路退版解释，把 jinja2 退回 2.7.3–2.6 的
+# sdist，那些 setup.py 还写着 `from setuptools import Feature`（现代 setuptools 早已删掉），
+# 于是 `Failed to build 'jinja2'` 让整次源码升级死在 step 4/8。实测 --only-binary :all: 在
+# macOS arm64 cp313 与交叉解析 win_amd64 cp313 下五个包的 wheel 都能取到。
+"$PY_BIN" -m pip install --quiet --only-binary :all: --target "$DIST/lib" \
   rich httpx pyyaml jinja2 websockets
 
 # ── 5. assets/LICENSE/version ──
