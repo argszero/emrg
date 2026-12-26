@@ -1451,6 +1451,9 @@ describe("EditorPanel opens a file no tree lists (host, 2026-12-22)", () => {
     expect(tab).toHaveAttribute("data-path", PICKED);
     // 钉住：预览标签会被下一次点树里的文件顶掉，而这个文件是宿主亲手选的
     expect(tab).toHaveAttribute("data-preview", "false");
+    // The read is asked for from an effect, not from the click: the tab is in the DOM one
+    // flush before the call is recorded, so waiting for the tab alone reads an empty log.
+    await waitFor(() => expect(loadFile).toHaveBeenCalledTimes(1));
     expect(loadFile.mock.calls[0][0]).toBe(PICKED);
     // 根是这个文件自己的目录，所以面包屑不把开头的 `/` 丢掉
     expect(screen.getByTestId("editor-breadcrumb")).toHaveTextContent(PICKED);
