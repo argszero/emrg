@@ -7390,8 +7390,9 @@ def test_read_file_bytes_refuses_what_is_not_a_regular_file(tmp_path):
 # the one that owns the conversation. A remote session's cwd is the *other* machine's path,
 # so the client's own `mkdir` failed with ENOENT and the picture never landed anywhere (the
 # GUI log read `mkdir 'C:\Users\...\sessions\remote|.../images'`). These two channels are
-# that paste and that display, and their boundary is the session's own `images/` directory:
-# a tunnel that can show a picture must not become a way to read any file.
+# that paste and that display, and their boundary is an image file inside the session's own
+# directory or inside its project directory: a tunnel that can show a picture must not
+# become a way to read any file.
 
 
 def _image_session(server, tmp_path, session_id="s_261215_0101_add1e5t"):
@@ -7493,8 +7494,8 @@ def test_read_image_answers_the_bytes_of_the_sessions_own_image(tmp_path):
     assert frame["path"] == saved
 
 
-def test_read_image_refuses_anything_but_the_sessions_own_images(tmp_path):
-    """The boundary: a tunnel that can show a picture reads no file it was not handed."""
+def test_read_image_refuses_a_file_that_is_not_an_image_or_not_there(tmp_path):
+    """The boundary's other half: inside the roots, but not an image (or absent) is refused."""
     server = _make_server()
     session = _image_session(server, tmp_path)
     secret = tmp_path / "secret.txt"
@@ -7537,6 +7538,56 @@ def test_read_image_answers_a_picture_the_session_itself_drew(tmp_path):
     assert "error" not in frame, frame
     assert base64.b64decode(frame["data"]) == PNG_BYTES
     assert frame["mime"] == "image/png"
+
+
+def test_read_image_answers_a_picture_the_sessions_project_directory_holds(tmp_path):
+    """Host, 2026-12-26: the screenshots an answer embeds live in the session's project.
+
+    A session working in a project writes its screenshots under its own cwd
+    (`<cwd>/store/screenshots-…/01-first-wish.png`) and embeds that path in the reply, so a
+    remote viewer was refused every one of them — the reach is the two roots this session's
+    own file panel shows, not the session directory alone.
+    """
+    server = _make_server()
+    project = tmp_path / "project"
+    project.mkdir()
+    _image_session(server, project)
+    shot = project / "store" / "screenshots-20261226-wish-again" / "01-first-wish.png"
+    shot.parent.mkdir(parents=True, exist_ok=True)
+    shot.write_bytes(PNG_BYTES)
+
+    frame = _drive(server, {
+        "type": "read_image",
+        "session_id": "s_261215_0101_add1e5t",
+        "cwd": str(project),
+        "path": str(shot),
+    })[0]
+
+    assert "error" not in frame, frame
+    assert base64.b64decode(frame["data"]) == PNG_BYTES
+    assert frame["mime"] == "image/png"
+
+
+def test_read_image_refuses_a_picture_outside_the_session_and_its_project(tmp_path):
+    """The widened reach is still a boundary: a picture in another directory is refused."""
+    server = _make_server()
+    project = tmp_path / "project"
+    project.mkdir()
+    _image_session(server, project)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    outside = elsewhere / "other.png"
+    outside.write_bytes(PNG_BYTES)
+
+    frame = _drive(server, {
+        "type": "read_image",
+        "session_id": "s_261215_0101_add1e5t",
+        "cwd": str(project),
+        "path": str(outside),
+    })[0]
+
+    assert "error" in frame, frame
+    assert "data" not in frame, frame
 
 
 def test_read_image_refuses_a_file_of_the_session_that_is_not_an_image(tmp_path):
