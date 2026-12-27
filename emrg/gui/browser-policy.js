@@ -78,7 +78,12 @@ function parseRemoteUrl(url) {
   if (typeof url !== "string") return null;
   const prefix = `${REMOTE_SCHEME}://`;
   if (url.slice(0, prefix.length).toLowerCase() !== prefix) return null;
-  const rest = url.slice(prefix.length);
+  // 查询串和片段是地址的语法，不是文件名的一部分：远程页里 `style.css?v=1` 这样的相对地址解析
+  // 过来会把 `?v=1` 一并带进地址，不切掉就会拿它当文件名，文件读不到，扩展名也认不出。
+  // 文件名里真的 `?`、`#` 在 `remoteUrlOf` 那边已经转义成 `%3F`、`%23`，所以这里先切再解码。
+  const full = url.slice(prefix.length);
+  const syntaxAt = full.search(/[?#]/);
+  const rest = syntaxAt < 0 ? full : full.slice(0, syntaxAt);
   const slash = rest.indexOf("/");
   if (slash < 0) return null;
   if (rest.slice(0, slash) !== REMOTE_HOST) return null;

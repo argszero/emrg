@@ -346,6 +346,19 @@ test("远程取回的字节按扩展名带着类型，css 与 js 才会被执行
   assert.strictEqual(mimeTypeFor("/p/site/noextension"), "application/octet-stream");
 });
 
+test("远程地址末尾的查询串与片段是语法，不当文件名（2026-12-27）", () => {
+  const base = remoteUrlOf("remote|m|s", "/p/site/style.css");
+  // 页面里 `<link href="style.css?v=1">` 解析成的地址带着查询串；切掉它才读得到那个文件。
+  assert.deepStrictEqual(parseRemoteUrl(`${base}?v=1`), { sid: "remote|m|s", path: "/p/site/style.css" });
+  assert.deepStrictEqual(parseRemoteUrl(`${base}#top`), { sid: "remote|m|s", path: "/p/site/style.css" });
+  // 切完扩展名还在，css 才不会被当成二进制流送出去。
+  assert.strictEqual(mimeTypeFor(parseRemoteUrl(`${base}?v=1`).path), "text/css; charset=utf-8");
+  // 文件名里真的问号是数据：转义过的 `%3F` 仍读回问号。
+  const literal = remoteUrlOf("remote|m|s", "/p/re?1.css");
+  assert.strictEqual(/[?#]/.test(literal), false, "文件名里的 ? 要先转义成数据");
+  assert.deepStrictEqual(parseRemoteUrl(literal), { sid: "remote|m|s", path: "/p/re?1.css" });
+});
+
 test("远程页不挂批注层：那不是本机的文件", () => {
   assert.strictEqual(annotationAllowed("emrg-remote://s/remote%7Cm%7Cs/p/index.html"), false);
 });
