@@ -437,11 +437,19 @@ function main() {
     // daemon and pinned by tests/test_log_dir_pairing.py (JS cannot import Python).
     const logDir = path.join(os.homedir(), ".emrg", "global", "logs");
     const logPath = path.join(logDir, "emrg-gui.log");
+    const LOG_MAX_BYTES = 10 * 1024 * 1024;
     let fd = null;
     try {
       fs.mkdirSync(logDir, { recursive: true });
+      // This file is opened with a plain append and had no bound: measured 2026-12-28
+      // at 25 MiB on this host, next to the daemon's emrgd.log, which its
+      // `RotatingFileHandler` holds at 10 MiB × 3 (`emrg/server/__main__.py`). One
+      // backup, rolled at start, keeps the previous run's tail and nothing older.
+      if (fs.statSync(logPath).size > LOG_MAX_BYTES) {
+        fs.renameSync(logPath, `${logPath}.1`);
+      }
       fd = fs.openSync(logPath, "a");
-    } catch { /* 日志不可用时降级 console */ }
+    } catch { /* 日志不可用时降级 console；文件还不存在时也走这里，第一次写会创建它 */ }
     const write = (level, msg) => {
       const line = `[${new Date().toISOString()}] [${level}] ${msg}\n`;
       if (fd) { try { fs.writeSync(fd, line); } catch { /* ignore */ } }
