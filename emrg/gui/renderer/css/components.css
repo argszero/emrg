@@ -463,6 +463,10 @@ pre.tool-detail-body {
 }
 
 /* ── 按钮 ─────────────────────────────── */
+/* 宿主 2026-12-28 第二次说「Check for updates」「Restart daemon」像纯文字。
+   `base.css` 的 `button` 重置清掉了 border/background/color，`.btn` 只写布局，
+   填充全靠修饰符 ⇒ 裸 `.btn` 渲染成带内边距的文字。默认外观现在自带表面：
+   浅底 + 1px 描边 + 正文色；修饰符用 border-color: transparent 盖住描边。 */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -472,35 +476,50 @@ pre.tool-detail-body {
   border-radius: var(--radius-btn);
   font-size: var(--fs-secondary);
   min-height: 36px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  color: var(--text-1);
+  font-weight: 500;
   transition:
     background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
     box-shadow var(--dur-fast) var(--ease),
     transform var(--dur-fast) var(--ease);
+}
+.btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--text-3);
 }
 .btn-primary {
   background: var(--accent);
   color: #fff;
   font-weight: 500;
+  border-color: transparent;
   box-shadow: var(--shadow-sm);
 }
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   background: var(--accent-strong);
+  border-color: transparent;
   box-shadow: var(--shadow-md);
 }
 .btn-ghost {
   background: var(--bg-soft);
   color: var(--text-2);
+  border-color: transparent;
 }
-.btn-ghost:hover {
+.btn-ghost:hover:not(:disabled) {
   background: var(--border);
+  border-color: transparent;
   color: var(--text-1);
 }
 .btn-danger {
   background: var(--red);
   color: #fff;
+  border-color: transparent;
 }
-.btn-danger:hover {
+.btn-danger:hover:not(:disabled) {
   background: #d0343a;
+  border-color: transparent;
 }
 
 /* 发送 / 停止按钮（圆形） */
