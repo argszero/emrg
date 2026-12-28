@@ -1137,6 +1137,74 @@ describe("SettingsPanel — config fields (issue #3221)", () => {
   });
 });
 
+// ── log out (host, 2026-12-28) ───────────────────────────────
+describe("SettingsPanel — log out (host, 2026-12-28)", () => {
+  const loggedInState = {
+    ok: true,
+    kind: "",
+    loggedIn: true,
+    login: "argszero",
+    active: "default",
+    profiles: [{ name: "default", rev: 1 }],
+    keyConfigured: true,
+  };
+
+  it("logs out after confirm and then reads this machine as not logged in", async () => {
+    const configState = vi.fn().mockResolvedValue(loggedInState);
+    const configLogout = vi.fn().mockResolvedValue({ ok: true, wasLoggedIn: true });
+    setup({ configState, configLogout });
+
+    await waitFor(() => expect(screen.getByTestId("settings-logout")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("settings-logout"));
+    await waitFor(() => expect(screen.getByTestId("confirm-ok")).toBeTruthy());
+    // 按下去之前没有发出 logout：退出登录要重新登录，先问一句。
+    expect(configLogout).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("confirm-ok"));
+
+    await waitFor(() => expect(configLogout).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-profile-msg").textContent).toBe(EN_DICT["settings.logoutDone"]),
+    );
+    expect(screen.getByTestId("settings-profiles-loggedout")).toBeTruthy();
+    expect(screen.queryByTestId("settings-logout")).toBeNull();
+  });
+
+  it("says why a logout was refused and keeps the machine logged in", async () => {
+    const configState = vi.fn().mockResolvedValue(loggedInState);
+    const configLogout = vi.fn().mockResolvedValue({ ok: false, kind: "unreachable" });
+    setup({ configState, configLogout });
+
+    await waitFor(() => expect(screen.getByTestId("settings-logout")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("settings-logout"));
+    await waitFor(() => expect(screen.getByTestId("confirm-ok")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("confirm-ok"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-profile-msg").textContent).toBe(
+        EN_DICT["settings.logoutFailed"].replace("{kind}", "unreachable"),
+      ),
+    );
+    // 服务端没答应，这台机器就还在登录状态：不能先把界面画成已退出。
+    expect(screen.getByTestId("settings-profile-active")).toBeTruthy();
+  });
+
+  it("says this build has no logout channel instead of a button that does nothing", async () => {
+    const configState = vi.fn().mockResolvedValue(loggedInState);
+    setup({ configState });
+
+    await waitFor(() => expect(screen.getByTestId("settings-logout")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("settings-logout"));
+    await waitFor(() => expect(screen.getByTestId("confirm-ok")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("confirm-ok"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-profile-msg").textContent).toBe(
+        EN_DICT["settings.profileNoChannel"],
+      ),
+    );
+  });
+});
+
 // ── machines: the id beside the name (host, 2026-12-16) ──────────────────────
 describe("SettingsPanel — machines (host, 2026-12-16)", () => {
   it("shows each machine's id beside its name, so the name and the id are read together", async () => {

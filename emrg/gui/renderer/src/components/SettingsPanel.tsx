@@ -5,6 +5,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import type { UpdateCheckReading } from "../lib/daemonBridge";
 // 配置列表的读数与未配置那道门读的是同一条通道，所以只有一份形状（`ConfigState`）。
 import type { ConfigState } from "./LoginGate";
+import { useDaemonBridgeOptional } from "./DaemonBridgeProvider";
 
 /**
  * SettingsPanel — Batch 5 slice 6：设置面板接线（vanilla dialogs.js showSettings/
@@ -167,6 +168,8 @@ interface EmrgBridge {
   configCreateProfile?(p: { name: string }): Promise<{ ok?: boolean; kind?: string; active?: string; created?: boolean } | null>;
   /** Host, 2026-12-16: delete one configuration of the account. */
   configDeleteProfile?(p: { name: string }): Promise<{ ok?: boolean; kind?: string; deleted?: string } | null>;
+  /** Host, 2026-12-28: log this machine out — the token is revoked on the service and forgotten here. */
+  configLogout?(): Promise<{ ok?: boolean; kind?: string; wasLoggedIn?: boolean } | null>;
   taskTemplateList(): Promise<TemplateRec[]>;
   taskTemplateCreate(p: { name: string; prompt: string }): Promise<unknown>;
   taskTemplateUpdate(p: { name: string; prompt: string }): Promise<unknown>;
@@ -509,6 +512,9 @@ export function SettingsPanel({
   onInstallFailed,
 }: SettingsPanelProps) {
   const { t } = useI18n();
+  // 退出登录之后要让那道登录门重新盖上来，而 `configured` 只由启动状态写：
+  // 这句 reinit 在桥的上下文里，面板自己的测试不挂 Provider，所以取不到就是 null。
+  const daemon = useDaemonBridgeOptional();
   const [tab, setTab] = useState<SettingsTab>("model");
   // model tab 表单态
   const [apiKey, setApiKey] = useState("");
@@ -811,6 +817,63 @@ export function SettingsPanel({
     },
     [loadProfiles, t],
   );
+
+  /**
+   * 退出登录（宿主 2026-12-28）：服务端作废 token，这台机器忘掉登录。
+   *
+   * daemon 的回帧是唯一的答案：它说 ok，界面才把这一页画成未登录，并重读一次启动
+   * 状态——`configured` 变成 false，登录门才会重新盖住屏幕。
+   */
+  const logout = useCallback(async () => {
+    const b = bridge();
+    if (!b?.configLogout) {
+      setProfileMsg({ kind: "err", text: t("settings.profileNoChannel") });
+      return;
+    }
+    setBusy(true);
+    setProfileMsg(null);
+    try {
+      const res = await b.configLogout();
+      if (!res || res.ok === false) {
+        setProfileMsg({
+          kind: "err",
+          text: t("settings.logoutFailed", { kind: (res && res.kind) || "unknown" }),
+        });
+        return;
+      }
+      setProfileState({
+        ok: true,
+        kind: "",
+        loggedIn: false,
+        login: "",
+        active: "",
+        profiles: [],
+        keyConfigured: false,
+      });
+      setProfileMsg({ kind: "ok", text: t("settings.logoutDone") });
+      daemon?.reinit();
+    } catch (e) {
+      setProfileMsg({
+        kind: "err",
+        text: t("settings.logoutFailed", { kind: String((e as Error)?.message || e) }),
+      });
+    } finally {
+      setBusy(false);
+    }
+  }, [t, daemon]);
+
+  function requestLogout() {
+    dispatch({
+      type: "open-confirm",
+      payload: {
+        title: t("settings.logout"),
+        message: t("settings.logoutConfirm"),
+        okText: t("settings.logout"),
+        danger: true,
+        onOk: logout,
+      },
+    });
+  }
 
   function requestDeleteProfile(name: string) {
     dispatch({
@@ -1456,17 +1519,29 @@ export function SettingsPanel({
                       {t("settings.profileCreate")}
                     </button>
                   </div>
-                  {profileMsg ? (
-                    <div
-                      className={`settings-msg ${profileMsg.kind}`}
-                      data-testid="settings-profile-msg"
-                      style={{ marginTop: 6 }}
+                  <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+                    {/* 宿主 2026-12-28：「ermg gui 需要支持退出登录」。 */}
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      data-testid="settings-logout"
+                      disabled={busy}
+                      onClick={() => requestLogout()}
                     >
-                      {profileMsg.text}
-                    </div>
-                  ) : null}
+                      {t("settings.logout")}
+                    </button>
+                  </div>
                 </>
               )}
+              {profileMsg ? (
+                <div
+                  className={`settings-msg ${profileMsg.kind}`}
+                  data-testid="settings-profile-msg"
+                  style={{ marginTop: 6 }}
+                >
+                  {profileMsg.text}
+                </div>
+              ) : null}
             </div>
             <div className="settings-group">
               {/* 「用 GitHub 登录」那块（aitokenpool）在 0.3.106 删了：登录只有服务自己那一条

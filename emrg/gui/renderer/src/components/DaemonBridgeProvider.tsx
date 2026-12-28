@@ -498,3 +498,15 @@ export function useDaemonBridge(): DaemonBridgeContextValue {
   if (!ctx) throw new Error("useDaemonBridge must be used within DaemonBridgeProvider");
   return ctx;
 }
+
+/**
+ * The same context, for a consumer that may be mounted outside the provider.
+ *
+ * The settings panel logs out from the shell, under the provider — but its tests mount
+ * the panel alone, with no bridge and no Electron. Logging out has to re-read the boot
+ * state so the login gate covers the screen again, and that `reinit` lives in this
+ * context; "no provider here" is a panel with no shell to tell, not a wiring error.
+ */
+export function useDaemonBridgeOptional(): DaemonBridgeContextValue | null {
+  return useContext(DaemonBridgeContext);
+}
