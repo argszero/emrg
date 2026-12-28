@@ -108,7 +108,7 @@ describe("SettingsPanel", () => {
     const ids = Array.from(nav.querySelectorAll("[data-settings-tab]")).map((el) =>
       el.getAttribute("data-settings-tab"),
     );
-    expect(ids).toEqual(["model", "mcp", "sandbox", "appearance", "shortcuts", "about"]);
+    expect(ids).toEqual(["model", "mcp", "sandbox", "appearance", "shortcuts", "machines", "about"]);
     expect(screen.getByTestId("settings-body-model")).toBeTruthy();
     expect(screen.queryByTestId("settings-body-about")).toBeNull();
     // The two tabs the prototype does not have are gone, not hidden.
@@ -133,6 +133,9 @@ describe("SettingsPanel", () => {
     expect(screen.getByTestId("settings-body-sandbox")).toBeTruthy();
     fireEvent.click(screen.getByTestId("settings-tab-shortcuts"));
     expect(screen.getByTestId("settings-body-shortcuts")).toBeTruthy();
+    // 机器管理是单独的一页（宿主 2026-12-28），不再挂在「关于」里
+    fireEvent.click(screen.getByTestId("settings-tab-machines"));
+    expect(screen.getByTestId("settings-body-machines")).toBeTruthy();
     expect(screen.queryByTestId("settings-body-model")).toBeNull();
   });
 
@@ -565,7 +568,8 @@ describe("SettingsPanel — version reading (issue #3212)", () => {
     fireEvent.click(screen.getByTestId("settings-tab-about"));
     const line = screen.getByTestId("about-update");
     expect(line.getAttribute("data-state")).toBe("unasked");
-    expect(line.textContent).toContain("Not checked yet");
+    // 宿主 2026-12-28：未查过时不放引导文案，那一行留空
+    expect(line.textContent).toBe("");
   });
 
   it("renders 'up to date' from the press's own answer", async () => {
@@ -716,6 +720,14 @@ describe("SettingsPanel — version reading (issue #3212)", () => {
     expect(screen.getByTestId("settings-apply-update").textContent).toContain("0.3.79");
     expect(screen.getByTestId("about-update-ready").textContent).toContain("0.3.79");
     expect(screen.queryByTestId("settings-install-update")).toBeNull();
+    // 宿主 2026-12-28：按钮叫「立即重启升级到 vX」，日志最后一行也要说清下一步点它
+    expect(screen.getByTestId("settings-apply-update").textContent).toContain(
+      "Restart and upgrade to v0.3.79",
+    );
+    const applyLogLines = screen
+      .getAllByTestId("about-update-log-line")
+      .map((el) => el.textContent || "");
+    expect(applyLogLines[applyLogLines.length - 1]).toContain("Restart and upgrade to v0.3.79");
 
     fireEvent.click(screen.getByTestId("settings-apply-update"));
     await waitFor(() => expect(applyUpdate).toHaveBeenCalledTimes(1));
@@ -1135,7 +1147,7 @@ describe("SettingsPanel — machines (host, 2026-12-16)", () => {
       error: null,
     });
     setup({ listMachines }, { version: "0.4.3" });
-    fireEvent.click(screen.getByTestId("settings-tab-about"));
+    fireEvent.click(screen.getByTestId("settings-tab-machines"));
 
     await waitFor(() => expect(screen.getByTestId(`settings-machine-label-${id}`)).toBeTruthy());
     expect(screen.getByTestId(`settings-machine-label-${id}`).textContent).toBe("mbp");

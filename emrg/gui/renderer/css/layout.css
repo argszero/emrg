@@ -201,28 +201,66 @@
   animation: banner-in var(--dur-med) var(--ease);
 }
 
-/* ── 升级完成横幅（rant 2026-08-20T18:30:57：版本变化 → 提示 + 一键重启） ── */
-#upgrade-banner {
+/* ── 升级横幅：升级完成提示 + 新版本可装提示 ─────────────────────────
+   宿主 2026-12-28：原来只有 #upgrade-banner 有样式，#win-update-banner 一条规则都没有，
+   新版本横幅裸排在顶上，只有主按钮有底色、关闭按钮只是个灰圆块。两条横幅现在共用一套
+   卡片式样式：容器有底色、描边和阴影，主按钮是带阴影的实心色块，关闭是带边框的圆形图标按钮。 */
+#upgrade-banner,
+#win-update-banner {
   position: absolute;
   top: var(--sp-3);
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: var(--sp-3);
   background: var(--accent-soft);
-  color: var(--accent);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 6px var(--sp-3) 6px var(--sp-4);
+  color: var(--text-1);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-btn);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);
   font-size: var(--fs-secondary);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-lg);
   z-index: 20;
   animation: banner-in var(--dur-med) var(--ease);
   white-space: nowrap;
   max-width: 90%;
 }
-#upgrade-banner .btn { padding: 4px 12px; min-height: 0; font-size: var(--fs-secondary); }
+#upgrade-banner-msg,
+#win-update-banner-msg {
+  font-weight: 500;
+}
+#upgrade-banner .btn,
+#win-update-banner .btn {
+  min-height: 32px;
+  padding: 6px var(--sp-4);
+  font-size: var(--fs-secondary);
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+}
+#upgrade-banner .btn-primary,
+#win-update-banner .btn-primary {
+  box-shadow: var(--shadow-md);
+}
+#upgrade-banner-dismiss,
+#win-update-dismiss {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+#upgrade-banner-dismiss:hover,
+#win-update-dismiss:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
 
 /* 窄屏自动收起侧边栏 */
 @media (max-width: 720px){

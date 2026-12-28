@@ -752,6 +752,113 @@ dialog::backdrop {
   margin-bottom: var(--sp-2);
 }
 
+/* ── 机器管理（宿主 2026-12-28：单独一页，卡片式列表） ──────────── */
+.machines-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+}
+.machine-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-sm);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+.machine-card:hover {
+  border-color: var(--accent);
+  box-shadow: var(--shadow-md);
+}
+.machine-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+.machine-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.machine-name {
+  font-size: var(--fs-secondary);
+  font-weight: 600;
+  color: var(--text-1);
+}
+.machine-id {
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.machine-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: var(--fs-small);
+  font-weight: 500;
+}
+.machine-status.online {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.machine-status.offline {
+  background: var(--bg-soft);
+  color: var(--text-3);
+}
+.machine-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.machine-badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text-2);
+  font-size: var(--fs-small);
+}
+.machine-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-shrink: 0;
+}
+.machine-actions .btn {
+  min-height: 30px;
+  padding: 4px var(--sp-3);
+  font-size: var(--fs-small);
+}
+.machine-actions input {
+  width: 160px;
+  padding: 6px var(--sp-2);
+}
+.machine-actions .machine-delete {
+  color: var(--red);
+}
+.machine-actions .machine-delete:hover {
+  background: var(--red-soft);
+  color: var(--red);
+}
+.machines-empty {
+  margin-top: var(--sp-3);
+}
+
 /* 多模型管理列表 */
 #model-list {
   display: flex;

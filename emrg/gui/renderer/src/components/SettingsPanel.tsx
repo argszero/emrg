@@ -17,7 +17,7 @@ import type { ConfigState } from "./LoginGate";
  *   默认模型 + [[llm.models]] 增删改设默认（vanilla renderModelList/saveModelForm 对等）。
  * - 主题三选（vanilla applyTheme 对等：data-theme attr）；语言选择（i18n setLocale）。
  */
-export type SettingsTab = "model" | "mcp" | "sandbox" | "appearance" | "shortcuts" | "about";
+export type SettingsTab = "model" | "mcp" | "sandbox" | "appearance" | "shortcuts" | "machines" | "about";
 
 export interface SettingsPanelProps {
   /** 版本号（Shell appState.currentVersion 注入） */
@@ -261,10 +261,15 @@ function VersionReading({
   // 宿主 2026-12-23：两步 —— 下完核对过的那一份停在 "ready"，这才出现「升级到」按钮。
   const ready = progress?.phase === "ready";
   const applying = progress?.phase === "applying";
+  const targetVersion = progress?.version || (reading?.version ?? "");
+  // 宿主 2026-12-28：本地打包完成那一刻，日志最后一行要说清下一步点哪个按钮。
+  const logLines = progress
+    ? [...(progress.log || []), ...(ready ? [t("settings.updateReadyLog", { version: targetVersion })] : [])]
+    : [];
   // 宿主 2026-12-25：源码编译的日志一多就把设置页撑长，刚打的「step 3/8」滚出视野。
   // 日志框固定高度，新的一行落地就滚到底。
   const logRef = useRef<HTMLDivElement>(null);
-  const logCount = progress?.log?.length ?? 0;
+  const logCount = logLines.length;
   useEffect(() => {
     const el = logRef.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -282,7 +287,7 @@ function VersionReading({
     state === "checking"
       ? t("settings.updateChecking")
       : state === "unasked"
-        ? t("settings.updateNotChecked")
+        ? ""
         : state === "failed"
           ? t("settings.updateFailed", { reason: reading?.error ?? "" })
           : state === "newer"
@@ -349,16 +354,16 @@ function VersionReading({
             onClick={onApply}
             disabled={applying}
           >
-            {t("settings.updateApplyBtn", { version: progress?.version || (reading?.version ?? "") })}
+            {t("settings.updateApplyBtn", { version: targetVersion })}
           </button>
         ) : null}
       </div>
       {ready ? (
         <div className="hint" data-testid="about-update-ready" style={{ marginTop: 6 }}>
-          {t("settings.updateReadyHint", { version: progress?.version || (reading?.version ?? "") })}
+          {t("settings.updateReadyHint", { version: targetVersion })}
         </div>
       ) : null}
-      {progress && (progress.log?.length ?? 0) > 0 ? (
+      {progress && logLines.length > 0 ? (
         <div className="hint" style={{ marginTop: 6 }}>
           <progress
             data-testid="about-update-progress"
@@ -369,7 +374,7 @@ function VersionReading({
             <span data-testid="about-update-percent"> {progress.percent}%</span>
           ) : null}
           <div className="update-log" data-testid="about-update-log" ref={logRef}>
-            {(progress.log || []).map((line, i) => (
+            {logLines.map((line, i) => (
               <div key={i} data-testid="about-update-log-line">
                 {line}
               </div>
@@ -421,6 +426,7 @@ const TABS: { id: SettingsTab; labelKey: string }[] = [
   { id: "sandbox", labelKey: "settings.tabSandbox" },
   { id: "appearance", labelKey: "settings.tabAppearance" },
   { id: "shortcuts", labelKey: "settings.tabShortcuts" },
+  { id: "machines", labelKey: "settings.tabMachines" },
   { id: "about", labelKey: "settings.tabAbout" },
 ];
 
@@ -1008,9 +1014,9 @@ export function SettingsPanel({
 
   /** 重启守护进程（rant 2026-11-22T13:43:13）。成功时 GUI 会自己 relaunch，本组件随即
    *  卸载——所以 `restarting` 不在这里复位：按钮停在“正在重启”，直到窗口换掉为止。 */
-  /** 读本账号的机器（设置 → 关于页打开时问一次）。 */
+  /** 读本账号的机器（设置 → 机器管理页打开时问一次）。 */
   useEffect(() => {
-    if (tab !== "about") return;
+    if (tab !== "machines") return;
     const b = bridge();
     if (!b?.listMachines) {
       setMachinesError("no_channel");
@@ -1668,6 +1674,136 @@ export function SettingsPanel({
           </div>
         )}
 
+        {/* ── 机器管理（宿主 2026-12-28：单独一页，不放在关于里） ── */}
+        {tab === "machines" && (
+          <div className="panel-tab-body" data-settings-body="machines" data-testid="settings-body-machines">
+            <div className="settings-group" data-testid="settings-machines">
+              <div className="settings-group-title">{t("settings.machinesTitle")}</div>
+              <div className="hint">{t("settings.machinesHint")}</div>
+              {machinesError === "no_channel" ? (
+                <div className="machines-empty hint" data-testid="settings-machines-nochannel">
+                  {t("settings.machinesNoChannel")}
+                </div>
+              ) : machinesError === "not_logged_in" ? (
+                <div className="machines-empty hint" data-testid="settings-machines-loggedout">
+                  {t("settings.machinesNotLoggedIn")}
+                </div>
+              ) : machinesError ? (
+                <div className="machines-empty hint" data-testid="settings-machines-failed">
+                  {t("settings.machinesFailed", { kind: machinesError })}
+                </div>
+              ) : machines === null ? (
+                <div className="machines-empty hint" data-testid="settings-machines-loading">
+                  {t("settings.machinesLoading")}
+                </div>
+              ) : machines.length === 0 ? (
+                <div className="machines-empty hint" data-testid="settings-machines-empty">
+                  {t("settings.machinesEmpty")}
+                </div>
+              ) : (
+                <div className="machines-list">
+                  {machines.map((m) => (
+                    <div
+                      key={m.machine_id}
+                      className="machine-card"
+                      data-testid={`settings-machine-${m.machine_id}`}
+                    >
+                      <div className="machine-main">
+                        <div className="machine-head">
+                          <span
+                            className="machine-name"
+                            data-testid={`settings-machine-label-${m.machine_id}`}
+                          >
+                            {m.name || m.machine_id.slice(0, 8)}
+                          </span>
+                          <span
+                            className={`machine-status ${m.online ? "online" : "offline"}`}
+                            data-testid={`settings-machine-status-${m.machine_id}`}
+                          >
+                            <span className="machine-dot" aria-hidden="true" />
+                            {m.online ? t("settings.machinesOnline") : t("settings.machinesOffline")}
+                          </span>
+                          {m.this_machine ? (
+                            <span className="machine-badge">{t("settings.machinesThisMachine")}</span>
+                          ) : null}
+                        </div>
+                        {/* Host, 2026-12-16: the name alone does not say which machine it
+                            is — the id is what the session list and the relay name it by. */}
+                        <span className="machine-id" data-testid={`settings-machine-id-${m.machine_id}`}>
+                          {m.machine_id}
+                        </span>
+                      </div>
+                      {editingMachine === m.machine_id ? (
+                        <div className="machine-actions machine-editing">
+                          <input
+                            type="text"
+                            data-testid={`settings-machine-name-${m.machine_id}`}
+                            aria-label={t("settings.machinesName")}
+                            placeholder={t("settings.machinesNamePlaceholder")}
+                            value={machineName}
+                            onChange={(e) => setMachineName(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            data-testid={`settings-machine-save-${m.machine_id}`}
+                            disabled={machinesBusy}
+                            onClick={() => void saveMachineName(m.machine_id)}
+                          >
+                            {t("settings.machinesSave")}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            data-testid={`settings-machine-cancel-${m.machine_id}`}
+                            disabled={machinesBusy}
+                            onClick={() => setEditingMachine(null)}
+                          >
+                            {t("settings.machinesCancel")}
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="machine-actions">
+                          <button
+                            type="button"
+                            className="btn"
+                            data-testid={`settings-machine-rename-${m.machine_id}`}
+                            disabled={machinesBusy}
+                            onClick={() => {
+                              setEditingMachine(m.machine_id);
+                              setMachineName(m.name || "");
+                            }}
+                          >
+                            {t("settings.machinesRename")}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn machine-delete"
+                            data-testid={`settings-machine-delete-${m.machine_id}`}
+                            disabled={machinesBusy}
+                            onClick={() => void deleteMachine(m.machine_id)}
+                          >
+                            {t("settings.machinesDelete")}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {machinesMsg ? (
+                <div
+                  className={`settings-msg ${machinesMsg.kind}`}
+                  data-testid="settings-machines-msg"
+                  style={{ marginTop: 6 }}
+                >
+                  {machinesMsg.text}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        )}
+
         {/* ── 关于 ── */}
         {tab === "about" && (
           <div className="panel-tab-body" data-settings-body="about" data-testid="settings-body-about">
@@ -1691,7 +1827,6 @@ export function SettingsPanel({
             </div>
             <div className="settings-group">
               <div className="settings-group-title">{t("settings.updateTitle")}</div>
-              <div className="hint">{t("settings.updateDesc")}</div>
               <VersionReading
                 reading={pressReading ?? latestRelease}
                 checking={checkingUpdate}
@@ -1719,125 +1854,6 @@ export function SettingsPanel({
               {restartError ? (
                 <div className="hint" data-testid="settings-restart-error">
                   {restartError}
-                </div>
-              ) : null}
-            </div>
-            <div className="settings-group" data-testid="settings-machines">
-              <div className="settings-group-title">{t("settings.machinesTitle")}</div>
-              <div className="hint">{t("settings.machinesHint")}</div>
-              {machinesError === "no_channel" ? (
-                <div className="hint" data-testid="settings-machines-nochannel">
-                  {t("settings.machinesNoChannel")}
-                </div>
-              ) : machinesError === "not_logged_in" ? (
-                <div className="hint" data-testid="settings-machines-loggedout">
-                  {t("settings.machinesNotLoggedIn")}
-                </div>
-              ) : machinesError ? (
-                <div className="hint" data-testid="settings-machines-failed">
-                  {t("settings.machinesFailed", { kind: machinesError })}
-                </div>
-              ) : machines === null ? (
-                <div className="hint" data-testid="settings-machines-loading">
-                  {t("settings.machinesLoading")}
-                </div>
-              ) : machines.length === 0 ? (
-                <div className="hint" data-testid="settings-machines-empty">
-                  {t("settings.machinesEmpty")}
-                </div>
-              ) : (
-                <div
-                  className="machines-list"
-                  style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}
-                >
-                  {machines.map((m) => (
-                    <div
-                      key={m.machine_id}
-                      className="machine-row"
-                      data-testid={`settings-machine-${m.machine_id}`}
-                      style={{ display: "flex", gap: 8, alignItems: "center" }}
-                    >
-                      {editingMachine === m.machine_id ? (
-                        <>
-                          <input
-                            type="text"
-                            data-testid={`settings-machine-name-${m.machine_id}`}
-                            aria-label={t("settings.machinesName")}
-                            placeholder={t("settings.machinesNamePlaceholder")}
-                            value={machineName}
-                            onChange={(e) => setMachineName(e.target.value)}
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            data-testid={`settings-machine-save-${m.machine_id}`}
-                            disabled={machinesBusy}
-                            onClick={() => void saveMachineName(m.machine_id)}
-                          >
-                            {t("settings.machinesSave")}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost"
-                            data-testid={`settings-machine-cancel-${m.machine_id}`}
-                            disabled={machinesBusy}
-                            onClick={() => setEditingMachine(null)}
-                          >
-                            {t("settings.machinesCancel")}
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <span className="machine-name" data-testid={`settings-machine-label-${m.machine_id}`}>
-                            {m.name || m.machine_id.slice(0, 8)}
-                          </span>
-                          {/* Host, 2026-12-16: the name alone does not say which machine it
-                              is — the id is what the session list and the relay name it by. */}
-                          <span
-                            className="machine-id hint"
-                            data-testid={`settings-machine-id-${m.machine_id}`}
-                            style={{ fontFamily: "var(--font-mono, ui-monospace, monospace)", fontSize: "0.85em" }}
-                          >
-                            {m.machine_id}
-                          </span>
-                          <span className="hint">
-                            {m.online ? t("settings.machinesOnline") : t("settings.machinesOffline")}
-                            {m.this_machine ? ` · ${t("settings.machinesThisMachine")}` : ""}
-                          </span>
-                          <button
-                            type="button"
-                            className="btn"
-                            data-testid={`settings-machine-rename-${m.machine_id}`}
-                            disabled={machinesBusy}
-                            onClick={() => {
-                              setEditingMachine(m.machine_id);
-                              setMachineName(m.name || "");
-                            }}
-                          >
-                            {t("settings.machinesRename")}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn"
-                            data-testid={`settings-machine-delete-${m.machine_id}`}
-                            disabled={machinesBusy}
-                            onClick={() => void deleteMachine(m.machine_id)}
-                          >
-                            {t("settings.machinesDelete")}
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-              {machinesMsg ? (
-                <div
-                  className={`settings-msg ${machinesMsg.kind}`}
-                  data-testid="settings-machines-msg"
-                  style={{ marginTop: 6 }}
-                >
-                  {machinesMsg.text}
                 </div>
               ) : null}
             </div>
