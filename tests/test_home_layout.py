@@ -105,6 +105,48 @@ def test_a_second_set_aside_entry_does_not_reuse_the_first_name(tmp_path):
     assert [target.name for _source, target in pending] == ["install.pre-global-2"]
 
 
+def test_older_set_aside_copies_are_removed_and_the_newest_is_kept(tmp_path):
+    """Bounded, not unbounded: a host that rebuilds a tree at the top level on every run
+    set one copy aside per run — nine of them held 806 MB (measured 2026-12-28). The
+    newest copy is the one that can still be asked about; the older ones go."""
+    (tmp_path / "global").mkdir()
+    for name in ("cua-runtime.pre-global", "cua-runtime.pre-global-2",
+                 "cua-runtime.pre-global-3"):
+        (tmp_path / "global" / name).mkdir()
+    (tmp_path / "global" / "cua-runtime").mkdir()
+
+    home_layout.migrate_into_global(tmp_path)
+
+    left = sorted(p.name for p in (tmp_path / "global").iterdir())
+    assert left == ["cua-runtime", "cua-runtime.pre-global-3"], left
+
+
+def test_the_prune_runs_on_a_call_that_moves_nothing(tmp_path):
+    """The copies pile up on a host where nothing is left at the top level: a cleanup that
+    waited for a move would never run there."""
+    (tmp_path / "global").mkdir()
+    for name in ("logs.pre-global", "logs.pre-global-2"):
+        (tmp_path / "global" / name).mkdir()
+    (tmp_path / "global" / "logs").mkdir()
+
+    assert home_layout.migrate_into_global(tmp_path) == []
+
+    assert sorted(p.name for p in (tmp_path / "global").iterdir()) == [
+        "logs", "logs.pre-global-2"
+    ]
+
+
+def test_a_name_that_only_looks_like_a_set_aside_is_left_alone(tmp_path):
+    """The suffix has to be the suffix, with an optional generation number after it."""
+    (tmp_path / "global").mkdir()
+    (tmp_path / "global" / "cua-runtime.pre-global-notes").mkdir()
+    (tmp_path / "global" / "cua-runtime").mkdir()
+
+    home_layout.prune_set_asides(tmp_path / "global")
+
+    assert (tmp_path / "global" / "cua-runtime.pre-global-notes").is_dir()
+
+
 def test_the_migration_is_repeatable(tmp_path):
     """A second call finds nothing left to move, which is what makes it safe to run at
     every start."""

@@ -166,6 +166,70 @@ def _top_level(root: Path) -> list[Path]:
 #: something by that name.
 SET_ASIDE_SUFFIX = ".pre-global"
 
+#: How many set-aside copies of one name stay in ``global/``.
+#:
+#: A set-aside copy is a duplicate of something the host's own tools rebuild. The cua
+#: runtime was recreated at the top level on each run and moved aside on the next start,
+#: so nine ``cua-runtime.pre-global-N`` copies came to hold 806 MB (measured 2026-12-28).
+#: The newest copy stays — it is the one that can still be asked about — and the older
+#: ones go. One is enough because they are generations of one rebuildable tree, and the
+#: set-aside exists so a single upgrade cannot lose the previous tree, not as an archive.
+SET_ASIDE_KEEP = 1
+
+
+def _set_aside_family(name: str) -> tuple[str, int] | None:
+    """``(base, generation)`` for a set-aside name, or None for any other name."""
+    marker = name.find(SET_ASIDE_SUFFIX)
+    if marker < 0:
+        return None
+    base = name[:marker]
+    tail = name[marker + len(SET_ASIDE_SUFFIX):]
+    if tail == "":
+        return base, 1
+    if tail.startswith("-") and tail[1:].isascii() and tail[1:].isdigit():
+        return base, int(tail[1:])
+    return None
+
+
+def prune_set_asides(target_root: Path | None = None) -> list[str]:
+    """Keep the newest :data:`SET_ASIDE_KEEP` copies of each name; remove the older ones.
+
+    Runs on every :func:`migrate_into_global` call, not only when something moved: the
+    copies pile up on hosts where nothing is left at the top level to migrate, and a
+    cleanup that waits for a move never runs on the host that needs it.
+    """
+    root = global_dir() if target_root is None else Path(target_root)
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return []
+    families: dict[str, list[tuple[int, Path]]] = {}
+    for entry in entries:
+        parsed = _set_aside_family(entry.name)
+        if parsed is None:
+            continue
+        base, generation = parsed
+        families.setdefault(base, []).append((generation, entry))
+    removed: list[str] = []
+    for base, copies in families.items():
+        if len(copies) <= SET_ASIDE_KEEP:
+            continue
+        copies.sort(key=lambda pair: (pair[0], pair[1].name))
+        for _generation, path in copies[: len(copies) - SET_ASIDE_KEEP]:
+            try:
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+            except OSError:
+                logger.warning("could not remove the superseded set-aside %s", path,
+                               exc_info=True)
+                continue
+            removed.append(path.name)
+            logger.info("removed the superseded set-aside %s (keeping the newest of %s)",
+                        path.name, base)
+    return removed
+
 
 def _free_name(target_root: Path, name: str) -> Path:
     """A path under ``target_root`` that nothing occupies yet, for a set-aside entry."""
@@ -235,9 +299,11 @@ def migrate_into_global(root: Path | None = None) -> list[str]:
     way puts back what this call moved — a half-migrated root would leave some readers
     on the old path and some on the new, which is worse than an unmigrated one.
 
-    Nothing is deleted and nothing is overwritten: a name already taken in ``global/``
-    has its newcomer set aside beside it (:data:`SET_ASIDE_SUFFIX`) rather than replacing
-    a file with a directory.
+    Nothing is overwritten: a name already taken in ``global/`` has its newcomer set aside
+    beside it (:data:`SET_ASIDE_SUFFIX`) rather than replacing a file with a directory.
+    The set-aside copies are bounded — :func:`prune_set_asides` keeps the newest
+    :data:`SET_ASIDE_KEEP` of each name — because a host that recreates a tree at the top
+    level on every run would otherwise hold one copy per run.
 
     The agent register's rows travel with the trees they name
     (:func:`_carry_register_rows`): a row stores the verbatim directory a session runs
@@ -260,6 +326,7 @@ def migrate_into_global(root: Path | None = None) -> list[str]:
         # everything left to repair.
         reconcile_register_paths(base)
         _repair_host_anchor(root)
+        prune_set_asides(base / GLOBAL_DIRNAME)
         return []
     (base / GLOBAL_DIRNAME).mkdir(parents=True, exist_ok=True)
     done: list[tuple[Path, Path]] = []
@@ -281,6 +348,7 @@ def migrate_into_global(root: Path | None = None) -> list[str]:
     _carry_register_rows(base, done)
     reconcile_register_paths(base)
     _repair_host_anchor(root)
+    prune_set_asides(base / GLOBAL_DIRNAME)
     return [source.name for source, _target in done]
 
 

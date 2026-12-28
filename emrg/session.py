@@ -36,7 +36,11 @@ from emrg.tools.base import non_regular_kind
 logger = logging.getLogger(__name__)
 
 # ── llm.jsonl rotation ────────────────────────────────────────
-_LLM_LOG_MAX_BYTES = 50 * 1024 * 1024  # 50 MB
+#: 8 MB, not 50: this file is the raw request/response log a host reads when a round went
+#: wrong, and one session holding 50 MB × 3 generations × every session is what put
+#: 1.2 GB of logs on the development host (measured 2026-12-28, 34 files). A generation of
+#: 8 MB still holds the last rounds in full.
+_LLM_LOG_MAX_BYTES = 8 * 1024 * 1024  # 8 MB
 _LLM_LOG_BACKUP_COUNT = 2
 
 #: How many prompts a session's input history keeps (issue #2349). Recall is a list walked
@@ -1163,8 +1167,8 @@ class Session:
     def append_llm(self, record: dict) -> None:
         """Append an LLM request/response record to llm.jsonl.
 
-        Automatically rotates the file when it exceeds 50 MB, keeping
-        up to 2 backup files (llm.jsonl.1, llm.jsonl.2).
+        Automatically rotates the file when it exceeds ``_LLM_LOG_MAX_BYTES``, keeping
+        up to ``_LLM_LOG_BACKUP_COUNT`` backup files (llm.jsonl.1, llm.jsonl.2).
         """
         if "timestamp" not in record:
             record["timestamp"] = datetime.now().isoformat()
