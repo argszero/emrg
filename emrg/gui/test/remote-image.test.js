@@ -86,6 +86,8 @@ test("save：字节发给那台 daemon，本机写一份副本，返回副本路
   assert.equal(saved.path, cachedPathFor(cacheRoot, REMOTE_PATH));
   assert.notEqual(saved.path, REMOTE_PATH);
   assert.equal(saved.mime, "image/png");
+  // id 是那台机器上文件名的 stem：占位符带上它才指得回那台机器 images/ 下那份文件
+  assert.equal(saved.id, "shot_ab12cd34");
   // 副本真的写了，字节与粘贴的那份一致
   assert.deepEqual(fs.readFileSync(saved.path), bytes);
   // 界面把它递回来时，记录里写的是那台机器的路径

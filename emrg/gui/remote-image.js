@@ -126,7 +126,7 @@ function createRemoteImages({ cacheRoot, exists = fs.existsSync, logger = consol
   /**
    * 把粘贴的图片存进会话所在的那台机器，返回本机可显示的那份副本的路径。
    *
-   * @returns {Promise<{path: string, mime: string}>}
+   * @returns {Promise<{path: string, mime: string, id: string|undefined}>}
    */
   async function save({ sessionId, data, label, mime, sendCommand }) {
     const frame = await sendCommand("save_image", { session_id: sessionId, data, label, mime });
@@ -137,7 +137,15 @@ function createRemoteImages({ cacheRoot, exists = fs.existsSync, logger = consol
     // 那台机器存下的就是这份字节，客户端手里本来就有——不必再取一趟。
     if (!exists(local)) writeCache(local, data);
     mark(local, frame.path);
-    return { path: local, mime: typeof frame.mime === "string" && frame.mime ? frame.mime : mime };
+    // id = 那台机器上文件名的 stem：占位符带上它，正文里那句 `[📷 …]` 才指得回那台
+    // 机器 `images/` 下的那份文件（宿主 2026-12-28T16:36）。
+    const base = String(frame.path).split(/[\\/]/).pop() || "";
+    const id = base.replace(/\.[A-Za-z0-9]{1,8}$/, "");
+    return {
+      path: local,
+      mime: typeof frame.mime === "string" && frame.mime ? frame.mime : mime,
+      id: id || undefined,
+    };
   }
 
   /** 本机缓存里的那份副本（上一次已经取回来的路径）——不必再去那台机器问一次。 */

@@ -3024,7 +3024,7 @@ async def interactive(init_auto_evolve: bool = False, console=None):
                         tmp_path.rename(final_path)
                     else:
                         tmp_path.unlink()
-                    placeholder = f"[📷 {label or f'Image {counter}'}]"
+                    placeholder = f"[📷 {safe_label}_{h}]"
                     _pending_images.append({
                         "path": str(final_path),
                         "label": placeholder,
@@ -3739,7 +3739,7 @@ async def interactive(init_auto_evolve: bool = False, console=None):
                                         tmp_path.rename(final_path)
                                     else:
                                         tmp_path.unlink()
-                                    placeholder = f"[📷 {label or f'Image {counter}'}]"
+                                    placeholder = f"[📷 {safe_label}_{h}]"
                                     inp.text = inp.text[:pos] + placeholder + inp.text[pos+6:]
                                     # Adjust cursor if it was after the replaced token
                                     if inp.cursor > pos:

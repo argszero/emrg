@@ -1242,6 +1242,70 @@ describe("Composer — 任意文件附件（issue #2920 要求 4）", () => {
   });
 });
 
+// 宿主 2026-12-28T16:36：贴图要能用一个 id 找到那份文件；切走会话再切回，图不能丢。
+describe("Composer — 占位符带 id、切会话不丢图（宿主 2026-12-28T16:36）", () => {
+  it("落盘答回的 id 进正文占位符：`[📷 image_039d5272]` 指得回 images/ 下那份文件", async () => {
+    const store = createTranscriptStore();
+    const sent: SendOptions[] = [];
+    const saveImage = vi.fn(async (_p: SaveImagePayload) => ({
+      path: "/tmp/images/image_039d5272.png",
+      mime: "image/png",
+      id: "image_039d5272",
+    }));
+    const s = setup(store, {
+      saveImage,
+      sendMessage: async (o) => {
+        sent.push(o);
+        return { requestId: o.requestId };
+      },
+    });
+
+    s.paste(makeCarrier({ files: [pngFile()], types: ["Files"] }));
+
+    await waitFor(() => expect(s.value()).toBe("[📷 image_039d5272]"));
+    s.press("Enter");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].images).toEqual([
+      {
+        path: "/tmp/images/image_039d5272.png",
+        label: "[📷 image_039d5272]",
+        mime: "image/png",
+        position: 0,
+      },
+    ]);
+  });
+
+  it("贴图后切到别的会话再切回，登记跟着草稿回来，发送仍带 images", async () => {
+    const store = createTranscriptStore();
+    const sent: SendOptions[] = [];
+    const saveImage = vi.fn(async (_p: SaveImagePayload) => ({
+      path: "/tmp/images/image_039d5272.png",
+      mime: "image/png",
+      id: "image_039d5272",
+    }));
+    const s = setup(store, {
+      saveImage,
+      sendMessage: async (o) => {
+        sent.push(o);
+        return { requestId: o.requestId };
+      },
+    });
+
+    s.paste(makeCarrier({ files: [pngFile()], types: ["Files"] }));
+    await waitFor(() => expect(s.value()).toBe("[📷 image_039d5272]"));
+
+    s.rerenderWith({ sid: "s2" });
+    await waitFor(() => expect(s.value()).toBe(""));
+    s.rerenderWith({ sid: "s1" });
+    await waitFor(() => expect(s.value()).toBe("[📷 image_039d5272]"));
+
+    s.press("Enter");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].images).toHaveLength(1);
+    expect(sent[0].images?.[0]?.label).toBe("[📷 image_039d5272]");
+  });
+});
+
 describe("Composer — 附件随消息发出（issue #2920 要求 3/4）", () => {
   it("图片：随消息下发的 images 带 path/label/mime/position（daemon 按 position 切块）", async () => {
     const store = createTranscriptStore();

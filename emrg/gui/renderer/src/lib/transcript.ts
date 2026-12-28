@@ -187,6 +187,23 @@ export type TranscriptEntry =
   | ToolRowEntry
   | ToolGroupEntry;
 
+/**
+ * 一条正文挂着的附件（`ImageAttach` / `PendingAttachment` 的共同形状）。store 只按 sid
+ * 存着它，不解释里面是什么。
+ */
+export interface ComposerAttachment {
+  path: string;
+  label: string;
+  position?: number;
+  mime?: string;
+}
+
+/** 一条正文的附件登记：图片与文件各一份（对应 TUI 的 `_pending_images` 与文件标记）。 */
+export interface ComposerAttachments {
+  images: ComposerAttachment[];
+  files: ComposerAttachment[];
+}
+
 /** 单会话状态桶（P3：每 sid 一份） */
 export interface SessionTranscript {
   sid: string | null;
@@ -197,6 +214,11 @@ export interface SessionTranscript {
   inbox: InboxItem[];
   /** 输入框草稿（rant 2026-09-01T20:28:31：按 sid 隔离，切视图/切会话不丢） */
   draft: string;
+  /**
+   * 这条正文的附件登记（宿主 2026-12-28T16:36）：与草稿同一个键、同一条生命周期——
+   * 切走再切回时，正文回来了，图也得跟着回来。
+   */
+  attachments: ComposerAttachments;
   /** rid → entries 下标（助手条目映射；done 后删除，迟到 delta 由 doneRids 拦截） */
   groupIndex: Map<string, number>;
   /** callId → { entry: 条目下标, row: 组内行号（独立行 = null） } */
@@ -351,6 +373,13 @@ export interface TranscriptStore {
   /** 输入框草稿读写（rant 2026-09-01T20:28:31：按 sid 隔离，切视图/切会话不丢） */
   getComposerDraft(sid?: string | null): string;
   setComposerDraft(text: string, sid?: string | null): void;
+  /**
+   * 输入框附件登记（宿主 2026-12-28T16:36：贴好的图切走会话再切回就没了，发送时
+   * `images=0` 而正文里还留着 `[📷 …]`）。与草稿同键，走自己的通道：读它的只有
+   * Composer 自己。
+   */
+  getComposerAttachments(sid?: string | null): ComposerAttachments;
+  setComposerAttachments(items: ComposerAttachments, sid?: string | null): void;
   toggleRowOutput(sid: string | null, callId: string): void;
   expandRowContent(sid: string | null, callId: string): void;
   toggleGroup(sid: string | null, entryIndex: number): void;
@@ -507,6 +536,7 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
         loadBar: null,
         inbox: [],
         draft: "",
+        attachments: { images: [], files: [] },
         groupIndex: new Map(),
         toolRowIndex: new Map(),
         doneRids: new Set(),
@@ -865,6 +895,7 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
     getLoadBar: (sid) => st(sid).loadBar,
     getPrepends: (sid) => st(sid).prepends,
     getComposerDraft: (sid) => st(sid).draft,
+    getComposerAttachments: (sid) => st(sid).attachments,
     handleDelta,
     handleDone,
     handleToolStart,
@@ -1040,6 +1071,11 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
       mutateDraft(() => {
         st(sid).draft = text;
       });
+    },
+    setComposerAttachments: (items, sid) => {
+      // 与草稿同键，但不进通知通道：读这份登记的是 Composer 自己，它手上就是这份 state
+      const s = st(sid);
+      s.attachments = { images: items.images, files: items.files };
     },
     toggleRowOutput: (sid, callId) => {
       mutate(() => {

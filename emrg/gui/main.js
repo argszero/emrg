@@ -730,7 +730,10 @@ function main() {
       const finalPath = path.join(imagesDir, filename);
       if (!fs.existsSync(finalPath)) fs.writeFileSync(finalPath, buf); // 同名去重
       logger.info(`[gui:saveImage] sid=${sessionId} ${filename} (${buf.length} bytes)`);
-      return { path: finalPath, mime: `image/${mm[1].toLowerCase()}` };
+      // `id` = 文件名去掉扩展名，就是能找到这张图的那串字（宿主 2026-12-28T16:36：
+      // 「生成唯一的id能找到这个图片」）。渲染层把它放进正文占位符，消息里那个
+      // `[📷 image_039d5272]` 于是自己指得回会话 `images/` 下的那份文件。
+      return { path: finalPath, mime: `image/${mm[1].toLowerCase()}`, id: `${safeLabel}_${h}` };
     });
 
     // 任意文件附件（issue #2920）：与 `emrg:saveImage` 同一条落盘路径、同一套命名与去重，

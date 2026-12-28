@@ -64,6 +64,8 @@ export interface SaveImagePayload {
 export interface SaveImageResult {
   path: string;
   mime?: string;
+  /** 落盘文件名的 stem（`image_039d5272`）：进正文占位符，于是那条 `[📷 …]` 指得回文件 */
+  id?: string;
 }
 /** emrg:saveFile 入参（issue #2920：任意文件，保留原名以便认得出来） */
 export interface SaveFilePayload {
@@ -563,6 +565,13 @@ export function Composer({
   useEffect(() => {
     const d = storeRef.current.getComposerDraft(sidRef.current);
     if (d) applyText(d);
+    // 附件登记与草稿同一条生命周期（宿主 2026-12-28T16:36）：正文回来了，图也得回来
+    const att = storeRef.current.getComposerAttachments(sidRef.current);
+    if (att.images.length || att.files.length) {
+      pendingRef.current = att.images;
+      setPending(att.images);
+      filesPendingRef.current = att.files;
+    }
     // 只在挂载时读一次：之后输入框的实时内容属于宿主，不是受控值
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -572,7 +581,13 @@ export function Composer({
   useEffect(() => {
     const prev = prevSidRef.current;
     if (prev === sid) return;
-    if (prev != null) storeRef.current.setComposerDraft(textRef.current, prev);
+    if (prev != null) {
+      storeRef.current.setComposerDraft(textRef.current, prev);
+      storeRef.current.setComposerAttachments(
+        { images: pendingRef.current, files: filesPendingRef.current },
+        prev,
+      );
+    }
     const d = sid != null ? storeRef.current.getComposerDraft(sid) : "";
     applyText(d ?? "");
     prevSidRef.current = sid;
@@ -580,11 +595,13 @@ export function Composer({
     // 否则在新会话里按 ↓ 会把上一个会话的草稿塞进来。
     historyIndexRef.current = -1;
     historySavedRef.current = "";
-    // 会话切换：pending 图片属旧会话输入（TUI 语义——占位符即图的生命周期），丢弃
-    pendingRef.current = [];
-    setPending([]);
-    // 文件同理（issue #3111）：记录的标记属旧会话的正文，换会话即不再成立
-    filesPendingRef.current = [];
+    // 附件登记与草稿一起换（宿主 2026-12-28T16:36：切走再切回，正文里的 `[📷 …]`
+    // 回来了、登记却被清空，发送时 `images=0` 而正文里还留着那行字）。旧会话那份上面
+    // 已随草稿存下，这里载入新会话自己的那一份——不再丢弃。
+    const att = sid != null ? storeRef.current.getComposerAttachments(sid) : null;
+    pendingRef.current = att ? att.images : [];
+    setPending(pendingRef.current);
+    filesPendingRef.current = att ? att.files : [];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sid, store]);
 
@@ -756,12 +773,20 @@ export function Composer({
         refuse("composer.imageReasonSave", { msg: String((err as Error)?.message ?? err) });
         continue;
       }
-      const placeholder = imagePlaceholder(display);
+      // 占位符带上落盘文件的名字（宿主 2026-12-28T16:36：粘贴生成一个能找到这张图的
+      // id）：main 答回的 `id` 就是文件名去掉扩展名，正文里那句 `[📷 image_039d5272]`
+      // 因此指得回会话 `images/` 下的那一份。答不回 id 的老桥退回显示名。
+      const placeholder = imagePlaceholder(res.id || display);
       // 不补换行（issue #3111）：标记自带中括号边界，`[📷 a][📷 b]` 连着写也分得开，
       // 所以一次附两张图就是一行里两个标记，光标停在最后一个之后，可以直接接着打字。
       at = insertRaw(placeholder, at);
       pendingRef.current = [...pendingRef.current, { path: res.path, label: placeholder, mime: res.mime || mime }];
       setPending(pendingRef.current);
+      // 写穿到 store（与草稿同一把键）：切会话、组件卸载都跟着正文走
+      storeRef.current.setComposerAttachments(
+        { images: pendingRef.current, files: filesPendingRef.current },
+        currentSid,
+      );
       logRef.current("info", `[composer:attach] image ${res.path}`);
     }
     return at;
@@ -812,6 +837,10 @@ export function Composer({
       const marker = filePlaceholder(file.name || "file");
       at = insertRaw(marker, at);
       filesPendingRef.current = [...filesPendingRef.current, { path: res.path, label: marker }];
+      storeRef.current.setComposerAttachments(
+        { images: pendingRef.current, files: filesPendingRef.current },
+        currentSid,
+      );
     }
     return at;
   }
@@ -952,6 +981,15 @@ export function Composer({
     // 图片收敛（TUI 同语义）：占位符仍在文本中的保留（删了占位符即弃图）；
     // position = 标记在最终正文中的字符偏移（daemon 按 position 切块）
     const images = resolveSendImages(pendingRef.current, sentText);
+    // 正文里还在、登记里却没有的标记：说一句再发（宿主 2026-12-28T16:36 报的形态就是
+    // 静默地只发了文字，日志 `images=0`，模型一个图片块都没收到）。
+    const markers = sentText.match(/\[📷 [^\]\n]*\]/g) ?? [];
+    if (markers.length > images.length) {
+      logRef.current(
+        "warn",
+        `[composer:send] ${markers.length - images.length} image marker(s) have no attachment: ${markers.join(" ")}`,
+      );
+    }
     const parsed = parseInput(value);
     if (parsed.type !== "message") {
       // 指令：清输入 + 关菜单 + 路由（vanilla rant 19:44 P1：/ 开头不进 sendMessage）
@@ -1013,6 +1051,7 @@ export function Composer({
       pendingRef.current = [];
       setPending([]);
       filesPendingRef.current = [];
+      storeRef.current.setComposerAttachments({ images: [], files: [] }, targetSid);
       // 召回列表跟上这一条（issue #2349 part 2/2）：daemon 刚接受了它，所以它的文件
       // 现在以这段文字结尾。只报**成功**的发送——失败时 daemon 什么都没收下，也就
       // 没有可翻回来的东西；列表的权威副本仍是 daemon 的，下次会话切换整份替换。
