@@ -4,6 +4,7 @@ import { SettingsPanel } from "./SettingsPanel";
 import { I18nProvider } from "../lib/i18n";
 import { EN_DICT } from "../lib/i18n-dicts";
 import * as i18n from "../lib/i18n";
+import componentsCss from "../../css/components.css?raw";
 
 /**
  * SettingsPanel.test.tsx — Batch 5 slice 6：设置面板接线测试。
@@ -897,6 +898,31 @@ describe("SettingsPanel — version reading (issue #3212)", () => {
     fireEvent.click(screen.getByTestId("settings-tab-about"));
     expect(screen.getByTestId("settings-check-update").className).toContain("btn");
     expect(screen.getByTestId("settings-restart-daemon").className).toContain("btn");
+  });
+
+  it("the bare .btn rule draws a surface — background, border and text colour (host, 2026-12-28)", () => {
+    // 宿主 2026-12-28 第二次说这两个按钮像纯文字。2026-12-16 那轮只给它们加了 `btn` 类，
+    // 而 `base.css` 的 `button` 重置清掉了 border/background/color，`.btn` 只写布局，
+    // 填充全靠修饰符 ⇒ 裸 `.btn` 渲染成带内边距的文字，className 断言看不见这一点。
+    setup({}, { version: "0.3.78" });
+    fireEvent.click(screen.getByTestId("settings-tab-about"));
+    expect(screen.getByTestId("settings-check-update").className).toBe("btn");
+    expect(screen.getByTestId("settings-restart-daemon").className).toBe("btn");
+
+    // 取一条规则的声明块；找不到选择器时先红，不会返回空串让下面三条白过
+    const ruleBlock = (selector: string): string => {
+      const at = componentsCss.indexOf(`\n${selector} {`);
+      expect(at, `${selector} 在 components.css 里找不到`).toBeGreaterThan(-1);
+      const start = componentsCss.indexOf("{", at) + 1;
+      return componentsCss.slice(start, componentsCss.indexOf("}", start));
+    };
+
+    const surface = ruleBlock(".btn");
+    expect(surface).toMatch(/(?:^|[\s;])background:/);
+    expect(surface).toMatch(/(?:^|[\s;])border:/);
+    expect(surface).toMatch(/(?:^|[\s;])color:/);
+    // 控制腿：提取器认不出选择器时会抛，不是返回空串
+    expect(() => ruleBlock(".btn-not-a-real-class")).toThrow();
   });
 
 });
