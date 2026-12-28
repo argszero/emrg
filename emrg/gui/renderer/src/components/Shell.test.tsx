@@ -1186,6 +1186,20 @@ describe("Shell (Batch 5 slice 3 chat wiring)", () => {
     await waitFor(() => expect(m.listTasks).toHaveBeenCalledTimes(2));
   });
 
+  it("任务行「Disable」→ taskUpdate 只带 name 与 enabled，不打开表单", async () => {
+    const m = mockEmrg();
+    render(wrapper(<Shell />));
+    await waitFor(() => expect(screen.getByTestId("composer")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("nav-tasks"));
+    await waitFor(() => expect(screen.getByTestId("task-row")).toBeInTheDocument());
+    fireEvent.click(screen.getByTitle("Disable"));
+    await waitFor(() => expect(m.taskUpdate).toHaveBeenCalledTimes(1));
+    // 只带这两项：daemon 对没带的字段不动，带整份表单等于把所有字段重写一遍
+    expect(m.taskUpdate.mock.calls[0][0]).toEqual({ name: "evo", enabled: false });
+    expect(screen.queryByTestId("task-form-dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(m.listTasks).toHaveBeenCalledTimes(2));
+  });
+
   it("Rant 面板「＋ New rant」→ 对话框 → 提交 → sendRant + 刷新列表", async () => {
     const m = mockEmrg();
     render(wrapper(<Shell />));

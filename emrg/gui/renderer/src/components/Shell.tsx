@@ -157,7 +157,7 @@ interface WorkspaceBridge {
   removeAgent(p: { name: string; path?: string }): Promise<{ ok?: boolean; error?: string; protected?: boolean }>;
   triggerTask(p: { name: string }): Promise<unknown>;
   taskCreate(p: TaskFormPayload): Promise<unknown>;
-  taskUpdate(p: TaskFormPayload): Promise<unknown>;
+  taskUpdate(p: Partial<TaskFormPayload> & { name: string }): Promise<unknown>;
   /**
    * 间隔下限（issue #2490）：daemon 的 `MIN_INTERVAL`，由 `tasks_list` 帧上报。
    * 渲染层不保留第二份数字 —— 拿不到就没有预检，由 daemon 权威校验。
@@ -767,6 +767,18 @@ export function Shell() {
     try {
       await b.taskDelete({ name: task.name });
       transcript.addSystemMessage(t("settings.taskDeleted"), activeSid);
+      await loadTasks();
+    } catch (e) {
+      transcript.addSystemMessage(t("app.tasksFailed", { msg: (e as Error)?.message ?? String(e) }), activeSid);
+    }
+  }
+
+  /** 任务行的启用/停用开关（宿主 2026-12-28）：只发 name 与 enabled，其余字段 daemon 不动。 */
+  async function toggleTaskEnabled(task: TaskRec) {
+    const b = wsBridge();
+    if (!b || !task.name) return;
+    try {
+      await b.taskUpdate({ name: task.name, enabled: task.enabled === false });
       await loadTasks();
     } catch (e) {
       transcript.addSystemMessage(t("app.tasksFailed", { msg: (e as Error)?.message ?? String(e) }), activeSid);
@@ -1714,6 +1726,7 @@ export function Shell() {
                 onOpenSessionTask={(task) => void openTaskSession(task)}
                 onEditTask={(task) => void openTaskForm(task)}
                 onDeleteTask={(task) => void deleteTask(task)}
+                onToggleTaskEnabled={(task) => void toggleTaskEnabled(task)}
                 onNewRant={() => void newRant()}
                 onDeleteRant={(r) => void deleteRant(r)}
                 renderer={mdRenderer}

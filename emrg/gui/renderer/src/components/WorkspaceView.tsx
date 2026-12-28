@@ -75,6 +75,8 @@ export interface WorkspaceViewProps {
   onTriggerTask?: (task: TaskRec) => void;
   onEditTask?: (task: TaskRec) => void;
   onDeleteTask?: (task: TaskRec) => void;
+  /** 任务行的启用/停用开关（宿主 2026-12-28）：一次点击，不走表单。 */
+  onToggleTaskEnabled?: (task: TaskRec) => void;
   /** 任务面板「打开会话」（vanilla #924：switchSession 到任务所属会话，无 session_id 时按钮禁用） */
   onOpenSessionTask?: (task: TaskRec) => void;
   onNewRant?: () => void;
@@ -116,6 +118,7 @@ export function WorkspaceView({
   onTriggerTask,
   onEditTask,
   onDeleteTask,
+  onToggleTaskEnabled,
   onOpenSessionTask,
   onNewRant,
   onDeleteRant,
@@ -299,6 +302,7 @@ export function WorkspaceView({
               onTrigger={onTriggerTask}
               onOpenSession={onOpenSessionTask}
               onEdit={onEditTask}
+              onToggleEnabled={onToggleTaskEnabled}
               renderDelete={(task) =>
                 onDeleteTask
                   ? deleteControl(`task:${task.name || ""}`, t("settings.taskDelete"), () =>
@@ -550,6 +554,7 @@ function TaskList({
   onTrigger,
   onOpenSession,
   onEdit,
+  onToggleEnabled,
   renderDelete,
 }: {
   tasks: TaskRec[];
@@ -557,6 +562,7 @@ function TaskList({
   onTrigger?: (task: TaskRec) => void;
   onOpenSession?: (task: TaskRec) => void;
   onEdit?: (task: TaskRec) => void;
+  onToggleEnabled?: (task: TaskRec) => void;
   renderDelete: (task: TaskRec) => React.ReactNode;
 }) {
   if (!tasks.length) {
@@ -590,6 +596,17 @@ function TaskList({
               ))}
             </div>
             <span className="task-actions">
+              {onToggleEnabled && (
+                <button
+                  type="button"
+                  className="model-action-btn"
+                  data-testid="task-toggle-enabled"
+                  title={task.enabled === false ? t("settings.taskEnable") : t("settings.taskDisable")}
+                  onClick={() => onToggleEnabled(task)}
+                >
+                  {task.enabled === false ? t("settings.taskEnable") : t("settings.taskDisable")}
+                </button>
+              )}
               {onTrigger && (
                 <button
                   type="button"

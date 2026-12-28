@@ -134,7 +134,7 @@ describe("WorkspaceView", () => {
       task("evolve", { next_run_in_seconds: 83, session_id: "evolve", agent_path: "/proj/evolve" }),
       task("idle", {}),
     ];
-    setup({ activeView: "tasks", tasks, onTriggerTask: onTrigger, onOpenSessionTask: onOpenSession, onEditTask: onEdit, onDeleteTask: onDelete });
+    setup({ activeView: "tasks", tasks, onTriggerTask: onTrigger, onOpenSessionTask: onOpenSession, onEditTask: onEdit, onDeleteTask: onDelete, onToggleTaskEnabled: vi.fn() });
     expect(screen.getAllByTestId("task-row")).toHaveLength(3);
     const badges = screen.getAllByTestId("task-status-badge");
     expect(badges[0]).toHaveTextContent("运行中");
@@ -156,6 +156,7 @@ describe("WorkspaceView", () => {
     // 行内按钮顺序：触发 → 打开会话 → 编辑 → 删除
     const firstRowBtns = screen.getAllByTestId("task-row")[0].querySelectorAll(".model-action-btn");
     expect(Array.from(firstRowBtns).map((b) => b.getAttribute("title"))).toEqual([
+      "停用",
       "触发",
       "打开会话",
       "编辑",
@@ -170,6 +171,22 @@ describe("WorkspaceView", () => {
     expect(onDelete).not.toHaveBeenCalled();
     await userEvent.click(screen.getByTestId("row-delete-confirm"));
     expect(onDelete).toHaveBeenCalledWith(tasks[0]);
+  });
+
+  it("任务行一键启用/停用：按钮说下一步做什么，点击把这一行交回调用方", async () => {
+    const onToggle = vi.fn();
+    const paused = task("paused", { enabled: false });
+    const live = task("live", {});
+    setup({ activeView: "tasks", tasks: [paused, live], onToggleTaskEnabled: onToggle });
+    const rows = screen.getAllByTestId("task-row");
+    const toggleOf = (name: string) =>
+      rows
+        .find((r) => r.querySelector(".task-name")?.textContent === name)
+        ?.querySelector('[data-testid="task-toggle-enabled"]') as HTMLButtonElement;
+    expect(toggleOf("paused")).toHaveTextContent("启用");
+    expect(toggleOf("live")).toHaveTextContent("停用");
+    await userEvent.click(toggleOf("paused"));
+    expect(onToggle).toHaveBeenCalledWith(paused);
   });
 
   it("任务面板激活时每秒 tick：运行时长实时递增（vanilla taskPollTimer 行为）", async () => {
