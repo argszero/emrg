@@ -358,11 +358,6 @@ function VersionReading({
           </button>
         ) : null}
       </div>
-      {ready ? (
-        <div className="hint" data-testid="about-update-ready" style={{ marginTop: 6 }}>
-          {t("settings.updateReadyHint", { version: targetVersion })}
-        </div>
-      ) : null}
       {progress && logLines.length > 0 ? (
         <div className="hint" style={{ marginTop: 6 }}>
           <progress

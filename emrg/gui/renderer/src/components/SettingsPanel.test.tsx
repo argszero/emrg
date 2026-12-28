@@ -718,7 +718,8 @@ describe("SettingsPanel — version reading (issue #3212)", () => {
 
     await waitFor(() => expect(screen.getByTestId("settings-apply-update")).toBeTruthy());
     expect(screen.getByTestId("settings-apply-update").textContent).toContain("0.3.79");
-    expect(screen.getByTestId("about-update-ready").textContent).toContain("0.3.79");
+    // 宿主 2026-12-28：就绪态只有按钮和日志末行各说一次，不再有第三句 hint
+    expect(screen.queryByTestId("about-update-ready")).toBeNull();
     expect(screen.queryByTestId("settings-install-update")).toBeNull();
     // 宿主 2026-12-28：按钮叫「立即重启升级到 vX」，日志最后一行也要说清下一步点它
     expect(screen.getByTestId("settings-apply-update").textContent).toContain(
@@ -887,7 +888,6 @@ describe("SettingsPanel — version reading (issue #3212)", () => {
         "no SHA-256 published",
       ),
     );
-    expect(screen.queryByTestId("about-update-ready")).toBeNull();
     expect(screen.queryByTestId("settings-apply-update")).toBeNull();
     expect(screen.getByTestId("settings-install-update")).toBeTruthy();
   });
