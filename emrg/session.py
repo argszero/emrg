@@ -188,6 +188,11 @@ def records_since(records: list[dict], since: str) -> list[dict]:
     return kept
 
 
+#: The first line of a message another session delivered. ``_delivered_prompt``
+#: writes it and ``stamped_user_text`` reads it, so the two spell the header one way.
+DELIVERED_MARKER = "收到新消息"
+
+
 def stamped_user_text(content: object, timestamp: object) -> object:
     """A user message's text with the instant it was typed, as ``[2026-12-25 18:04] ``.
 
@@ -196,13 +201,14 @@ def stamped_user_text(content: object, timestamp: object) -> object:
     record's own ``content`` is untouched: the client's bubble still shows what was typed.
 
     Only a ``message`` record with role ``user`` is stamped, and a delivered message —
-    one whose text starts with the address line ``_delivered_prompt`` writes — is left
-    alone, because that line already names both its times. A record with no readable
-    timestamp is left alone too: a stamp that cannot be measured is not invented.
+    one whose text opens with ``DELIVERED_MARKER``, the block ``_delivered_prompt``
+    writes — is left alone, because that block already names both its times. A record
+    with no readable timestamp is left alone too: a stamp that cannot be measured is
+    not invented.
     """
     if not isinstance(content, str) or not content:
         return content
-    if content.startswith("[message from "):
+    if content.startswith(DELIVERED_MARKER):
         return content
     at = _parse_instant(timestamp)
     if at is None:

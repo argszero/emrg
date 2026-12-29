@@ -193,9 +193,14 @@
 <details id="s5">
 <summary><span class="n">05</span>每条消息带两个时间，迟到的补发由两个时间看出来</summary>
 <section>
-<p>会话之间送到的消息，模型读到的第一行给出发送时间与投递时间；宿主在本会话里打的字，正文前面多一个方括号时间。</p>
+<p>会话之间送到的消息，模型读到的是一段带标签的抬头：<code>sender</code> 一行是发件会话地址里的 JSON，base64 解开后原样不改（四个字段 user_id、mid、aid、sid，宿主的地址只有 user_id）；<code>sent</code> 一行给出原定时刻与投递时刻，正文在 <code>body:</code> 后面的空行之后。宿主在本会话里打的字，正文前面多一个方括号时间。</p>
 
-<pre><code>[message from &lt;发件会话地址&gt;, sent 2026-12-25 20:00, now 2026-12-26 09:05 — a different conversation, which cannot see this one]</code></pre>
+<pre><code>收到新消息 — a different conversation, which cannot see this one
+sender : {"user_id":"52026","mid":"m_261228_2242_e01e006a","aid":"a_261224_1003_9e27b730","sid":"emrg-task"}
+sent : 2026-12-25 20:00, now 2026-12-26 09:05
+body:
+
+早上好</code></pre>
 
 <table>
 <tr><th>时间</th><th>取值</th></tr>
@@ -203,13 +208,13 @@
 <tr><td><code>now</code></td><td>这一封被写进收件箱的时刻。</td></tr>
 </table>
 
-<p>两个时间在投递那一刻写定，跟着正文进历史，之后每一轮读到的都是同一行。迟到的补发不加别的字样：两个时间一比就知道。这行由 <code>_delivered_prompt</code>（<code>emrg/server/daemon.py:9632</code>）生成。</p>
+<p>两个时间在投递那一刻写定，跟着正文进历史，之后每一轮读到的都是同一段抬头。迟到的补发不加别的字样：两个时间一比就知道。这行由 <code>_delivered_prompt</code>（<code>emrg/server/daemon.py:9632</code>）生成。</p>
 
 <p>宿主在本会话打的字，模型读到的正文是：</p>
 
 <pre><code>[2026-12-25 18:04] 把那个按钮改成蓝色</code></pre>
 
-<p>时间取记录自己的 <code>timestamp</code>，也就是客户端显示消息时间用的同一个串。前缀加在 <code>records_to_messages</code>（<code>emrg/session.py:187</code>）里：只给 <code>type == "message"</code> 且 <code>role == "user"</code> 的记录加，正文已经以 <code>[message from </code> 开头的原样输出。记录的 <code>content</code> 不改，客户端的气泡还是原文。</p>
+<p>时间取记录自己的 <code>timestamp</code>，也就是客户端显示消息时间用的同一个串。前缀加在 <code>records_to_messages</code>（<code>emrg/session.py:187</code>）里：只给 <code>type == "message"</code> 且 <code>role == "user"</code> 的记录加，正文已经以 <code>收到新消息</code> 开头的原样输出。记录的 <code>content</code> 不改，客户端的气泡还是原文。</p>
 
 <p>每轮现算的钟不变，还是 <code>[context] Current time:</code> 那一行（<code>emrg/server/daemon.py:7109</code>）。消息行上的 <code>now</code> 是投递那一刻的读数，不会跟着时间走。</p>
 

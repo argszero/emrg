@@ -14,6 +14,7 @@ import pytest
 from tests.bounded_read import DEADLINE_SECONDS, within
 from emrg.memory import NotARegularFile
 from emrg.session import (
+    DELIVERED_MARKER,
     Session,
     _validate_tool_messages,
     generate_session_id,
@@ -2020,7 +2021,12 @@ class TestAUserMessageCarriesTheTimeItWasTyped:
 
     def test_a_delivered_message_keeps_the_line_it_arrived_with(self):
         """Another conversation's letter already names its own two times."""
-        delivered = "[message from s_src, sent 2026-12-25 20:00, now 2026-12-25 20:00 — a different conversation, which cannot see this one]\n\nhello"
+        delivered = (
+            f"{DELIVERED_MARKER} — a different conversation, which cannot see this one\n"
+            "sender : s_src\n"
+            "sent : 2026-12-25 20:00, now 2026-12-25 20:00\n"
+            "body:\n\nhello"
+        )
         records = [{
             "type": "message", "role": "user", "content": delivered,
             "timestamp": "2026-12-25T20:00:01",

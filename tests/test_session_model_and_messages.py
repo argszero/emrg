@@ -32,6 +32,7 @@ from __future__ import annotations
 from datetime import datetime
 
 import asyncio
+import base64
 import json
 import tempfile
 from pathlib import Path
@@ -43,7 +44,7 @@ from emrg.server import daemon as daemon_mod
 from emrg.server import inbox as inbox_store
 from emrg.server import model_scope
 from emrg.server.daemon import EmrgServer
-from emrg.session import Session
+from emrg.session import DELIVERED_MARKER, Session
 
 
 def _run(coro):
@@ -351,6 +352,13 @@ def test_the_resume_snapshot_of_an_inheriting_session_says_none(tmp_path, monkey
 # ── 5. delivery into another session ───────────────────────────────────────
 
 
+def _decoded(address: str) -> str:
+    """The payload an address carries, read here without the code under test."""
+    body = address[: -len("@emrg")]
+    padded = body + "=" * (-len(body) % 4)
+    return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+
+
 def test_a_delivered_message_runs_in_the_target_session(tmp_path, monkeypatch):
     server = _server(tmp_path, monkeypatch)
     _answer(server, "the target answered")
@@ -376,13 +384,18 @@ def test_a_delivered_message_runs_in_the_target_session(tmp_path, monkeypatch):
     assert user, f"the delivered message was never recorded in the target session: {records}"
     assert "what is the status?" in user[-1]["content"]
     sender = session_address("u_1", "m_1", aid, "s_source")
-    head = user[-1]["content"].split("\n\n", 1)[0]
-    assert head.startswith("[message from s_source (agent work), sent "), (
+    head, _, body = user[-1]["content"].partition("\n\n")
+    lines = head.splitlines()
+    assert lines[0] == (
+        f"{DELIVERED_MARKER} — a different conversation, which cannot see this one"
+    ), (
         "the target's model must be told this is another conversation's message, or "
         f"it answers a stranger as if it were its own host: {user[-1]['content']}"
     )
-    assert head.endswith(" — a different conversation, which cannot see this one]"), head
-    assert "what is the status?" in user[-1]["content"].split("\n\n", 1)[1]
+    assert lines[1] == f"sender : {_decoded(sender)}", head
+    assert lines[2].startswith("sent : 20") and ", now 20" in lines[2], head
+    assert lines[3] == "body:", head
+    assert body == "what is the status?", body
     assert server._last_assistant_text(started["session"]) == "the target answered"
 
 
@@ -446,10 +459,15 @@ def test_a_message_with_no_sender_claims_none(tmp_path, monkeypatch):
         "unknown session' is a claim with no evidence behind it"
     )
     marked = server._delivered_prompt("hi", "s_src")
-    head = marked.split("\n\n", 1)[0]
-    assert head.startswith("[message from s_src, sent "), marked
-    assert head.endswith(" — a different conversation, which cannot see this one]"), marked
-    assert marked.endswith("hi")
+    head, _, body = marked.partition("\n\n")
+    lines = head.splitlines()
+    assert lines[0] == (
+        f"{DELIVERED_MARKER} — a different conversation, which cannot see this one"
+    ), marked
+    assert lines[1] == "sender : s_src", marked
+    assert lines[2].startswith("sent : "), marked
+    assert lines[3] == "body:", marked
+    assert body == "hi", marked
 
 
 def test_a_delivered_message_dates_its_slot_and_its_arrival(tmp_path, monkeypatch):
@@ -461,13 +479,13 @@ def test_a_delivered_message_dates_its_slot_and_its_arrival(tmp_path, monkeypatc
     sent = datetime(2026, 12, 25, 20, 0)
     arrived = datetime(2026, 12, 26, 9, 5)
 
-    marked = _server(tmp_path, monkeypatch)._delivered_prompt(
-        "报告好了", "s_src", sent=sent, now=arrived,
-    )
+    marked = EmrgServer._delivered_prompt("报告好了", "s_src", sent=sent, now=arrived)
 
     assert marked == (
-        "[message from s_src, sent 2026-12-25 20:00, now 2026-12-26 09:05 — a different "
-        "conversation, which cannot see this one]\n\n报告好了"
+        f"{DELIVERED_MARKER} — a different conversation, which cannot see this one\n"
+        "sender : s_src\n"
+        "sent : 2026-12-25 20:00, now 2026-12-26 09:05\n"
+        "body:\n\n报告好了"
     ), marked
 
 

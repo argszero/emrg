@@ -51,23 +51,8 @@ class Address:
         return self.encode()
 
 
-def decode_address(text: str) -> Address:
-    """Parse one address, or raise :class:`AddressError` saying what is wrong."""
-    raw = str(text or "").strip()
-    if not isinstance(text, str) or not raw.endswith(SUFFIX):
-        raise AddressError(f"{text!r} is not an address: it does not end with {SUFFIX}")
-    body = raw[: -len(SUFFIX)]
-    if not body:
-        raise AddressError(f"{text!r} is not an address: nothing before {SUFFIX}")
-    padded = body + "=" * (-len(body) % 4)
-    try:
-        blob = base64.urlsafe_b64decode(padded.encode("ascii"))
-    except (binascii.Error, ValueError, UnicodeEncodeError) as exc:
-        raise AddressError(f"{text!r} is not an address: {exc}") from exc
-    try:
-        data = json.loads(blob.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise AddressError(f"{text!r} is not an address: {exc}") from exc
+def _from_payload(data, text: str) -> Address:
+    """One decoded payload, checked: the four keys, or the host's one."""
     if not isinstance(data, dict):
         raise AddressError(f"{text!r} is not an address: it holds {type(data).__name__}, not an object")
     known = ", ".join(SESSION_KEYS)
@@ -91,6 +76,54 @@ def decode_address(text: str) -> Address:
     return Address(
         user_id=user_id, mid=data["mid"], aid=data["aid"], sid=data["sid"],
     )
+
+
+def decode_address(text: str) -> Address:
+    """Parse one address, or raise :class:`AddressError` saying what is wrong.
+
+    The payload text an address carries — what ``address_text`` answers — is an
+    address too, so a reader can hand the decoded form straight back.
+    """
+    raw = str(text or "").strip()
+    if raw.startswith("{"):
+        try:
+            return _from_payload(json.loads(raw), text)
+        except ValueError as exc:
+            raise AddressError(f"{text!r} is not an address: {exc}") from exc
+    if not isinstance(text, str) or not raw.endswith(SUFFIX):
+        raise AddressError(f"{text!r} is not an address: it does not end with {SUFFIX}")
+    body = raw[: -len(SUFFIX)]
+    if not body:
+        raise AddressError(f"{text!r} is not an address: nothing before {SUFFIX}")
+    padded = body + "=" * (-len(body) % 4)
+    try:
+        blob = base64.urlsafe_b64decode(padded.encode("ascii"))
+    except (binascii.Error, ValueError, UnicodeEncodeError) as exc:
+        raise AddressError(f"{text!r} is not an address: {exc}") from exc
+    try:
+        data = json.loads(blob.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise AddressError(f"{text!r} is not an address: {exc}") from exc
+    return _from_payload(data, text)
+
+
+def address_text(text: str) -> str:
+    """The payload an address carries, decoded to text — or ``text`` unchanged.
+
+    A reader sees ``{"user_id":…,"mid":…,"aid":…,"sid":…}`` instead of the base64 blob.
+    The payload comes back exactly as the address holds it, never re-serialised, so no
+    field is dropped or reordered; :func:`decode_address` takes that text back.
+    """
+    raw = str(text or "").strip()
+    try:
+        decode_address(raw)
+    except AddressError:
+        return str(text or "")
+    if not raw.endswith(SUFFIX):
+        return raw
+    body = raw[: -len(SUFFIX)]
+    padded = body + "=" * (-len(body) % 4)
+    return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
 
 
 def session_address(user_id: str, mid: str, aid: str, sid: str) -> str:

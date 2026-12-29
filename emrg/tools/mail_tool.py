@@ -75,7 +75,8 @@ class SendMessageTool(_MailTool):
                         "type": "string",
                         "description": (
                             "The target session's address: base64 of "
-                            "{\"user_id\",\"mid\",\"aid\",\"sid\"} followed by @emrg."
+                            "{\"user_id\",\"mid\",\"aid\",\"sid\"} followed by @emrg; "
+                            "the decoded JSON text of an address names the same session."
                         ),
                     },
                     "message": {
@@ -126,7 +127,8 @@ class TouchSessionTool(_MailTool):
                         "type": "string",
                         "description": (
                             "The target session's address: base64 of "
-                            "{\"user_id\",\"mid\",\"aid\",\"sid\"} followed by @emrg."
+                            "{\"user_id\",\"mid\",\"aid\",\"sid\"} followed by @emrg; "
+                            "the decoded JSON text of an address names the same session."
                         ),
                     },
                     "wait_s": {
@@ -178,7 +180,8 @@ class RecallMessageTool(_MailTool):
                         "type": "string",
                         "description": (
                             "The target session's address: base64 of "
-                            "{\"user_id\",\"mid\",\"aid\",\"sid\"} followed by @emrg."
+                            "{\"user_id\",\"mid\",\"aid\",\"sid\"} followed by @emrg; "
+                            "the decoded JSON text of an address names the same session."
                         ),
                     },
                     "request_id": {

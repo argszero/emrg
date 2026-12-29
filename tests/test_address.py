@@ -23,6 +23,7 @@ from emrg.address import (
     SUFFIX,
     Address,
     AddressError,
+    address_text,
     decode_address,
     host_address,
     session_address,
@@ -171,3 +172,34 @@ def test_str_of_an_address_is_its_encoding():
     addr = Address(**FOUR)
 
     assert str(addr) == addr.encode() == session_address(**FOUR)
+
+
+# ── the payload text an address carries ──────────────────────────────────
+
+
+def _body(text: str) -> str:
+    """The JSON text an address's base64 holds, read independently of the code."""
+    payload = text[: -len(SUFFIX)]
+    padded = payload + "=" * (-len(payload) % 4)
+    return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+
+
+def test_address_text_is_the_payload_verbatim():
+    text = session_address(**FOUR)
+
+    assert address_text(text) == _body(text)
+    assert json.loads(address_text(text)) == FOUR
+
+
+def test_a_host_address_decodes_to_its_payload_too():
+    assert address_text(host_address("u_1")) == '{"user_id":"u_1"}'
+
+
+def test_a_string_that_is_no_address_comes_back_unchanged():
+    assert address_text("s_source") == "s_source"
+
+
+def test_the_decoded_text_addresses_the_session_again():
+    text = session_address(**FOUR)
+
+    assert decode_address(address_text(text)) == decode_address(text)

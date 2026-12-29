@@ -10,11 +10,12 @@ Four facts, each read off the inbox file and the target's history rather than of
   of the turn that holds the session;
 * `recall_message` takes back an unread letter, and a delivered one cannot be recalled.
 
-The delivered prompt carries the sender's address line
-(``[message from <address>, sent <slot>, now <arrival> — a different conversation,
-which cannot see this one]``): the target's model would otherwise read a stranger's
-text as its own host's words, and the two times are what make a late delivery read as
-late rather than as fresh.
+The delivered prompt opens with a block naming its sender and its two times
+(``收到新消息 — a different conversation, which cannot see this one`` / ``sender : {…}``
+/ ``sent : <slot>, now <arrival>`` / ``body:``): the target's model would otherwise read
+a stranger's text as its own host's words, and the two times are what make a late
+delivery read as late rather than as fresh. The ``sender`` line carries the sender's
+payload base64-decoded and unmodified.
 
 No daemon is started, stopped or restarted: the runners are called directly, the LLM is
 a stub, and the key file, the agent register and the session index live under `tmp_path`.
@@ -23,10 +24,13 @@ a stub, and the key file, the agent register and the session index live under `t
 from __future__ import annotations
 
 import asyncio
+import base64
 import re
 from pathlib import Path
 
-from emrg.address import decode_address, session_address
+from emrg.address import host_address, session_address
+
+from emrg.session import DELIVERED_MARKER
 from emrg.config import LlmConfig
 from emrg.server import daemon as daemon_mod
 from emrg.server import inbox as inbox_store
@@ -41,11 +45,20 @@ MID = "m_machine"
 CALLER = "s_caller"
 TARGET = "s_target"
 
+
+def _decoded(address: str) -> str:
+    """The payload an address carries, read here without the code under test."""
+    body = address[: -len("@emrg")]
+    padded = body + "=" * (-len(body) % 4)
+    return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+
 #: The address line, matched rather than spelled: the two times come off the clock.
 MARKER = re.compile(
-    r"^\[message from (?P<sender>.+?), sent \d{4}-\d{2}-\d{2} \d{2}:\d{2}, "
-    r"now \d{4}-\d{2}-\d{2} \d{2}:\d{2} — a different conversation, which cannot see "
-    r"this one\]$"
+    r"^" + re.escape(DELIVERED_MARKER)
+    + r" — a different conversation, which cannot see this one\n"
+    r"sender : (?P<sender>.+)\n"
+    r"sent : \d{4}-\d{2}-\d{2} \d{2}:\d{2}, now \d{4}-\d{2}-\d{2} \d{2}:\d{2}\n"
+    r"body:$"
 )
 
 
@@ -161,36 +174,37 @@ def test_the_stored_prompt_carries_the_senders_address_line(tmp_path, monkeypatc
         "the target's model would read a stranger's text as its own host's words: "
         f"{prompt!r}"
     )
-    assert match.group("sender") == "s_caller (agent work)", (
-        f"the line names {match.group('sender')} — the sender must stay readable: "
-        f"{prompt!r}"
+    assert match.group("sender") == _decoded(caller), (
+        f"the line must name the sender's four fields as the address holds them, and "
+        f"{match.group('sender')} is not that: {prompt!r}"
     )
 
 
-def test_the_answer_names_the_target_readably_and_takes_it_back(tmp_path, monkeypatch):
-    """The answer spells the target ``sid (agent name)``, and that spelling addresses
-    the session again — a reader can hand the line back without decoding anything."""
+def test_the_answer_prints_the_decoded_address_and_takes_it_back(tmp_path, monkeypatch):
+    """The answer spells the target's payload in full, and that text addresses the
+    session again — a reader can hand the line back without encoding anything."""
     server, _caller, target = _rig(tmp_path, monkeypatch)
 
     outcome = _send(server, target, tmp_path, message="hello there")
 
-    assert "Sent to s_target (agent work)." in outcome["text"], outcome["text"]
+    assert f"Sent to {_decoded(target)}." in outcome["text"], outcome["text"]
     assert target not in outcome["text"], (
         f"the answer still prints the base64 address: {outcome['text']!r}"
     )
-    again = _send(server, "s_target (agent work)", tmp_path, message="second")
+    again = _send(server, _decoded(target), tmp_path, message="second")
     assert "error" not in again, (
-        f"the label a delivered message prints is not an address again: {again}"
+        f"the text the answer prints is not an address again: {again}"
     )
     assert len(_rows(tmp_path)) == 2
 
 
-def test_a_label_of_another_machine_names_that_machine(tmp_path, monkeypatch):
-    server, _caller, target = _rig(tmp_path, monkeypatch)
-    aid = decode_address(target).aid
-    far = session_address(USER, "m_other_machine", aid, "s_far")
+def test_the_hosts_own_address_prints_its_payload_too():
+    """The host's address carries one key; the line names that key, not a summary."""
+    marked = EmrgServer._delivered_prompt("hi", host_address(USER))
 
-    assert server._address_label(far) == "s_far (agent work, machine m_other_machine)"
+    assert f'sender : {{"user_id":"{USER}"}}' in marked, (
+        f"the host's own address must print the payload it carries: {marked!r}"
+    )
 
 
 def test_a_second_send_is_a_second_row(tmp_path, monkeypatch):
@@ -233,7 +247,7 @@ def test_touch_session_marks_and_starts_a_turn_when_the_target_is_idle(
     assert user[-1]["request_id"] == letter["request_id"]
     head = user[-1]["content"].split("\n\n", 1)[0]
     match = MARKER.match(head)
-    assert match is not None and match.group("sender") == "s_caller (agent work)", (
+    assert match is not None and match.group("sender") == _decoded(caller), (
         "the delivered prompt does not name its sender: "
         f"{user[-1]['content']!r}"
     )

@@ -17,6 +17,7 @@ register and the session all live under ``tmp_path``.
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -29,12 +30,19 @@ from emrg.server import scheduled_messages as scheduled
 from emrg.server.agents import AgentRegistry
 from emrg.server.daemon import EmrgServer
 from emrg.server.remote_config import AuthRecord
-from emrg.session import Session, session_dir
+from emrg.session import DELIVERED_MARKER, Session, session_dir
 
 USER = "u_account"
 MID = "m_machine"
 CALLER = "s_caller"
 TARGET = "s_target"
+
+
+def _decoded(address: str) -> str:
+    """The payload an address carries, read here without the code under test."""
+    body = address[: -len("@emrg")]
+    padded = body + "=" * (-len(body) % 4)
+    return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
 
 TZ = timezone(timedelta(hours=8))
 
@@ -134,8 +142,10 @@ def test_a_due_moment_becomes_a_letter_and_the_record_is_gone(tmp_path, monkeypa
     ]
     assert user, f"the letter never reached the conversation: {_history(tmp_path)}"
     assert user[-1]["content"] == (
-        "[message from s_caller (agent work), sent 2026-12-26 07:00, now 2026-12-26 09:05 — a "
-        "different conversation, which cannot see this one]\n\n早上好"
+        f"{DELIVERED_MARKER} — a different conversation, which cannot see this one\n"
+        f"sender : {_decoded(caller)}\n"
+        "sent : 2026-12-26 07:00, now 2026-12-26 09:05\n"
+        "body:\n\n早上好"
     ), user[-1]["content"]
 
 
@@ -158,8 +168,10 @@ def test_a_late_delivery_names_the_slot_it_missed_and_the_moment_it_arrived(
         "the row's own timestamp is the moment the message was meant to be sent"
     )
     assert rows[0]["prompt"].split("\n\n", 1)[0] == (
-        "[message from s_caller (agent work), sent 2026-12-26 07:00, now 2026-12-26 09:05 — a "
-        "different conversation, which cannot see this one]"
+        f"{DELIVERED_MARKER} — a different conversation, which cannot see this one\n"
+        f"sender : {_decoded(caller)}\n"
+        "sent : 2026-12-26 07:00, now 2026-12-26 09:05\n"
+        "body:"
     ), rows[0]["prompt"]
 
 
