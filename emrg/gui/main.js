@@ -275,7 +275,8 @@ function main() {
   let lastAnnouncedRelease = null;
   let lastReleaseCheckAt = 0;
   let winUpgradeLaunched = false;
-  const RELEASE_CHECK_MS = 300_000;
+  // 宿主 2026-12-29：15 分钟问一次（原先 5 分钟）。daemon 侧缓存 300 秒，所以每问必出网。
+  const RELEASE_CHECK_MS = 900_000;
   // 这台机器上的界面能不能自己把新版本装上（宿主 2026-12-23）：三个平台的安装版都能 ——
   // Windows 解压安装树 zip、macOS 跑 pkg、Linux 换掉正在运行的 AppImage。源码模式没有可
   // 覆盖的安装目录，不该弹点得动的按钮。
