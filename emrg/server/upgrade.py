@@ -9,24 +9,65 @@ process downloads that release and applies it (`emrg/gui/main.js`).
 from __future__ import annotations
 
 import logging
+import re
 import time
+import xml.etree.ElementTree as ET
 from datetime import datetime
 from typing import Optional
+from urllib.parse import unquote
 
 import httpx
 
 logger = logging.getLogger(__name__)
 
 # ── Constants ──────────────────────────────────────────────────────────────
-# releases list (per_page=30, includes tag_name + published_at) — never the
-# /latest endpoint.
-RELEASES_URL = "https://api.github.com/repos/argszero/emrg/releases?per_page=30"
+# The repository's release feed: the same releases, served as Atom from github.com itself.
+#
+# Not api.github.com, and the reason is measured (host 2026-12-29 11:31: `检查更新失败`):
+# the API's unauthenticated budget is 60 requests an hour **per network**, shared with every
+# other program behind the same address, and this daemon's own 5-minute heartbeat spent 12 of
+# them. GitHub answered 403 `x-ratelimit-remaining: 0` while the repository page and this feed
+# answered 200 — a check that reads a budget it does not own reports "could not reach" about a
+# host that is perfectly reachable.
+RELEASES_FEED_URL = "https://github.com/argszero/emrg/releases.atom"
 CHECK_TIMEOUT_SECONDS = 10.0
-# How long an on-demand reading of the releases feed is reused before it is asked again
-# (issue #3212). The unauthenticated endpoint allows 60 requests an hour, and the reading
-# sits behind a button a host can press as often as they like — so the cache is not an
-# optimisation, it is what keeps the button from becoming the rate limit's cause.
+# How long an on-demand reading is reused before the feed is asked again (issue #3212). The
+# button can be pressed as often as a host likes and the GUI's heartbeat asks every 5 minutes,
+# so the cache is what makes those presses cost one request rather than one each.
 CHECK_CACHE_SECONDS = 300
+
+_ATOM = "{http://www.w3.org/2005/Atom}"
+_TAG_IN_HREF = re.compile(r"/releases/tag/([^/?#]+)")
+
+
+def _entries_of(feed: str) -> list:
+    """The feed's entries as `{tag_name, published_at}` — the shape the reading reasons over.
+
+    The tag is read from the entry's own link (`…/releases/tag/v0.4.68`) and never from its
+    title: GitHub fills the title with the release's *name* when it has one, which is a
+    sentence and not a tag. The time is the entry's `<updated>`, which for a release is its
+    publish instant — checked against the API's `published_at` for v0.4.64 and v0.4.68 on
+    2026-12-29, equal to the second.
+    """
+    try:
+        root = ET.fromstring(feed)
+    except ET.ParseError:
+        return []
+    out = []
+    for entry in root.findall(f"{_ATOM}entry"):
+        tag = ""
+        for link in entry.findall(f"{_ATOM}link"):
+            hit = _TAG_IN_HREF.search(link.get("href") or "")
+            if hit:
+                tag = unquote(hit.group(1))
+                break
+        if not tag:
+            continue
+        out.append({
+            "tag_name": tag,
+            "published_at": (entry.findtext(f"{_ATOM}updated") or "").strip(),
+        })
+    return out
 
 
 def parse_version(tag: str) -> tuple:
@@ -81,23 +122,19 @@ class UpgradeManager:
         self._latest_reading: Optional[dict] = None
 
     async def _fetch_releases(self) -> Optional[list]:
-        """The releases feed, or ``None`` for a reading that could not be taken.
+        """The feed's entries, or ``None`` for a reading that could not be taken.
 
-        Network failure, a non-200 and a body that is not a list are one answer here,
-        because every caller does the same thing with them: say nothing and ask again
-        when asked again.
+        Network failure and a non-200 are one answer here, because every caller does the
+        same thing with them: say nothing and ask again when asked again.
         """
         try:
             async with httpx.AsyncClient(
                 timeout=CHECK_TIMEOUT_SECONDS, follow_redirects=True
             ) as client:
-                resp = await client.get(RELEASES_URL)
+                resp = await client.get(RELEASES_FEED_URL)
                 if resp.status_code != 200:
                     return None
-                data = resp.json()
-                if not isinstance(data, list):
-                    return None
-                return data
+                return _entries_of(resp.text)
         except Exception:
             logger.debug("release reading: fetch failed", exc_info=True)
             return None
