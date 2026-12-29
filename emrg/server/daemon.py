@@ -3487,7 +3487,11 @@ class EmrgServer:
         if session:
             ctx["session"] = self._collect_history_data(session)
 
-        if resolve_prompt_language(getattr(self, "_gui_lang", "")) == "zh":
+        prompt_language = resolve_prompt_language(getattr(self, "_gui_lang", ""))
+        # The template asks the model to use one named language, and names it in that
+        # language: system.zh.j2 reads 「语言：中文」, system.j2 reads "Language: English".
+        ctx["language"] = "中文" if prompt_language == "zh" else "English"
+        if prompt_language == "zh":
             template = _get_jinja_env().get_template("system.zh.j2")
         else:
             template = _get_jinja_env().get_template("system.j2")

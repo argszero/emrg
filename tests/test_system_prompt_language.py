@@ -45,16 +45,16 @@ def test_both_templates_carry_the_same_template_variables() -> None:
 
 def test_the_english_template_tells_the_model_which_language_to_think_and_answer_in() -> None:
     text = EN.read_text(encoding="utf-8")
-    assert "**Language.**" in text
-    assert "Think and answer in the language of this prompt" in text
-    assert "literal" in text
+    assert "**Language**: {{ language }}" in text
+    assert "Always think and answer in this language" in text
+    assert "Never translate literally" in text
 
 
 def test_the_chinese_template_carries_the_same_language_instruction_in_chinese() -> None:
     text = ZH.read_text(encoding="utf-8")
-    assert "**语言。**" in text
-    assert "用这份提示词的语言思考和回答" in text
-    assert "直译" in text
+    assert "**语言**：{{ language }}" in text
+    assert "思考和回答都务必使用这个语言" in text
+    assert "禁止直译" in text
 
 
 def test_both_templates_render_through_the_daemon_environment() -> None:
@@ -67,6 +67,24 @@ def test_both_templates_render_through_the_daemon_environment() -> None:
     assert "## 写作" in zh
     assert "Outward-facing GitHub text is English" in en
     assert "对外发布的 GitHub 文字用英文" in zh
+
+
+def test_the_daemon_fills_in_the_language_the_template_names(tmp_path) -> None:
+    """`{{ language }}` comes from the same setting that picks the template, never empty."""
+    from emrg.server.daemon import EmrgServer  # noqa: PLC0415
+    from emrg.session import Session  # noqa: PLC0415
+
+    server = EmrgServer(LlmConfig(base_url="http://localhost", api_key="test"))
+    server._agents_log = tmp_path / "agents.yml"
+    session = Session.create_with_id("lang-name", tmp_path)
+
+    server._gui_lang = "zh"
+    zh = server._build_system_prompt(session)
+    assert "**语言**：中文。" in zh
+
+    server._gui_lang = "en"
+    en = server._build_system_prompt(session)
+    assert "**Language**: English." in en
 
 
 def test_the_explicit_setting_wins_over_the_system_language() -> None:
