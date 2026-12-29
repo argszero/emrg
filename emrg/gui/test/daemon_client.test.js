@@ -2609,3 +2609,35 @@ test("issue #3103：五条回包真的被等待它的调用方认领", async () 
     assert.strictEqual(got.type, frame.type, `${cmd} 等的是 ${frame.type}`);
   }
 });
+
+// ── `check_update` 的 error 是读数，不是这条命令失败（宿主 2026-12-29 11:31）──────
+//
+// `_resolvePending` 把任何带 `error` 的帧当作那条命令失败：daemon 答的
+// `{type:"check_update", ok:false, error:"could not reach the releases endpoint"}`
+// 于是让主进程的 await 抛出去，宿主在「版本」那一栏读到的是
+// `Error invoking remote method 'emrg:checkUpdate': Error: …` —— 原因那句话一个字也没到。
+// 对照的一臂是上面「两条不同类型同时在飞」那条：`files_list` 带 error 仍旧 reject。
+test("check_update 的 ok:false 兑现给调用方（宿主 2026-12-29）", async () => {
+  const client = new DaemonClient();
+  await connectClient(client);
+  const send = (obj) => currentMockWs.emit("message", Buffer.from(JSON.stringify(obj)));
+  const reading = client.sendCommandAndWait("check_update", {}, 2000);
+  await new Promise((r) => setTimeout(r, 10));
+  send({
+    type: "check_update",
+    ok: false,
+    error: "could not reach the releases endpoint",
+    tag: null,
+    version: null,
+    published_at: null,
+    checked_at: null,
+    cached: false,
+    is_newer: false,
+    compare_version: "0.4.64",
+  });
+  const frame = await reading;
+  assert.strictEqual(frame.ok, false, "读数本身到了，没有被当成异常");
+  assert.strictEqual(frame.error, "could not reach the releases endpoint");
+  assert.strictEqual(frame.compare_version, "0.4.64");
+  assert.strictEqual(client._pending.size, 0);
+});

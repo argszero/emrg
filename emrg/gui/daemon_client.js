@@ -186,6 +186,13 @@ function isSessionId(id) {
   return !id.includes("/") && !id.includes("\\") && !id.includes("\u0000");
 }
 
+// 应答帧自带 `error` 字段、但那是**读数**的命令：`check_update` 的 `ok:false` 加一句原因
+// 是页面要渲染的一行（main.js 的 `emrg:checkUpdate` 就是这么交给渲染层的），不是这条命令
+// 失败。把它按异常抛出，宿主在「版本」那一栏看到的就是 Electron 的
+// `Error invoking remote method 'emrg:checkUpdate': Error: …` —— 那句话本该显示在
+// 「检查失败：」后面（宿主 2026-12-29 的截图）。
+const READING_ANSWER_TYPES = new Set(["check_update"]);
+
 // G93：命令类型 → 响应帧类型映射（daemon 协议，daemon.py _process_message）
 const RESPONSE_TYPES = {
   list_sessions: "sessions_list",
@@ -1176,7 +1183,7 @@ class DaemonClient {
     // type the client either awaits or handles in its own branch, and none names a
     // command. A frame with no `type` (G103) still takes the oldest pending command, and
     // an error with nobody waiting returns false so it reaches its usual destination.
-    if (frame.error) {
+    if (frame.error && !READING_ANSWER_TYPES.has(frame.type)) {
       const queue = frame.type ? this._pending.get(frame.type) : null;
       const entry = frame.type ? queue && queue[0] : this._pendingFifo[0];
       if (entry) {
