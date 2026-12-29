@@ -52,14 +52,13 @@ MEMORY_HEADING = "## Memory"
 #: here: the four triggers; a measurement as knowledge; the three things an entry says; the look
 #: before the work; improving rather than duplicating; no exhortation; which store.
 LEARNED_TERMS = (
-    "What a round learned is worth an entry, and not only what it got wrong",
-    "a judgement that was wrong, a way of working that cost more than it had to, a better way that turned up, and a premise that turned out not to hold",
-    "A number measured once is knowledge",
-    "what is better or wrong instead, and how that is known",
-    "Look for a same-kind entry before starting a kind of work",
-    "improves the entry that already covers the subject rather than adding a second one beside it",
-    "Write the action and the criterion, never an exhortation",
-    "The store follows the reach",
+    "What a round learned is worth an entry, and wrong things should be recorded too",
+    "a judgement that was wrong, a way of working that cost more than it should have, a better way that turned up, a premise that turned out not to hold",
+    "Knowledge that was hard to get and will likely be used more than once",
+    "what is better or what was wrong, and how that is known",
+    "Before starting a kind of work, look for a related memory first",
+    "One entry per subject",
+    "Store it where it will be used",
 )
 
 #: The pair the group sits beside. A rewrite that absorbed learned knowledge into the correction

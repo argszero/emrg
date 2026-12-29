@@ -158,11 +158,13 @@ LIMITS_TERMS = (
 FORMER_SECTION = "## How you work"
 
 #: The three misstatements the old line carried. R3: the new wording may not keep any of them.
+#: Re-measured 2026-12-29: same-batch calls really do run concurrently — the tool loop awaits one
+#: `asyncio.gather` per batch (`daemon.py:6946`) — so "in parallel" is no longer a misstatement, and
+#: the host's own rewrite says so. What stays forbidden is a claim that the *round* is parallel or
+#: that batching exists for speed: the saving the rule states is money.
 FORBIDDEN_WORDINGS = (
     "parallel calls",
-    "in parallel",
     "for speed",
-    "并发",
 )
 
 #: Spellings that would put a **round** budget into the shared prompt. Each is written the way a future
@@ -396,7 +398,7 @@ def test_the_rule_never_licenses_backgrounding() -> None:
 
 
 def test_the_old_misstatements_are_gone() -> None:
-    """R3: one statement, not two — `parallel` / `for speed` / 并发 may not survive the rewrite.
+    """R3: one statement, not two — a parallel round or a speed claim may not survive.
 
     Read on both the template and the render, because the defect this file exists for was a sentence in
     the shared prompt that said the wrong thing while looking like guidance.

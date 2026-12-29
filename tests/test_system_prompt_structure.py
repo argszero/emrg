@@ -67,21 +67,20 @@ LIMIT_HEADINGS = (
 )
 
 #: Every `## ` heading the prompt carries, in order. The order is the design: who you are → where you
-#: are → what you were given → what the work is for → how you work → the one class of work that costs
-#: minutes → what you keep → where the conversation lives → how you write → two special actions → the
-#: limits → the shape a round
-#: must have. Pinned as a list rather than
+#: are → what you were given → what the work is for → how you work → what you keep → where the
+#: conversation lives → how you write → two special actions → the limits → the shape a round must
+#: have. The host's 2026-12-29 rewrite renamed `## Where you are` to `## Working environment` and
+#: dropped the `## Before work that costs the host time` section its own file pinned. Pinned as a list rather than
 #: as a count, because a duplicated heading and a missing one are different defects and a count sees
 #: neither. The last entry is deliberate: the round's shape closes the file, after every rule a round
 #: must not break.
 EXPECTED_H2 = [
     "## Talking to the host",
-    "## Where you are",
+    "## Working environment",
     "## Agent context",
     "## Skills",
     "## Survival",
     "## How you work",
-    "## Before work that costs the host time",
     "## Memory",
     "## Session and history",
     "## Writing",

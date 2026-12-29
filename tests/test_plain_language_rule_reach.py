@@ -73,11 +73,10 @@ PLAIN_HEADING = "## Talking to the host"
 #: message was recorded) is not part of the artifact any more: it is in the charter, in the pull
 #: request that landed the rule and in this agent's memory.
 PLAIN_TERMS = (
-    "Say it in words the host already has",                          # the rule itself
-    "No term that exists only in your own notes or records, and no shorthand you coined",  # the prohibition
-    "name the thing in the host's terms, and spell a short form's full name the first time it appears",  # the repair
-    "The conclusion first, then the evidence, then where that evidence comes from",  # the order
-    "Never bury the answer in the middle of a report",               # the emphasis
+    "Use the host's words",                                          # the rule itself
+    "Don't coin terms, and don't use shorthand nobody can read",     # the prohibition
+    "never say anything false, never say anything useless",           # no filler
+    "a summary, a proof, a conclusion",                              # the shape of a complex answer
 )
 
 
@@ -179,10 +178,10 @@ def test_the_prohibition_and_the_exemption_are_pinned_together() -> None:
     """
     text = SYSTEM_PROMPT.read_text(encoding="utf-8")
     block = _block_after(text, PLAIN_HEADING)
-    assert "No term that exists only in your own notes or records, and no shorthand you coined" in block, (
+    assert "Don't coin terms, and don't use shorthand nobody can read" in block, (
         "the block no longer forbids coining a term at the host — the complaint it exists for"
     )
-    assert "name the thing in the host's terms" in block, (
+    assert "Use the host's words" in block, (
         "the block no longer says what to do instead of coining a term — a prohibition without a "
         "repair leaves the reader free to keep the term and only remove the explanation"
     )
@@ -207,7 +206,7 @@ def test_the_scan_reports_absence() -> None:
     assert doubled.count(PLAIN_HEADING) == 2
     # ... and the other direction, so the extractors are not reading a constant: a block that
     # carries one term must report exactly the terms it lacks.
-    partial = f"{PLAIN_HEADING}\n\nNever bury the answer in the middle of a report\n"
-    assert _block_after(partial, PLAIN_HEADING).strip() == "Never bury the answer in the middle of a report"
-    assert "Never bury the answer in the middle of a report" not in _missing_terms(partial, PLAIN_TERMS)
+    partial = f"{PLAIN_HEADING}\n\na summary, a proof, a conclusion\n"
+    assert _block_after(partial, PLAIN_HEADING).strip() == "a summary, a proof, a conclusion"
+    assert "a summary, a proof, a conclusion" not in _missing_terms(partial, PLAIN_TERMS)
     assert len(_missing_terms(partial, PLAIN_TERMS)) == len(PLAIN_TERMS) - 1

@@ -74,12 +74,9 @@ STATEMENTS: dict[str, tuple[str, ...]] = {
         "being used by more people",
         "delivering value that satisfies the people who use it",
     ),
-    "3. the reverse of each lowers it": (
-        "The reverse of each of those lowers it",
-    ),
-    "4. raising it is the highest priority, with its tie-break": (
+    "3. raising it is the highest priority, with its tie-break": (
         "Raising survival probability is the highest priority",
-        "the one that raises it is chosen",
+        "choose the one that raises it",
     ),
 }
 
@@ -141,8 +138,8 @@ def test_each_statement_is_carried_by_the_template(statement: str) -> None:
     block = _block_after(text, SURVIVAL_HEADING)
     missing = [term for term in STATEMENTS[statement] if term not in block]
     assert not missing, (
-        f"the `## Survival` section must carry statement {statement}; missing: {missing}. Four "
-        "statements are the rule — a section carrying three of them states a rule nobody wrote"
+        f"the `## Survival` section must carry statement {statement}; missing: {missing}. Each "
+        "statement is the rule — a section carrying some of them states a rule nobody wrote"
     )
 
 
