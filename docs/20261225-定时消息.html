@@ -195,7 +195,7 @@
 <section>
 <p>会话之间送到的消息，模型读到的是一段带标签的抬头：<code>sender</code> 一行是发件会话地址里的 JSON，base64 解开后原样不改（四个字段 user_id、mid、aid、sid，宿主的地址只有 user_id）；<code>sent</code> 一行给出原定时刻与投递时刻，正文在 <code>body:</code> 后面的空行之后。宿主在本会话里打的字，正文前面多一个方括号时间。</p>
 
-<pre><code>收到新消息 — a different conversation, which cannot see this one
+<pre><code>收到新消息
 sender : {"user_id":"52026","mid":"m_261228_2242_e01e006a","aid":"a_261224_1003_9e27b730","sid":"emrg-task"}
 sent : 2026-12-25 20:00, now 2026-12-26 09:05
 body:

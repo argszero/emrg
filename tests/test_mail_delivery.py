@@ -11,8 +11,8 @@ Four facts, each read off the inbox file and the target's history rather than of
 * `recall_message` takes back an unread letter, and a delivered one cannot be recalled.
 
 The delivered prompt opens with a block naming its sender and its two times
-(``收到新消息 — a different conversation, which cannot see this one`` / ``sender : {…}``
-/ ``sent : <slot>, now <arrival>`` / ``body:``): the target's model would otherwise read
+(``收到新消息`` / ``sender : {…}`` / ``sent : <slot>, now <arrival>`` / ``body:``):
+the target's model would otherwise read
 a stranger's text as its own host's words, and the two times are what make a late
 delivery read as late rather than as fresh. The ``sender`` line carries the sender's
 payload base64-decoded and unmodified.
@@ -29,8 +29,6 @@ import re
 from pathlib import Path
 
 from emrg.address import host_address, session_address
-
-from emrg.session import DELIVERED_MARKER
 from emrg.config import LlmConfig
 from emrg.server import daemon as daemon_mod
 from emrg.server import inbox as inbox_store
@@ -38,7 +36,7 @@ from emrg.server import remote_config
 from emrg.server.agents import AgentRegistry
 from emrg.server.daemon import EmrgServer
 from emrg.server.remote_config import AuthRecord
-from emrg.session import Session, session_dir
+from emrg.session import DELIVERED_MARKER, Session, session_dir
 
 USER = "u_account"
 MID = "m_machine"
@@ -55,7 +53,7 @@ def _decoded(address: str) -> str:
 #: The address line, matched rather than spelled: the two times come off the clock.
 MARKER = re.compile(
     r"^" + re.escape(DELIVERED_MARKER)
-    + r" — a different conversation, which cannot see this one\n"
+    + r"\n"
     r"sender : (?P<sender>.+)\n"
     r"sent : \d{4}-\d{2}-\d{2} \d{2}:\d{2}, now \d{4}-\d{2}-\d{2} \d{2}:\d{2}\n"
     r"body:$"

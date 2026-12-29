@@ -142,7 +142,7 @@ def test_a_due_moment_becomes_a_letter_and_the_record_is_gone(tmp_path, monkeypa
     ]
     assert user, f"the letter never reached the conversation: {_history(tmp_path)}"
     assert user[-1]["content"] == (
-        f"{DELIVERED_MARKER} — a different conversation, which cannot see this one\n"
+        f"{DELIVERED_MARKER}\n"
         f"sender : {_decoded(caller)}\n"
         "sent : 2026-12-26 07:00, now 2026-12-26 09:05\n"
         "body:\n\n早上好"
@@ -168,7 +168,7 @@ def test_a_late_delivery_names_the_slot_it_missed_and_the_moment_it_arrived(
         "the row's own timestamp is the moment the message was meant to be sent"
     )
     assert rows[0]["prompt"].split("\n\n", 1)[0] == (
-        f"{DELIVERED_MARKER} — a different conversation, which cannot see this one\n"
+        f"{DELIVERED_MARKER}\n"
         f"sender : {_decoded(caller)}\n"
         "sent : 2026-12-26 07:00, now 2026-12-26 09:05\n"
         "body:"

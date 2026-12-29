@@ -9706,7 +9706,7 @@ class EmrgServer:
     ) -> str:
         """A delivered message, marked with the address it came from and two times.
 
-        The marker is one line, and it is there because the target's model would
+        The block opens with the marker and is there because the target's model would
         otherwise read a stranger's text as its own host's words — and answer it in
         a conversation that host is reading. An empty ``source`` is a caller that
         named none, and then nothing is claimed.
@@ -9726,7 +9726,7 @@ class EmrgServer:
         arrival = now or datetime.now().astimezone()
         slot = sent or arrival
         return (
-            f"{DELIVERED_MARKER} — a different conversation, which cannot see this one\n"
+            f"{DELIVERED_MARKER}\n"
             f"sender : {address_text(source)}\n"
             f"sent : {slot.strftime('%Y-%m-%d %H:%M')}, now {arrival.strftime('%Y-%m-%d %H:%M')}\n"
             "body:\n\n"

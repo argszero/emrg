@@ -2022,7 +2022,7 @@ class TestAUserMessageCarriesTheTimeItWasTyped:
     def test_a_delivered_message_keeps_the_line_it_arrived_with(self):
         """Another conversation's letter already names its own two times."""
         delivered = (
-            f"{DELIVERED_MARKER} — a different conversation, which cannot see this one\n"
+            f"{DELIVERED_MARKER}\n"
             "sender : s_src\n"
             "sent : 2026-12-25 20:00, now 2026-12-25 20:00\n"
             "body:\n\nhello"

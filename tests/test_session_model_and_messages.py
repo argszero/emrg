@@ -386,9 +386,7 @@ def test_a_delivered_message_runs_in_the_target_session(tmp_path, monkeypatch):
     sender = session_address("u_1", "m_1", aid, "s_source")
     head, _, body = user[-1]["content"].partition("\n\n")
     lines = head.splitlines()
-    assert lines[0] == (
-        f"{DELIVERED_MARKER} — a different conversation, which cannot see this one"
-    ), (
+    assert lines[0] == DELIVERED_MARKER, (
         "the target's model must be told this is another conversation's message, or "
         f"it answers a stranger as if it were its own host: {user[-1]['content']}"
     )
@@ -461,9 +459,7 @@ def test_a_message_with_no_sender_claims_none(tmp_path, monkeypatch):
     marked = server._delivered_prompt("hi", "s_src")
     head, _, body = marked.partition("\n\n")
     lines = head.splitlines()
-    assert lines[0] == (
-        f"{DELIVERED_MARKER} — a different conversation, which cannot see this one"
-    ), marked
+    assert lines[0] == DELIVERED_MARKER, marked
     assert lines[1] == "sender : s_src", marked
     assert lines[2].startswith("sent : "), marked
     assert lines[3] == "body:", marked
@@ -482,7 +478,7 @@ def test_a_delivered_message_dates_its_slot_and_its_arrival(tmp_path, monkeypatc
     marked = EmrgServer._delivered_prompt("报告好了", "s_src", sent=sent, now=arrived)
 
     assert marked == (
-        f"{DELIVERED_MARKER} — a different conversation, which cannot see this one\n"
+        f"{DELIVERED_MARKER}\n"
         "sender : s_src\n"
         "sent : 2026-12-25 20:00, now 2026-12-26 09:05\n"
         "body:\n\n报告好了"
