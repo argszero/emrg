@@ -5298,7 +5298,14 @@ def test_a_reply_cut_by_the_output_limit_continues_and_tells_the_model(tmp_path,
         if m.get("role") == "user" and "finish_reason=length" in str(m.get("content") or "")
     ]
     assert notes, "the model was not told that its previous attempt stopped at the limit"
-    assert "do not repeat" in notes[0]["content"], notes[0]["content"]
+    # Host, 2026-12-29: the note used to say only that the budget was spent, and a
+    # model whose cut round ran nothing read the host's instruction back as an
+    # accomplished fact. It now says what happened and what `length` means.
+    note = notes[0]["content"]
+    assert "no tool call" in note, note
+    assert "nothing the previous request asked for happened" in note, note
+    assert "finish_reason says why a reply ended" in note, note
+    assert "was cut off, not finished" in note, note
     assert not [f for f in frames if "error" in f], frames
     assert any(f.get("done") for f in frames)
     persisted = session._read_history()

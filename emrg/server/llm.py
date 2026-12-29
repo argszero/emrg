@@ -448,6 +448,20 @@ def length_continue_note(budget: int, wrote_text: bool) -> str:
     ended the turn in LENGTH_LIMIT_ERROR. So the note names the budget that was
     spent, and when no text came back at all it says so — the one fact the model
     can act on instead of reasoning the same way a fourth time.
+
+    Host, 2026-12-29: that was not enough. This call site is reached only when
+    the cut round carried no tool call (a `length` round with tool calls goes to
+    the tool branch of the loop), so nothing ran — and the note never said so.
+    On session `s_261026_0954_320c9a08` the host had asked for a scheduled
+    message every ten minutes; the cut round produced no text, the note told the
+    model only that its budget was spent, and the next request's reasoning opened
+    "The host scheduled a recurring message every 10 minutes until 10:00" — the
+    instruction read back as an accomplished fact — before going on with earlier
+    work. `schedule_message` appears zero times in that session's history. So the
+    no-text branch now states the two facts the model had no way to learn: this
+    round made no tool call and nothing the request asked for happened, and what
+    `finish_reason=length` says — the reply was cut off by the output-token
+    budget, not ended by the model.
     """
     if wrote_text:
         return (
@@ -458,10 +472,13 @@ def length_continue_note(budget: int, wrote_text: bool) -> str:
         )
     return (
         "[emrg] Your previous attempt produced no text: the whole "
-        f"{budget}-token output budget went on internal reasoning and was cut off by "
-        "the output limit (finish_reason=length). Answer now instead of reasoning "
-        "further — do not repeat what you already wrote, and keep the reply short "
-        "(answer directly, or make one tool call)."
+        f"{budget}-token output budget went on internal reasoning, and the reply was "
+        "cut off by the output limit (finish_reason=length). finish_reason says why "
+        "a reply ended: `length` means the output-token budget ran out — the reply "
+        "was cut off, not finished. So this round made no tool call, and nothing "
+        "the previous request asked for happened: no tool ran and nothing changed. "
+        "Answer now instead of reasoning further, and keep the reply short (answer "
+        "directly, or make one tool call)."
     )
 
 #: The client-facing text when the continue budget is spent and the model still
