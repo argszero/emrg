@@ -284,6 +284,27 @@ describe("sessionHits / searchSessions", () => {
     expect(sids(searchSessions(hits, "mbp", now))).toEqual(["s_261218_0922_4b563c57"]);
   });
 
+  it("空格分开多个关键词：每一个都要命中（宿主 2026-12-29）", () => {
+    const mid = "m_261224_1746_2650ea89";
+    const hits = sessionHits(
+      [],
+      [
+        { session_id: "s_w", title: "winhw", agent: "emrg", mid, aid: "a_261023_1420_9f3c1a04" } as SessionInfo,
+        { session_id: "s_other", title: "emrg-task", agent: "emrg", mid, aid: "a_261023_1420_9f3c1a04" } as SessionInfo,
+      ],
+      { [mid]: "mbp" },
+    );
+    const now = Date.now();
+    // 两个词落在不同字段上：一个是机器名，一个是会话名
+    expect(sids(searchSessions(hits, "mbp winhw", now))).toEqual(["s_w"]);
+    // 词序、多余空白与大小写都不影响答案
+    expect(sids(searchSessions(hits, "  WINHW   mbp ", now))).toEqual(["s_w"]);
+    // 一个词没有着落就是没有命中，不是「命中一半」
+    expect(sids(searchSessions(hits, "mbp winhw nope", now))).toEqual([]);
+    // 两个词都落在每一行都有的字段上，两行都还在
+    expect(sids(searchSessions(hits, "mbp emrg", now)).sort()).toEqual(["s_other", "s_w"]);
+  });
+
   it("没有时间的行进「更早」，不假装是今天", () => {
     const g = searchSessions([hit({ sid: "x", at: 0 })], "", Date.now());
     expect(g.earlier.map((h) => h.sid)).toEqual(["x"]);

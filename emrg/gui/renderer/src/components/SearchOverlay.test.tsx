@@ -125,6 +125,21 @@ describe("SearchOverlay", () => {
     expect(screen.getAllByTestId("search-hit")[0]).toHaveAttribute("data-sid", "s_other");
   });
 
+  it("空格分开多个关键词，每个都要命中（宿主 2026-12-29）", () => {
+    setup({
+      hits: [
+        hit({ sid: "s_mbp", title: "winhw", agent: "emrg", machine: "mbp", mid: "m_11111111" }),
+        hit({ sid: "s_mac", title: "winhw", agent: "emrg", machine: "macmini", mid: "m_22222222" }),
+      ],
+    });
+    fireEvent.change(screen.getByTestId("search-input"), { target: { value: "winhw mbp" } });
+    expect(screen.getAllByTestId("search-hit")).toHaveLength(1);
+    expect(screen.getAllByTestId("search-hit")[0]).toHaveAttribute("data-sid", "s_mbp");
+    fireEvent.change(screen.getByTestId("search-input"), { target: { value: "winhw nope" } });
+    expect(screen.queryAllByTestId("search-hit")).toHaveLength(0);
+    expect(screen.getByTestId("search-empty")).toBeInTheDocument();
+  });
+
   it("没有命中 → 明说，而不是一张空卡片", () => {
     setup();
     fireEvent.change(screen.getByTestId("search-input"), { target: { value: "zzz" } });

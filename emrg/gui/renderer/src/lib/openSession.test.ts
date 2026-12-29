@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isProtectedAgent, agentRowView, sessionRowView } from "./openSession";
+import { isProtectedAgent, agentRowView, matchesQuery, sessionRowView } from "./openSession";
 import type { AgentRow } from "./openSession";
 
 /**
@@ -25,6 +25,27 @@ describe("agentRowView", () => {
 
   it("无 latest_session_at → active 空串", () => {
     expect(agentRowView({ name: "a" }).active).toBe("");
+  });
+});
+
+describe("matchesQuery", () => {
+  it("空查询与只有空格的查询都匹配全部", () => {
+    expect(matchesQuery("", "emrg", "/p/emrg")).toBe(true);
+    expect(matchesQuery("   ", "emrg", "/p/emrg")).toBe(true);
+  });
+
+  it("单个关键词按字段任意一处命中，忽略大小写", () => {
+    expect(matchesQuery("EMRG", "emrg", "/p/emrg")).toBe(true);
+    expect(matchesQuery("emrg", null, undefined)).toBe(false);
+  });
+
+  it("空格分开的多个关键词，每个都要有字段命中（宿主 2026-12-29）", () => {
+    // 两个词落在不同字段上：名字是 emrg，路径里有 task
+    expect(matchesQuery("emrg task", "emrg", "/p/emrg-task")).toBe(true);
+    // 词序与多余空白不影响
+    expect(matchesQuery("  TASK   emrg ", "emrg", "/p/emrg-task")).toBe(true);
+    // 有一个词没有着落就没有命中，不是「命中一半」
+    expect(matchesQuery("emrg nope", "emrg", "/p/emrg-task")).toBe(false);
   });
 });
 

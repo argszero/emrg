@@ -335,21 +335,29 @@ function byRecent(a: SessionHit, b: SessionHit): number {
 }
 
 /**
- * Split the hits into the overlay's three groups and filter them by one query.
+ * Split the hits into the overlay's three groups and filter them by the query's words.
  *
  * The query matches every part the row prints — agent name, aid, machine name, mid,
  * session name and sid (host, 2026-12-26) — plus the raw id behind them, so the field a
- * host reads off the row is the field they can type back into the box. An empty query
- * keeps everything — the overlay doubles as the history browser.
+ * host reads off the row is the field they can type back into the box.
+ *
+ * Whitespace separates words and **every** word has to match (host, 2026-12-29:
+ * 「支持多个关键词搜索（空格分开）」) — a session named `winhw` on the `mbp` is found by
+ * `mbp winhw`, and a query with one word no row carries matches nothing rather than half
+ * of it. One word is the old rule unchanged. An empty query keeps everything — the
+ * overlay doubles as the history browser.
  */
 export function searchSessions(
   hits: SessionHit[],
   query: string,
   nowMs: number,
 ): SessionGroups {
-  const q = query.trim().toLowerCase();
-  const matched = q
-    ? hits.filter((h) => sessionSearchText(h).toLowerCase().includes(q))
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const matched = words.length
+    ? hits.filter((h) => {
+        const text = sessionSearchText(h).toLowerCase();
+        return words.every((w) => text.includes(w));
+      })
     : hits;
   const groups: SessionGroups = { open: [], today: [], earlier: [] };
   for (const h of matched) {

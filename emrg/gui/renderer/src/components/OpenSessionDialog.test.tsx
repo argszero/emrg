@@ -188,7 +188,7 @@ describe("OpenSessionDialog", () => {
 
   it("中文文案指 agent 时说 agent，不说「项目」", () => {
     setup();
-    expect(screen.getByTestId("open-session-search")).toHaveAttribute("placeholder", "按名字或路径筛选");
+    expect(screen.getByTestId("open-session-search")).toHaveAttribute("placeholder", "按名字或路径筛选（空格分开多个关键词）");
     const dialog = screen.getByTestId("open-session-dialog");
     expect(dialog.textContent).not.toContain("项目");
     expect(dialog.textContent).toContain("agent");

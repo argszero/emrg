@@ -98,7 +98,7 @@ describe("NewSessionDialog 搜索", () => {
     const box = screen.getByTestId("new-session-search");
     expect(box).toHaveValue("");
     expect(box).toHaveFocus();
-    expect(box).toHaveAttribute("placeholder", "按名字或路径筛选");
+    expect(box).toHaveAttribute("placeholder", "按名字或路径筛选（空格分开多个关键词）");
     expect(rowCount()).toBe(3);
   });
 
