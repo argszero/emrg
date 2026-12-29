@@ -1787,6 +1787,11 @@ export function Shell() {
                 // /rewind 的选中结果（issue #2384）：文本由 DialogHost 交上来，这里只
                 // 负责给它一个新 id——同一个 id 只应用一次，宿主之后打的字不会被盖掉。
                 insertRequest={composerInsert}
+                // 用掉了就撤掉（宿主 2026-12-29：切到关于页再回来，输入框里又长出上次那批
+                // 批注）。输入框在面板视图下会卸载，它自己记不住"已经生效过"。
+                onInsertApplied={(id) =>
+                  setComposerInsert((cur) => (cur && cur.id === id ? null : cur))
+                }
                 sendRequest={composerSend}
                 // The band carries only what moves; the model and the connection do
                 // not, so they live where the model is switched — the composer's chip

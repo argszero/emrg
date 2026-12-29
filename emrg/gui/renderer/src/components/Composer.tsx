@@ -228,6 +228,13 @@ export interface ComposerProps {
    */
   insertRequest?: { id: number; text: string } | null;
   /**
+   * 这条一次性插入已经被输入框用掉了（宿主 2026-12-29：切到设置页再回来，输入框里又长出
+   * 上次那批批注）。请求只该生效一次，而"已经生效过"不能只记在本组件的 ref 里——切到
+   * 面板视图时本组件卸载，ref 随之消失，回来时同一条请求还在 prop 上，就又被填进输入框。
+   * 所以用完要告诉父级：它手里的那条请求可以撤了。
+   */
+  onInsertApplied?: (id: number) => void;
+  /**
    * A text the input box sends itself, through the very submit the Enter key uses (issue #3296):
    * an annotation batch written on a reply. A request with a fresh `id`, applied once — while the
    * daemon is busy this queues like any typed message, because it is the same call.
@@ -321,6 +328,7 @@ export function Composer({
   modelChip,
   mcpChip,
   insertRequest = null,
+  onInsertApplied,
   sendRequest = null,
 }: ComposerProps) {
   const { t } = useI18n();
@@ -619,11 +627,16 @@ export function Composer({
   // 一次，否则之后每次重渲染都会把它写回输入框，把宿主接着打的字盖掉。光标置于末尾、
   // 绝不自动发送——发不发由宿主决定。
   const appliedInsertRef = useRef<number | null>(null);
+  const onInsertAppliedRef = useRef(onInsertApplied);
+  onInsertAppliedRef.current = onInsertApplied;
   useEffect(() => {
     if (!insertRequest) return;
     if (appliedInsertRef.current === insertRequest.id) return;
     appliedInsertRef.current = insertRequest.id;
     applyText(insertRequest.text, insertRequest.text.length);
+    // 已经用掉了，父级可以撤掉这条请求：本组件的 ref 活不过一次卸载（切面板视图就卸载），
+    // 撤掉之后重新挂载时没有请求可重放。
+    onInsertAppliedRef.current?.(insertRequest.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [insertRequest]);
 

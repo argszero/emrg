@@ -1893,3 +1893,36 @@ describe("a remote session's sidebar tree asks that machine (host, 2026-12-23)",
     await waitFor(() => expect(m.listFiles).toHaveBeenCalledWith({ path: sessionRoot, origin }));
   });
 });
+
+describe("一次性插入只用一次（宿主 2026-12-29：切去关于页再回来，输入框里又长出上次那批批注）", () => {
+  it("/rewind 回填 → 宿主发出去 → 切到设置页再回来，输入框还是空的", async () => {
+    const m = mockEmrg();
+    // DialogHost 自己读 window.emrg 取这条通道，不走 bridge store。
+    (window as unknown as { emrg: Record<string, unknown> }).emrg.rewindSession = vi
+      .fn()
+      .mockResolvedValue({ ok: true });
+    m.listHistory.mockResolvedValue({ messages: [{ record_index: 3, content: "上次那句" }] });
+    render(wrapper(<Shell />));
+    await waitFor(() => expect(m.onEvent).toHaveBeenCalledTimes(1));
+    m.emit(openSessionsFrame([{ sid: "s1", title: "Alpha" }], "s1"));
+    const text = () => (screen.getByTestId("composer-input") as HTMLTextAreaElement).value;
+    await waitFor(() => expect(screen.getByTestId("composer-input")).toBeInTheDocument());
+
+    // ① 真的走一次一次性插入：/rewind 选一条，原文回到输入框。
+    await userEvent.type(screen.getByTestId("composer-input"), "/rewind");
+    fireEvent.click(screen.getByTestId("composer-send"));
+    fireEvent.click(await screen.findByTestId("rewind-point"));
+    await waitFor(() => expect(text()).toBe("上次那句"));
+
+    // ② 宿主把它发出去：输入框空了，这份会话的草稿也空了。
+    fireEvent.click(screen.getByTestId("composer-send"));
+    await waitFor(() => expect(text()).toBe(""));
+
+    // ③ 切到设置页（输入框卸载），再切回来：那条请求已经被用掉了，不该再填一遍。
+    fireEvent.click(screen.getByTestId("nav-settings"));
+    await waitFor(() => expect(screen.getByTestId("panel-settings")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("nav-sessions"));
+    await waitFor(() => expect(screen.getByTestId("composer-input")).toBeInTheDocument());
+    expect(text()).toBe("");
+  });
+});
