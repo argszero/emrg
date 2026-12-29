@@ -282,6 +282,7 @@ def main() -> None:
                 startup_error=startup_error,
                 sandbox_config=config.sandbox,
                 mcp_config=mcp_config,
+                gui_lang=config.gui_lang,
             )
         )
     except KeyboardInterrupt:

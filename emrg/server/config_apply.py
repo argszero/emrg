@@ -238,6 +238,10 @@ class ConfigApplier:
 
     def __init__(self, live: LlmConfig) -> None:
         self.live = live
+        #: The host's ``[gui] lang`` choice read off the applied profile: ``""``
+        #: (follow the system), ``"zh"`` or ``"en"``. The daemon reads it to pick
+        #: which system prompt template it renders.
+        self.gui_lang: str = ""
         #: Kept for the log line: a revision that changes nothing effective is still worth
         #: one line, because "I saved and nothing happened" is exactly what the host could
         #: not distinguish before.
@@ -279,6 +283,9 @@ class ConfigApplier:
             # invalidation + context_window resolution + broadcast) and only then does
             # `live.model` move.
             outcome.model = cfg.llm.model
+        if cfg.gui_lang != self.gui_lang:
+            self.gui_lang = cfg.gui_lang
+            outcome.applied.append("gui_lang")
         return outcome
 
 

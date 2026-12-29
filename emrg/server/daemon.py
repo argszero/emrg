@@ -49,6 +49,7 @@ from emrg.config import (
     load_sandbox_config,
     register_for_reading,
     resolve_model_vision,
+    resolve_prompt_language,
 )
 from emrg.connect import EMRGD_PORT, cleanup_server, is_server_running_sync
 from emrg.server.abort_runs import AbortRuns
@@ -1385,6 +1386,7 @@ class EmrgServer:
         mcp_config: McpConfig | None = None,
         startup_error: StartupConfigError | None = None,
         sandbox_config: SandboxConfig | None = None,
+        gui_lang: str = "",
     ) -> None:
         # ``runtime_dir`` is the caller's own data root, for a server that must not
         # touch the host's (a test's): the default is the one global root every other
@@ -1442,6 +1444,11 @@ class EmrgServer:
         # here so a server that never serves — a unit test driving one apply — holds the
         # same object a live one does.
         self._config_applier = ConfigApplier(llm_config)
+        #: The host's language choice for the system prompt: "" (follow the system),
+        #: "zh" or "en". Read once from the profile at startup and moved by every
+        #: applied revision in `_apply_active_profile`.
+        self._config_applier.gui_lang = gui_lang
+        self._gui_lang = gui_lang
         # The key file, and the only seam a test replaces: `tests/conftest.py` pins it
         # away from the host's, so no test reads host state or opens a socket.
         self._config_service_auth = config_service.read_auth
@@ -2037,6 +2044,7 @@ class EmrgServer:
         self._active_profile = active.name
         self._active_rev = active.rev
         self._unconfigured = None
+        self._gui_lang = self._config_applier.gui_lang
         if "max_tool_rounds" in outcome.applied:
             # Snapshotted at construction, so an applied profile has to move it here too.
             self._max_tool_rounds = self.llm.config.max_tool_rounds
@@ -3543,7 +3551,10 @@ class EmrgServer:
         if session:
             ctx["session"] = self._collect_history_data(session)
 
-        template = _get_jinja_env().get_template("system.j2")
+        if resolve_prompt_language(getattr(self, "_gui_lang", "")) == "zh":
+            template = _get_jinja_env().get_template("system.zh.j2")
+        else:
+            template = _get_jinja_env().get_template("system.j2")
         rendered = template.render(**ctx)
 
         # Debug aid: save rendered system prompt to session dir
@@ -12929,6 +12940,7 @@ async def run_server(
     *,
     sandbox_config: SandboxConfig | None = None,
     mcp_config: McpConfig | None = None,
+    gui_lang: str = "",
 ) -> DaemonExit:
     """Run the EMRG server until interrupted; return exit metadata.
 
@@ -12951,6 +12963,7 @@ async def run_server(
         startup_error=startup_error,
         sandbox_config=sandbox_config,
         mcp_config=mcp_config,
+        gui_lang=gui_lang,
     )
     try:
         await server.serve()

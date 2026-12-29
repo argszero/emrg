@@ -514,6 +514,7 @@ def _run_daemon() -> None:
             config.llm,
             sandbox_config=config.sandbox,
             mcp_config=config.mcp,
+            gui_lang=config.gui_lang,
         )
     )
 

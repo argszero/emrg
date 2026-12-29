@@ -174,6 +174,7 @@ INSTRUCTION_FILES = (
     "emrg/server/paper_prompt.md",
     "emrg/server/prompts/memory_compaction.j2",  # rendered by daemon.COMPACTION_TEMPLATE
     "emrg/server/prompts/system.j2",
+    "emrg/server/prompts/system.zh.j2",  # the Chinese system prompt, rendered by daemon
     "emrg/server/prompts/vibe_check.j2",
     "docs/gui-redesign.md",
 )

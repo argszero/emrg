@@ -13,6 +13,7 @@ production path reads it, and nothing falls back to it.
 
 from __future__ import annotations
 
+import locale
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -185,6 +186,9 @@ class EmrgConfig:
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     client: ClientConfig = field(default_factory=ClientConfig)
     mcp: "McpConfig" = field(default_factory=_default_mcp)
+    #: The host's ``[gui] lang`` choice: ``""`` (follow the system), ``"zh"`` or
+    #: ``"en"``. Read by the daemon to pick the system prompt's language.
+    gui_lang: str = ""
 
 
 
@@ -513,7 +517,61 @@ def parse_config(text: str) -> EmrgConfig:
     from emrg.mcp.config import _mcp_from
 
     return EmrgConfig(llm=llm, sandbox=_sandbox_from(data),
-                      client=_client_from(data), mcp=_mcp_from(data))
+                      client=_client_from(data), mcp=_mcp_from(data),
+                      gui_lang=_gui_lang_from(data))
+
+
+def _gui_lang_from(data: dict) -> str:
+    """Read the host's ``[gui] lang`` choice out of a parsed config file.
+
+    :param data: the parsed TOML document.
+    :returns: ``"zh"``, ``"en"``, or ``""`` when the GUI follows the system (or the
+        value is missing or not one of the two).
+    """
+    section = data.get("gui", {})
+    if not isinstance(section, dict):
+        return ""
+    lang = section.get("lang", "")
+    if not isinstance(lang, str):
+        return ""
+    lowered = lang.strip().lower()
+    return lowered if lowered in ("zh", "en") else ""
+
+
+def resolve_prompt_language(ui_lang: str, *, env: Optional[dict] = None) -> str:
+    """Which system prompt language to render: ``"zh"`` or ``"en"``.
+
+    ``ui_lang`` is the host's ``[gui] lang`` choice. ``""`` means "follow the
+    system", and then the operating system's language decides: the POSIX locale
+    variables first, then the platform's own locale call.
+    """
+    value = (ui_lang or "").strip().lower()
+    if value in ("zh", "en"):
+        return value
+    environ = os.environ if env is None else env
+    for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        raw = environ.get(name, "")
+        if raw:
+            return "zh" if raw.strip().lower().startswith("zh") else "en"
+    tag = _os_language_tag()
+    return "zh" if tag.startswith(("zh", "chinese")) else "en"
+
+
+def _os_language_tag() -> str:
+    """The operating system's language tag, lowercased, or ``""`` when unknown."""
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(85)
+        # Windows: "zh-CN" or "en-US". Non-Windows has no windll and falls through.
+        if ctypes.windll.kernel32.GetUserDefaultLocaleName(buf, 85):  # type: ignore[attr-defined]
+            return buf.value.strip().lower()
+    except Exception:
+        pass
+    try:
+        return (locale.getlocale()[0] or "").strip().lower()
+    except Exception:
+        return ""
 
 
 def _client_from(data: dict) -> ClientConfig:
