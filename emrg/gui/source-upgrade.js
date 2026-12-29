@@ -106,7 +106,9 @@ function sourceBuildScriptWindows({ tag, dir, checkout = sourceCheckoutDir() }) 
     '$env:PATH = "$env:USERPROFILE\\.local\\bin;$env:APPDATA\\npm;$env:USERPROFILE\\.cargo\\bin;$env:PATH"',
     "foreach ($tool in @('git','uv','node','npm')) {",
     "  if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {",
-    '    Write-Output "EMRG_NEEDS_TOOL=$tool: building from source needs $tool on PATH, and it was not found."',
+    // 宿主 2026-12-29 17:54:53：`"$tool:"` 被 PowerShell 当成 scope 限定名，解析期就报
+    // InvalidVariableReferenceWithDrive，整份脚本一行都没跑。写成 "${tool}:" 才是变量加冒号。
+    '    Write-Output "EMRG_NEEDS_TOOL=${tool}: building from source needs $tool on PATH, and it was not found."',
     "    exit 3",
     "  }",
     "}",

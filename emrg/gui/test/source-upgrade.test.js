@@ -208,8 +208,18 @@ test("the Windows build is a PowerShell script that packs the install tree, not 
   assert.ok(dist < pack, "the install tree is packed from the built GUI");
   assert.ok(pack < marker, "the artifact is named after the archive is written");
   assert.match(text, /-windows-x64-files\.zip/, "the artifact is the install-tree archive the update unpacks");
-  assert.match(text, /EMRG_NEEDS_TOOL=\$tool/, "a missing tool is reported by its name");
+  assert.match(text, /EMRG_NEEDS_TOOL=\$\{tool\}:/, "a missing tool is reported by its name");
   assert.match(text, /foreach \(\$tool in @\('git','uv','node','npm'\)\)/, "the four build tools are checked");
+  // 宿主 2026-12-29 17:54:53 的失败现场：`"$tool:"` 是 scope 限定名的写法，PowerShell 解析期就报
+  // InvalidVariableReferenceWithDrive，脚本一行都没执行。所以生成文本里每一个 `$name:` 都必须
+  // 是真正的 scope（`${tool}:` 这种带花括号的变量不算在内），否则这份脚本根本跑不起来。
+  const powershellScopes = new Set([
+    "env", "script", "global", "local", "private", "variable", "function", "using", "workflow",
+  ]);
+  const badScopes = [...text.matchAll(/\$(\w+):/g)]
+    .filter((m) => !powershellScopes.has(m[1].toLowerCase()))
+    .map((m) => m[0]);
+  assert.deepStrictEqual(badScopes, [], "every `$name:` in the generated script names a PowerShell scope");
   assert.ok(text.includes("'C:\\Users\\me\\AppData\\Local\\Temp\\emrg-upgrade-v0.4.37'"), "the build directory is interpolated as a PowerShell literal");
 });
 
