@@ -377,7 +377,7 @@ def test_a_delivered_message_runs_in_the_target_session(tmp_path, monkeypatch):
     assert "what is the status?" in user[-1]["content"]
     sender = session_address("u_1", "m_1", aid, "s_source")
     head = user[-1]["content"].split("\n\n", 1)[0]
-    assert head.startswith(f"[message from {sender}, sent "), (
+    assert head.startswith("[message from s_source (agent work), sent "), (
         "the target's model must be told this is another conversation's message, or "
         f"it answers a stranger as if it were its own host: {user[-1]['content']}"
     )
@@ -461,7 +461,9 @@ def test_a_delivered_message_dates_its_slot_and_its_arrival(tmp_path, monkeypatc
     sent = datetime(2026, 12, 25, 20, 0)
     arrived = datetime(2026, 12, 26, 9, 5)
 
-    marked = EmrgServer._delivered_prompt("报告好了", "s_src", sent=sent, now=arrived)
+    marked = _server(tmp_path, monkeypatch)._delivered_prompt(
+        "报告好了", "s_src", sent=sent, now=arrived,
+    )
 
     assert marked == (
         "[message from s_src, sent 2026-12-25 20:00, now 2026-12-26 09:05 — a different "

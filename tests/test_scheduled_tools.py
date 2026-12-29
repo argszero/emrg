@@ -299,6 +299,9 @@ def test_schedule_message_writes_a_record_for_the_named_session(tmp_path, monkey
     assert record["schedule_id"] in out["text"], (
         f"the answer does not name the record it wrote: {out['text']!r}"
     )
+    assert "for s_target (agent work);" in out["text"], (
+        f"the answer prints the raw address instead of naming the session: {out['text']!r}"
+    )
 
 
 def test_the_four_parts_empty_name_this_conversation(tmp_path, monkeypatch):
@@ -406,7 +409,9 @@ def test_list_of_a_session_with_no_schedule_says_so(tmp_path, monkeypatch):
     ))
 
     assert "error" not in listed, listed
-    assert "no scheduled messages" in listed["text"]
+    assert listed["text"] == "no scheduled messages for s_target (agent work)", (
+        f"the answer prints the raw address instead of naming the session: {listed['text']!r}"
+    )
 
 
 # ── the relay path: the same three kinds over the `mail` frame ────────────

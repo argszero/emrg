@@ -2585,6 +2585,77 @@ class EmrgServer:
             return "", "", "this machine has no machine id — log in again"
         return auth.user_id, auth.machine_id, ""
 
+    def _agent_id_for_name(self, name: str) -> str:
+        """The ``aid`` of the register row that carries that name, or ``""``."""
+        if not name:
+            return ""
+        try:
+            rows = AgentRegistry(register_for_reading()).entries()
+        except OSError:
+            return ""
+        for row in rows:
+            if str(row.get("name") or "") == name:
+                return str(row.get("aid") or "")
+        return ""
+
+    def _agent_name_for_id(self, aid: str) -> str:
+        """The register row's name for that ``aid``, or ``""``."""
+        if not aid:
+            return ""
+        try:
+            rows = AgentRegistry(register_for_reading()).entries()
+        except OSError:
+            return ""
+        for row in rows:
+            if str(row.get("aid") or "") == aid:
+                return str(row.get("name") or "")
+        return ""
+
+    #: The readable label ``_address_label`` writes, read back: ``sid (agent name[, machine mid])``.
+    _ADDRESS_LABEL_RE = re.compile(
+        r"^(?P<sid>\S+)\s+\(agent (?P<agent>[^,()]+)(?:,\s*machine (?P<mid>[^,()]+))?\)$"
+    )
+
+    def _address_label(self, address_text: str) -> str:
+        """One session address written so a reader can tell who it is.
+
+        ``emrg-task (agent emrg)`` for a session of this machine; ``machine <mid>`` is
+        added when the session belongs to another one, and the host's own sender
+        address reads ``the host``. A string that is not an address comes back as it
+        was given.
+        """
+        try:
+            addr = decode_address(address_text)
+        except AddressError:
+            return str(address_text or "")
+        if addr.is_host:
+            return "the host"
+        agent = self._agent_name_for_id(addr.aid) or addr.aid
+        _, own_mid, _ = self._mail_identity()
+        if own_mid and addr.mid != own_mid:
+            return f"{addr.sid} (agent {agent}, machine {addr.mid})"
+        return f"{addr.sid} (agent {agent})"
+
+    def _address_from_label(self, text: str) -> str:
+        """A label ``_address_label`` wrote, turned back into an address once more.
+
+        The agent reads the label in a delivered message and hands it back to a
+        mailbox tool; without this the model would have to re-encode the four fields
+        itself. ``""`` when the text is not a label or names an agent this machine has
+        no row for.
+        """
+        match = self._ADDRESS_LABEL_RE.match(str(text or "").strip())
+        if not match:
+            return ""
+        user_id, mid, refusal = self._mail_identity()
+        if refusal:
+            return ""
+        agent = match.group("agent").strip()
+        aid = self._agent_id_for_name(agent) or (agent if agent.startswith("a_") else "")
+        if not aid:
+            return ""
+        return session_address(user_id, match.group("mid") or mid, aid, match.group("sid"))
+
     def _agent_id_for_cwd(self, cwd: str) -> str:
         """The ``aid`` of the register row whose path is ``cwd``, or ``""``."""
         if not cwd:
@@ -9681,9 +9752,8 @@ class EmrgServer:
 
     # ── Session mailbox: addresses, delivery, recall (host request, 2026-12-24) ──
 
-    @staticmethod
     def _delivered_prompt(
-        prompt: str, source: str, *,
+        self, prompt: str, source: str, *,
         sent: Optional[datetime] = None, now: Optional[datetime] = None,
     ) -> str:
         """A delivered message, marked with the address it came from and two times.
@@ -9692,6 +9762,10 @@ class EmrgServer:
         otherwise read a stranger's text as its own host's words — and answer it in
         a conversation that host is reading. An empty ``source`` is a caller that
         named none, and then nothing is claimed.
+
+        ``source`` is written the way ``_address_label`` reads it out — the session
+        and its agent, with the machine only when it is another one — so neither the
+        model nor a person looking at the bubble has to decode a base64 blob.
 
         ``sent`` is the moment the message was meant to be sent — the send itself for
         an immediate one, the original slot for a scheduled message delivered late —
@@ -9704,7 +9778,7 @@ class EmrgServer:
         arrival = now or datetime.now().astimezone()
         slot = sent or arrival
         return (
-            f"[message from {source}, sent {slot.strftime('%Y-%m-%d %H:%M')}, "
+            f"[message from {self._address_label(source)}, sent {slot.strftime('%Y-%m-%d %H:%M')}, "
             f"now {arrival.strftime('%Y-%m-%d %H:%M')} — a different conversation, "
             f"which cannot see this one]\n\n{prompt}"
         )
@@ -9720,7 +9794,10 @@ class EmrgServer:
         try:
             addr = decode_address(address_text)
         except AddressError as exc:
-            return {"error": str(exc)}
+            rebuilt = self._address_from_label(address_text)
+            if not rebuilt:
+                return {"error": str(exc)}
+            addr = decode_address(rebuilt)
         if addr.is_host:
             return {"error": (
                 "that address is the host's own — the host has no inbox, he is sitting "
@@ -10100,7 +10177,7 @@ class EmrgServer:
             return {"error": target["error"]}
         if target.get("remote"):
             return {"error": (
-                f"{recipient_text} is on another machine — a schedule is written on the "
+                f"{self._address_label(recipient_text)} is on another machine — a schedule is written on the "
                 "machine that owns its target session"
             )}
         return {"session_id": target["addr"].sid, "recipient": recipient_text}
@@ -10129,7 +10206,7 @@ class EmrgServer:
             record.get("next_at", ""),
         )
         return {"text": (
-            f"Scheduled {schedule_id} for {recipient_text}; next at "
+            f"Scheduled {schedule_id} for {self._address_label(recipient_text)}; next at "
             f"{record.get('next_at', '')}."
         )}
 
@@ -10143,7 +10220,7 @@ class EmrgServer:
         except scheduled_messages.ScheduleError as exc:
             return {"error": str(exc)}
         if not records:
-            return {"text": f"no scheduled messages for {recipient_text}"}
+            return {"text": f"no scheduled messages for {self._address_label(recipient_text)}"}
         lines = []
         for record in records:
             body = " ".join(str(record.get("message") or "").split())
@@ -10395,7 +10472,7 @@ class EmrgServer:
             sender["address"], address, out.get("request_id", ""), intent,
         )
         return {"text": (
-            f"Sent to {address}. request_id: {out.get('request_id', '')} — "
+            f"Sent to {self._address_label(address)}. request_id: {out.get('request_id', '')} — "
             "recall_message takes it while the letter is unread; touch_session wakes "
             "the target."
         )}

@@ -26,7 +26,7 @@ import asyncio
 import re
 from pathlib import Path
 
-from emrg.address import session_address
+from emrg.address import decode_address, session_address
 from emrg.config import LlmConfig
 from emrg.server import daemon as daemon_mod
 from emrg.server import inbox as inbox_store
@@ -43,7 +43,7 @@ TARGET = "s_target"
 
 #: The address line, matched rather than spelled: the two times come off the clock.
 MARKER = re.compile(
-    r"^\[message from (?P<sender>\S+), sent \d{4}-\d{2}-\d{2} \d{2}:\d{2}, "
+    r"^\[message from (?P<sender>.+?), sent \d{4}-\d{2}-\d{2} \d{2}:\d{2}, "
     r"now \d{4}-\d{2}-\d{2} \d{2}:\d{2} — a different conversation, which cannot see "
     r"this one\]$"
 )
@@ -161,7 +161,36 @@ def test_the_stored_prompt_carries_the_senders_address_line(tmp_path, monkeypatc
         "the target's model would read a stranger's text as its own host's words: "
         f"{prompt!r}"
     )
-    assert match.group("sender") == caller, f"the line names {match.group('sender')}"
+    assert match.group("sender") == "s_caller (agent work)", (
+        f"the line names {match.group('sender')} — the sender must stay readable: "
+        f"{prompt!r}"
+    )
+
+
+def test_the_answer_names_the_target_readably_and_takes_it_back(tmp_path, monkeypatch):
+    """The answer spells the target ``sid (agent name)``, and that spelling addresses
+    the session again — a reader can hand the line back without decoding anything."""
+    server, _caller, target = _rig(tmp_path, monkeypatch)
+
+    outcome = _send(server, target, tmp_path, message="hello there")
+
+    assert "Sent to s_target (agent work)." in outcome["text"], outcome["text"]
+    assert target not in outcome["text"], (
+        f"the answer still prints the base64 address: {outcome['text']!r}"
+    )
+    again = _send(server, "s_target (agent work)", tmp_path, message="second")
+    assert "error" not in again, (
+        f"the label a delivered message prints is not an address again: {again}"
+    )
+    assert len(_rows(tmp_path)) == 2
+
+
+def test_a_label_of_another_machine_names_that_machine(tmp_path, monkeypatch):
+    server, _caller, target = _rig(tmp_path, monkeypatch)
+    aid = decode_address(target).aid
+    far = session_address(USER, "m_other_machine", aid, "s_far")
+
+    assert server._address_label(far) == "s_far (agent work, machine m_other_machine)"
 
 
 def test_a_second_send_is_a_second_row(tmp_path, monkeypatch):
@@ -204,7 +233,7 @@ def test_touch_session_marks_and_starts_a_turn_when_the_target_is_idle(
     assert user[-1]["request_id"] == letter["request_id"]
     head = user[-1]["content"].split("\n\n", 1)[0]
     match = MARKER.match(head)
-    assert match is not None and match.group("sender") == caller, (
+    assert match is not None and match.group("sender") == "s_caller (agent work)", (
         "the delivered prompt does not name its sender: "
         f"{user[-1]['content']!r}"
     )
