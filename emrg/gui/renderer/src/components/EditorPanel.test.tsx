@@ -1154,23 +1154,28 @@ describe("文本文件的批注（宿主 2026-12-12T13:55）", () => {
     const toggle = screen.getByTestId("editor-toggle-annotate");
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     select(0, 5);
-    expect(screen.queryByTestId("editor-anno-dock")).toBeNull();
+    expect(screen.queryByTestId("anno-panel")).toBeNull();
   });
 
-  it("打开之后选中一段，卡片写着是哪几行、哪几个字", async () => {
+  it("打开开关就有浮着的面板；选中的那段立刻是一张卡片，和页面上一样", async () => {
     const { open } = renderPanel();
     open("/p/emrg/a.txt");
     await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
 
     fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
     expect(screen.getByTestId("editor-toggle-annotate")).toHaveAttribute("aria-pressed", "true");
+    // 面板一开就浮在那儿，空着的时候告诉人怎么开始 —— 页面的浮框也是开了就在
+    expect(screen.getByTestId("anno-panel")).toBeTruthy();
+    expect(screen.getByTestId("anno-hint")).toBeTruthy();
 
     select(0, 5);
-    expect(screen.getByTestId("editor-anno-lines")).toHaveTextContent("L1");
-    expect(screen.getByTestId("editor-anno-card")).toHaveTextContent("alpha");
+    expect(screen.getByTestId("anno-card")).toHaveTextContent("alpha");
+    expect(screen.getByTestId("anno-card")).toHaveTextContent("1");
+    // 选中即上色，不必先按一个「记下」：页面上选一段就是这个样子
+    expect(surface().querySelector(".emrg-anno-mark")?.textContent).toBe("alpha");
   });
 
-  it("写下的话进待发列表，整批一条消息发出：文件、行号、原文、写的话都在里面", async () => {
+  it("发出去的消息和页面的批注同一个形状：完整的锚、写的话、文件与行号", async () => {
     const sent = vi.fn();
     const { open } = renderPanel({ onAnnotateSend: sent });
     open("/p/emrg/a.txt");
@@ -1178,47 +1183,78 @@ describe("文本文件的批注（宿主 2026-12-12T13:55）", () => {
 
     fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
     select(0, 5);
-    fireEvent.change(screen.getByTestId("editor-anno-body"), {
-      target: { value: "rename this" },
-    });
-    fireEvent.click(screen.getByTestId("editor-anno-add"));
+    fireEvent.change(screen.getByTestId("anno-body"), { target: { value: "rename this" } });
 
-    // 记下之后这一段就带着标记，等的不再是那张卡片
-    expect(surface().querySelector(".emrg-anno-mark")?.textContent).toBe("alpha");
-    expect(screen.getByTestId("editor-anno-row")).toHaveTextContent("rename this");
-
-    fireEvent.click(screen.getByTestId("editor-anno-send"));
+    fireEvent.click(screen.getByTestId("anno-send"));
     expect(sent).toHaveBeenCalledTimes(1);
     const text = sent.mock.calls[0][0] as string;
-    expect(text).toContain("/p/emrg/a.txt");
-    expect(text).toContain("L1");
-    expect(text).toContain("alpha");
-    expect(text).toContain("rename this");
+    const lines = text.split("\n");
+    // 第一行是完整的定位记录，页面的批注发的是同一份 JSON，一个字段都不少
+    expect(lines[0]).toBe(
+      JSON.stringify({ exact: "alpha", prefix: "", suffix: "\nbeta\ngamma", start: 0, end: 5 }),
+    );
+    expect(lines[2]).toBe("rename this");
+    expect(text).toContain("`/p/emrg/a.txt` · `L1`");
     // 发出去就没有待发的：消息才是那条记录，留着标记等于说「还没说」
-    expect(screen.queryByTestId("editor-anno-strip")).toBeNull();
+    expect(screen.queryByTestId("anno-card")).toBeNull();
     expect(surface().querySelector(".emrg-anno-mark")).toBeNull();
   });
 
-  it("关掉开关只是收起正在写的，已经记下的条目留着，重新打开还在", async () => {
+  it("两条批注是一条消息里的两项，各自的定位和文件行号都在自己那一项里", async () => {
+    const sent = vi.fn();
+    const { open } = renderPanel({ onAnnotateSend: sent });
+    open("/p/emrg/a.txt");
+    await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
+
+    fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
+    select(0, 5);
+    fireEvent.change(screen.getByTestId("anno-body"), { target: { value: "first" } });
+    select(6, 10);
+    fireEvent.change(screen.getAllByTestId("anno-body")[1], { target: { value: "second" } });
+
+    fireEvent.click(screen.getByTestId("anno-send"));
+    const text = sent.mock.calls[0][0] as string;
+    const parts = text.split("\n\n");
+    expect(parts).toHaveLength(6);
+    expect(parts[0]).toContain('1. {"exact":"alpha"');
+    expect(parts[1]).toBe("   first");
+    expect(parts[2]).toBe("   `/p/emrg/a.txt` · `L1`");
+    expect(parts[3]).toContain('2. {"exact":"beta"');
+    expect(parts[4]).toBe("   second");
+    expect(parts[5]).toBe("   `/p/emrg/a.txt` · `L2`");
+  });
+
+  it("关掉开关收起浮框，已经写下的卡片留着，重新打开还在", async () => {
     const { open } = renderPanel();
     open("/p/emrg/a.txt");
     await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
 
     fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
     select(0, 5);
-    fireEvent.change(screen.getByTestId("editor-anno-body"), { target: { value: "one note" } });
-    fireEvent.click(screen.getByTestId("editor-anno-add"));
+    fireEvent.change(screen.getByTestId("anno-body"), { target: { value: "one note" } });
     select(6, 10);
-    fireEvent.change(screen.getByTestId("editor-anno-body"), { target: { value: "draft" } });
-    expect(screen.getByTestId("editor-anno-card")).toHaveTextContent("beta");
+    fireEvent.change(screen.getAllByTestId("anno-body")[1], { target: { value: "draft" } });
+    expect(screen.getAllByTestId("anno-card")).toHaveLength(2);
 
     fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
-    expect(screen.queryByTestId("editor-anno-dock")).toBeNull();
+    expect(screen.queryByTestId("anno-panel")).toBeNull();
 
     fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
-    expect(screen.getByTestId("editor-anno-row")).toHaveTextContent("one note");
-    // 没记下的那句草稿没有留：开关关掉是丢掉正在写的那一条，不是把他写过的都留下
-    expect(screen.queryByTestId("editor-anno-card")).toBeNull();
+    const cards = screen.getAllByTestId("anno-card");
+    expect(cards).toHaveLength(2);
+    expect(cards[0]).toHaveTextContent("one note");
+    expect(cards[1]).toHaveTextContent("draft");
+  });
+
+  it("浮框的 ✕ 和工具栏上那个开关是同一个开关", async () => {
+    const { open } = renderPanel();
+    open("/p/emrg/a.txt");
+    await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
+
+    fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
+    fireEvent.click(screen.getByTestId("anno-close"));
+    expect(screen.queryByTestId("anno-panel")).toBeNull();
+    expect(screen.getByTestId("editor-toggle-annotate")).toHaveAttribute("aria-pressed", "false");
   });
 
   it("页面模式里同一个开关管的是页面的浮框：开与关都告诉主进程", async () => {
@@ -1389,12 +1425,12 @@ describe("图片上的批注（宿主 2026-12-21）", () => {
     fireEvent.pointerMove(frame, { clientX: 30, clientY: 60 });
     fireEvent.pointerUp(frame, { clientX: 30, clientY: 60 });
 
-    expect(screen.getByTestId("editor-anno-lines")).toHaveTextContent("xywh=percent:10,10,20,20");
-    fireEvent.change(screen.getByTestId("editor-anno-body"), { target: { value: "crop here" } });
-    fireEvent.click(screen.getByTestId("editor-anno-add"));
+    // 框一画完就是一张卡片，卡片上写的是框的地址
+    expect(screen.getByTestId("anno-card")).toHaveTextContent("xywh=percent:10,10,20,20");
+    fireEvent.change(screen.getByTestId("anno-body"), { target: { value: "crop here" } });
     expect(screen.getByTestId("doc-image-mark")).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId("editor-anno-send"));
+    fireEvent.click(screen.getByTestId("anno-send"));
     expect(sent).toHaveBeenCalledTimes(1);
     const text = sent.mock.calls[0][0] as string;
     expect(text).toContain("/p/emrg/shot.png");
@@ -1426,11 +1462,10 @@ describe("视频上的批注（宿主 2026-12-21）", () => {
     Object.defineProperty(video, "currentTime", { value: 12.34, configurable: true });
     fireEvent.click(screen.getByTestId("doc-video-mark"));
 
-    expect(screen.getByTestId("editor-anno-lines")).toHaveTextContent("t=12.3s");
-    fireEvent.change(screen.getByTestId("editor-anno-body"), { target: { value: "freeze here" } });
-    fireEvent.click(screen.getByTestId("editor-anno-add"));
+    expect(screen.getByTestId("anno-card")).toHaveTextContent("t=12.3s");
+    fireEvent.change(screen.getByTestId("anno-body"), { target: { value: "freeze here" } });
 
-    fireEvent.click(screen.getByTestId("editor-anno-send"));
+    fireEvent.click(screen.getByTestId("anno-send"));
     expect(sent).toHaveBeenCalledTimes(1);
     const text = sent.mock.calls[0][0] as string;
     expect(text).toContain("/p/emrg/demo.mp4");
