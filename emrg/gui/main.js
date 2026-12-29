@@ -79,6 +79,23 @@ const DEFAULT_PROFILE_NAME = "default";
 // 判断住在 win-upgrade.js，Electron 接线在 main() 里；这两个函数只做 https 取 JSON
 // 与把安装器流式写进临时目录，跟着重定向走（GitHub 的资产下载 302 到另一台主机）。
 
+// GitHub 的未登录接口每小时只给 60 次（一个网络共用），用完了回 403 和一句
+// `API rate limit exceeded…`（宿主 2026-12-29 撞上过）。把那句话交给宿主，
+// 而不是只丢一个 `HTTP 403 from <url>`。
+function describeHttpFailure(code, url, body) {
+  let message = "";
+  try {
+    const parsed = JSON.parse(body);
+    if (parsed && typeof parsed.message === "string") message = parsed.message;
+  } catch (e) {
+    // A body that is not JSON still leaves the status code to report.
+  }
+  if ((code === 403 || code === 429) && /rate limit/i.test(message)) {
+    return `GitHub's release API allows 60 unauthenticated requests an hour for this network and that budget is spent. Try again later (${message})`;
+  }
+  return message ? `HTTP ${code} from ${url}: ${message}` : `HTTP ${code} from ${url}`;
+}
+
 function httpsGetJson(url, timeoutMs = 20000, redirects = 0) {
   return new Promise((resolve, reject) => {
     const req = https.get(
@@ -97,8 +114,11 @@ function httpsGetJson(url, timeoutMs = 20000, redirects = 0) {
           return;
         }
         if (code !== 200) {
-          res.resume();
-          reject(new Error(`HTTP ${code} from ${url}`));
+          let failureBody = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk) => { failureBody += chunk; });
+          res.on("end", () => reject(new Error(describeHttpFailure(code, url, failureBody))));
+          res.on("error", reject);
           return;
         }
         let body = "";
