@@ -765,6 +765,28 @@ describe("Composer — 高度自适应（要求 6：涨到上限后内滚）", (
     expect(el.style.height).toBe("150px");
     expect(el.style.overflowY).toBe("auto");
   });
+
+  it("内容没变的重渲染不重新量高度（流式更新不再把框打回 auto 再长回来）", () => {
+    const s = setup(createTranscriptStore());
+    const el = s.input();
+
+    withScrollHeight(el, 80);
+    s.setText("两行字");
+    expect(el.style.height).toBe("80px");
+
+    // 同一份内容，量到的 scrollHeight 变了（布局抖动 / 滚动条占宽），只重渲染一次。
+    // 以前 effect 没有依赖数组：这次渲染会把 height 打回 auto 再按 400 量成 150px。
+    withScrollHeight(el, 400);
+    s.rerenderWith({});
+    expect(el.style.height).toBe("80px");
+    expect(el.style.overflowY).toBe("hidden");
+  });
+
+  it("样式表给输入框留出滚动条槽位：滚动条出现不一改内容宽度", () => {
+    const rule = /\.composer-textarea\s*\{[^}]*\}/.exec(layoutCss)?.[0] ?? "";
+    expect(rule, ".composer-textarea 规则没读到").toContain("composer-textarea");
+    expect(rule).toMatch(/scrollbar-gutter:\s*stable/);
+  });
 });
 
 describe("Composer — 草稿持久化（rant 2026-09-01T20:28:31）", () => {

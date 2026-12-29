@@ -126,6 +126,9 @@
   padding: var(--sp-2) 0;
   outline: none;
   overflow-y: hidden;
+  /* 滚动条出现与否都不改内容宽度：超过上限时 JS 把 overflow-y 换成 auto，8px 的滚动条
+     若是从宽度里吃掉，换行位置跟着变、scrollHeight 越线又退回，框就在一行之间来回跳 */
+  scrollbar-gutter: stable;
   font-family: inherit;
   font-size: inherit;
   color: var(--text-1);

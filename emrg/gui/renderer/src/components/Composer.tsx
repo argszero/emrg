@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { parseInput } from "../lib/commands";
 import {
   CMD_MENU_CLOSED,
@@ -543,17 +543,25 @@ export function Composer({
     return pos + chunk.length;
   }
 
-  // 高度自适应（≤ MAX_INPUT_HEIGHT，之后内滚）+ 插入后的光标复位。
-  // 无依赖数组 = 每次渲染都量一次：内容只可能随渲染变，量早了用的是上一帧的高度。
-  useEffect(() => {
+  // 高度自适应（≤ MAX_INPUT_HEIGHT，之后内滚）：只在内容变的时候量。
+  // 以前这里没有依赖数组，每次渲染都把 height 打回 "auto" 再量——流式回复一帧一次渲染，
+  // 于是卡片的那个盒子在帧与帧之间反复塌回再长出来（宿主 2026-12-29 录屏：行数没变，
+  // 整块字先下移一行又退回）。内容只随 text 变，所以高度只跟 text 走。
+  // useLayoutEffect：量在绘制之前，量的时候那次 height:"auto" 不上屏。
+  useLayoutEffect(() => {
     const el = taRef.current;
-    if (el) {
-      el.style.height = "auto";
-      const content = el.scrollHeight || 0;
-      el.style.height = `${Math.min(content, MAX_INPUT_HEIGHT)}px`;
-      el.style.overflowY = content > MAX_INPUT_HEIGHT ? "auto" : "hidden";
-    }
+    if (!el) return;
+    el.style.height = "auto";
+    const content = el.scrollHeight || 0;
+    el.style.height = `${Math.min(content, MAX_INPUT_HEIGHT)}px`;
+    el.style.overflowY = content > MAX_INPUT_HEIGHT ? "auto" : "hidden";
+  }, [text]);
+
+  // 插入后的光标复位：caretAfterRenderRef 只由 applyText 写，是一次渲染信号——所以这条仍然
+  // 每次渲染都查，但没事时什么都不做。
+  useEffect(() => {
     const caret = caretAfterRenderRef.current;
+    const el = taRef.current;
     if (caret != null && el) {
       caretAfterRenderRef.current = null;
       el.focus();
