@@ -979,9 +979,14 @@ class TestTheSweptTree:
     def test_the_sweep_sees_the_shell_sites_it_was_extended_for(self) -> None:
         """The new class's own baseline: a detector that stopped matching must not pass.
 
-        The three names below are the sites this extension was written for, each gated by a
+        The two names below are the sites this extension was written for, each gated by a
         `skipif` on the Python's own wording. The label is asserted too: an arm that reaches
         the shell through a helper must say so, not "a same-file call".
+
+        A third name used to sit here — `test_the_release_asks_its_credential_question_
+        before_building.py`, which drove its gate step's shell text. It was deleted
+        2026-12-29 with the `verify-credentials` job it guarded (host: 「不要做这个事儿，这是
+        浪费时间」), and an entry naming a file that is gone fails this sweep.
 
         A fourth name used to sit here — `test_config.py`, whose installer class ran
         `install.sh` for the config file it wrote. Both went together: the configuration is
@@ -1005,7 +1010,6 @@ class TestTheSweptTree:
         assert {
             "test_a_step_without_its_product_refuses.py",
             "test_appimage_update_info.py",
-            "test_the_release_asks_its_credential_question_before_building.py",
         } <= set(seen), seen
         labels = {row[1]: row[2] for row in readings["test_a_step_without_its_product_refuses.py"].gated}
         assert "'bash' by bare name" in labels["test_a_step_that_finds_no_product_refuses_rather_than_skipping"], labels

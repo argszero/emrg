@@ -124,10 +124,10 @@ def test_build_release_checks_the_tag_form_before_building() -> None:
         "would satisfy a substring check"
     )
     needs = jobs.get("build", {}).get("needs")
-    # Membership, not identity: `build` may gain further gates (2026-10-08: the credential
-    # preflight, `verify-credentials`, which is asked before the build for the same reason
-    # this job is). What this pins is that the tag check is **on the path** — asserting the
-    # list was exactly `verify-tag` made a second gate look like a lost one.
+    # Membership, not identity: `build` may carry further gates beside this one — 2026-12-29,
+    # the credential preflight `verify-credentials` was removed because the host counts its
+    # macOS runner as wasted time. What this pins is that the tag check is **on the path** —
+    # asserting the list was exactly `verify-tag` made a second gate look like a lost one.
     needs = [needs] if isinstance(needs, str) else list(needs or [])
     assert "verify-tag" in needs, (
         f"`build` does not depend on `verify-tag` (needs={needs!r}) — the check is orphaned "
