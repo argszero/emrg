@@ -1175,6 +1175,46 @@ describe("文本文件的批注（宿主 2026-12-12T13:55）", () => {
     expect(surface().querySelector(".emrg-anno-mark")?.textContent).toBe("alpha");
   });
 
+  it("拖一次只留下一张卡片：途中经过的每一段都在改同一张的锚", async () => {
+    const { open } = renderPanel();
+    open("/p/emrg/a.txt");
+    await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
+
+    fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
+    // 拖拽不是一次选择：每跨过一个字符，编辑器就报一次，而每一段都落在上一段里面
+    select(0, 1);
+    select(0, 2);
+    select(0, 4);
+
+    expect(screen.getAllByTestId("anno-card")).toHaveLength(1);
+    expect(screen.getByTestId("anno-card")).toHaveTextContent("alph");
+    // 上色的那一处也跟着走，不是三段摞在一起
+    const marks = Array.from(surface().querySelectorAll(".emrg-anno-mark"))
+      .map((el) => el.textContent ?? "")
+      .join("");
+    expect(marks).toBe("alph");
+  });
+
+  it("已经写下话的卡片不会被后面的选择改锚，另框一段就是另一张", async () => {
+    const { open } = renderPanel();
+    open("/p/emrg/a.txt");
+    await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
+
+    fireEvent.click(screen.getByTestId("editor-toggle-annotate"));
+    select(0, 5);
+    fireEvent.change(screen.getByTestId("anno-body"), { target: { value: "first" } });
+    // 说了话的卡片是定下来的：再在它里面框一段，是新的一张，不改头一张的锚
+    select(1, 3);
+    const cards = screen.getAllByTestId("anno-card");
+    expect(cards).toHaveLength(2);
+    expect(cards[0]).toHaveTextContent("alpha");
+    expect(cards[0]).toHaveTextContent("first");
+
+    // 空白的那一张还在选：往另一段上框，是第三张
+    select(7, 10);
+    expect(screen.getAllByTestId("anno-card")).toHaveLength(3);
+  });
+
   it("发出去的消息和页面的批注同一个形状：完整的锚、写的话、文件与行号", async () => {
     const sent = vi.fn();
     const { open } = renderPanel({ onAnnotateSend: sent });

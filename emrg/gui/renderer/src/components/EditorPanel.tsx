@@ -579,6 +579,19 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     };
   };
 
+  /**
+   * One gesture is one card.
+   *
+   * A drag, or shift+arrow, reports the selection at every step it passes through, and each of
+   * those ranges sits inside the one just made. The last card whose note is still empty is the
+   * one being chosen, so a range that overlaps it moves that card's anchor instead of stacking
+   * another — the page's own path hears one report per mouse-up, which is why it never needed
+   * this. A card with words in it has stopped being chosen: a later range makes a card of its
+   * own rather than silently rewriting what was already said.
+   */
+  const overlapsLast = (last: EditorAnno, spot: EditorAnnoSpot): boolean =>
+    last.body === "" && last.path === spot.path && spot.from < last.to && last.from < spot.to;
+
   /** One spot as a card waiting for its note. The same stretch picked twice is one card. */
   const addAnnoSpot = (spot: EditorAnnoSpot): void => {
     setAnnoItems((prev) => {
@@ -590,6 +603,8 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       ) {
         return prev;
       }
+      const last = prev[prev.length - 1];
+      if (last && overlapsLast(last, spot)) return [...prev.slice(0, -1), { ...last, ...spot }];
       annoSeq.current += 1;
       return [
         ...prev,
