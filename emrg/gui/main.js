@@ -361,6 +361,9 @@ function main() {
   let browserObscured = false;
   let browserUrl = null;        // 当前页面地址（同一个地址、文件也没变，就不重新 load）
   let browserMtimeMs = null;    // 那个地址是本地文件时，load 它那一刻的 mtime（issue #3229）
+  // 视图里那一页属于哪个文件（宿主 2026-12-30）。视图只有一个，历史却会跨文件累积：从 A 的页面
+  // 跳到 B 的页面，B 的「后退」会退到 A 那一页，而界面上的 tab 还写着 B。
+  let browserFileKey = null;
   let browserBox = null;        // renderer 量出的那一格（CSS px）
   // 批注模式（宿主 2026-12-12T13:55）：默认关。开关在文件编辑器那一栏，主进程只记这个状态、
   // 按视图送下去——页面既改不了它，也不该自己决定要不要被批注。
@@ -3275,6 +3278,27 @@ function main() {
   }
 
   /**
+   * 清掉视图自己的历史（宿主 2026-12-30）。
+   *
+   * 视图只有一个，历史却会跨文件累积：给 B 打开浏览器模式之后按「后退」，回到的是 A 那一页，
+   * 而界面上的 tab 还写着 B、地址栏还是 A 的地址。所以换文件时清一次，「后退」只在本文件这一页
+   * 的历史里走；同一个文件里从地址栏跳走的那些页仍然留着。
+   */
+  function clearBrowserHistory() {
+    const contents =
+      browserView && !browserView.webContents.isDestroyed() ? browserView.webContents : null;
+    if (!contents) return;
+    // Electron 31 的接口挂在 webContents 上，32 起搬到 navigationHistory。
+    if (typeof contents.clearHistory === "function") contents.clearHistory();
+    else if (
+      contents.navigationHistory &&
+      typeof contents.navigationHistory.clear === "function"
+    ) {
+      contents.navigationHistory.clear();
+    }
+  }
+
+  /**
    * 把「现在在哪、能不能退、能不能进」告诉界面（宿主 2026-12-12T14:30）。
    *
    * 这三个答案只有视图自己知道，所以问它，不在这里另存一份历史——两份历史必然有一份是旧的，
@@ -3351,6 +3375,8 @@ function main() {
     const previous = browserUrl;
     const mtimeMs = fileMtimeMs(target);
     if (pageStillCurrent({ target, loaded: browserUrl, loadedMtimeMs: browserMtimeMs, mtimeMs })) {
+      // 没有重新载入也要答一次：界面刚切回这个 tab，那份地址在切换时已经被它清掉了。
+      pushNavState();
       return { ok: true, url: target };
     }
     try {
@@ -3427,8 +3453,18 @@ function main() {
     } else {
       return { ok: false, error: "invalid" };
     }
+    const key = `${origin ?? ""}\u0000${typeof p === "string" ? p.trim() : ""}\u0000${
+      typeof url === "string" ? url.trim() : ""
+    }`;
+    const switched = browserFileKey !== null && browserFileKey !== key;
     const loaded = await loadBrowserUrl(target);
     if (!loaded.ok) return loaded;
+    browserFileKey = key;
+    if (switched) {
+      // 换文件：清掉共用的历史，再报一次「现在能不能退」——清完就是不能退。
+      clearBrowserHistory();
+      pushNavState();
+    }
     browserVisible = true;
     updateBrowserBounds();
     return loaded;

@@ -200,5 +200,18 @@ test("远程机器的文件由浏览器自己的 scheme 送进视图（宿主 20
   // 远程来源的页面不再被一句「打不开」挡回去。
   const show = functionRegion("showBrowser");
   assert.match(show, /remoteUrlOf\(/, "远程页的地址是 emrg-remote，而不是本机的 file:");
+  // 宿主 2026-12-30：换文件时清掉视图的历史——共用的视图会把上一个文件的页面留在「后退」里，
+  // 界面上的 tab 却已经写着另一个文件。
+  const clearHistory = functionRegion("clearBrowserHistory");
+  assert.match(
+    clearHistory,
+    /clearHistory\(\)|navigationHistory\.clear\(\)/,
+    "清历史走视图自己的接口：Electron 31 在 webContents 上，32 起在 navigationHistory 上",
+  );
+  assert.match(
+    show,
+    /clearBrowserHistory\(\)/,
+    "showBrowser 换了文件要调它，否则 B 的后退会退回 A 那一页",
+  );
   assert.doesNotMatch(show, /error: "remote"/, "远程来源不再是拒绝的理由");
 });
