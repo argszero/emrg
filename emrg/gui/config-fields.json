@@ -19,7 +19,7 @@
       "ipc": "baseUrl",
       "control": "custom",
       "widget": "text",
-      "default": "https://api.openai.com/v1",
+      "default": "https://api.deepseek.com",
       "tab": "model"
     },
     {
