@@ -376,11 +376,13 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     y: number;
   } | null>(null);
   const tabMenuRef = useRef<HTMLDivElement | null>(null);
-  // Browser mode: the one tab that shows the page rather than its source, named by its id —
-  // the path alone would hand the mode to another machine's file of the same name. One tab
-  // and not a set, because the main process owns a single view — two tabs cannot both be
-  // the page. `null` therefore means every tab is showing source.
-  const [browserPath, setBrowserPath] = useState<string | null>(null);
+  // Browser mode: the tabs that show their page rather than their source, by id — the path
+  // alone would hand the mode to another machine's file of the same name. One entry per tab
+  // and not one for the panel (host, 2026-12-30): the mode belongs to the file it was turned
+  // on for, and the single slot this replaces forgot a file's mode the moment another file
+  // took it. The main process still owns a single view, so only the active tab's page can be
+  // on screen; this set is what each tab remembers for the way back.
+  const [browserTabs, setBrowserTabs] = useState<ReadonlySet<string>>(() => new Set());
   // The address bar's text, and why its last attempt failed — `empty`, `scheme` or `invalid`
   // in the policy module's own vocabulary.
   const [address, setAddress] = useState("");
@@ -513,7 +515,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   const activeLanguage = useMemo(() => languageFor(activeFile?.path ?? ""), [activeFile?.path]);
   // Whether this tab is showing its page, and whether it could: only a page has a second way
   // to be read, so only a page gets a mode.
-  const browserOn = activeFile !== null && browserPath === activeFile.id;
+  const browserOn = activeFile !== null && browserTabs.has(activeFile.id);
   // A page on another machine has no second way to be read: the native view shows this
   // computer's files and cannot reach that machine's bytes, so the toggle would offer a mode
   // that can only fail.
@@ -1094,6 +1096,26 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     void browserBridge()?.browserObscured?.({ obscured: overlaysOpen > 0 });
   }, [browserOn, overlaysOpen]);
 
+  // A closed tab takes its mode with it: an id kept in the set would open that file in browser
+  // mode the next time it is opened, which is not a choice anyone made for the new tab.
+  useEffect(() => {
+    const live = new Set(state.tabs.map((tab) => tab.id));
+    setBrowserTabs((prev) => {
+      const kept = new Set([...prev].filter((id) => live.has(id)));
+      return kept.size === prev.size ? prev : kept;
+    });
+  }, [state.tabs]);
+
+  // The address bar and the two history keys describe the page the view is showing, and the
+  // main process keeps one view for every tab — so switching files clears them until the view
+  // reports where it is. The other file's address sitting on this tab is a fact about a tab
+  // that is not on screen (host, 2026-12-30).
+  useEffect(() => {
+    setNavState(null);
+    setAddress("");
+    setBrowserError(null);
+  }, [activeFile?.id]);
+
   // ── browser mode (issue #3214) ────────────────────────────────────────────────
   //
   // Turning it on shows this tab's page; leaving — another tab, the panel unmounting — hides
@@ -1517,7 +1539,12 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
                 title={t("editor.browser")}
                 onClick={() => {
                   setBrowserError(null);
-                  setBrowserPath((prev) => (prev === activeFile.id ? null : activeFile.id));
+                  setBrowserTabs((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(activeFile.id)) next.delete(activeFile.id);
+                    else next.add(activeFile.id);
+                    return next;
+                  });
                 }}
               >
                 {toolIcon(TOOL_PATHS.browser)}

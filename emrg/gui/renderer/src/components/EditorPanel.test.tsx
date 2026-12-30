@@ -24,6 +24,7 @@ import { pushOverlay } from "../lib/overlay";
 
 const FILES: Record<string, string> = {
   "/p/emrg/a.txt": "alpha\nbeta\ngamma",
+  "/p/emrg/other.html": "<!doctype html>\n<title>other</title>\n",
   "/p/emrg/b.txt": "one\ntwo",
   "/p/emrg/sub/c.txt": "c",
   "/p/emrg/a.py": "alpha\nbeta\ngamma",
@@ -1059,6 +1060,31 @@ describe("HTML tab 的浏览器模式（issue #3214）", () => {
     open("/p/emrg/index.html", "/p/emrg", false);
     await waitFor(() => expect(screen.getByTestId("editor-browser")).toBeInTheDocument());
     expect(screen.getByTestId("editor-toggle-browser")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("给第二个文件打开浏览器模式，第一个文件还留着它自己那份（宿主 2026-12-30）", async () => {
+    const calls = stubBridge();
+    const { open } = renderPanel();
+    open("/p/emrg/index.html", "/p/emrg", false);
+    await waitFor(() => expect(screen.getByTestId("editor-toggle-browser")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("editor-toggle-browser"));
+    await waitFor(() => expect(calls.show).toHaveBeenLastCalledWith({ path: "/p/emrg/index.html" }));
+
+    // 第二个页面文件：它自己还没开过这个模式，所以开关是关的
+    open("/p/emrg/other.html", "/p/emrg", false);
+    await waitFor(() => expect(screen.getByTestId("editor-toggle-browser")).toBeInTheDocument());
+    expect(screen.getByTestId("editor-toggle-browser")).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(screen.getByTestId("editor-toggle-browser"));
+    await waitFor(() => expect(calls.show).toHaveBeenLastCalledWith({ path: "/p/emrg/other.html" }));
+
+    // 回到第一个文件，它自己的模式还在：不用再点一次开关
+    open("/p/emrg/index.html", "/p/emrg", false);
+    await waitFor(() =>
+      expect(screen.getByTestId("editor-toggle-browser")).toHaveAttribute("aria-pressed", "true"),
+    );
+    await waitFor(() =>
+      expect(calls.show).toHaveBeenLastCalledWith({ path: "/p/emrg/index.html" }),
+    );
   });
 
   it("地址栏回车把文本原样交给主进程；打不开时把理由写在下面", async () => {
