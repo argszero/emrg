@@ -102,7 +102,7 @@ export function WelcomeDialog({
         type="text"
         data-testid="welcome-base-url"
         value={baseUrl}
-        placeholder="https://api.openai.com/v1"
+        placeholder="https://api.deepseek.com"
         onChange={(e) => setBaseUrl(e.target.value)}
         style={{ width: "100%", boxSizing: "border-box" }}
       />
