@@ -348,10 +348,12 @@ AUTH_FILE_NAME = "auth.json"
 def auth_file() -> Path:
     """Returns where the configuration service's key lives, beside the file it replaces.
 
-    ``~/.emrg/global/auth.json``: ``{base_url, token, login, user_id}``, written at
-    :data:`CONFIG_FILE_MODE`. It is a **key, not configuration** — the design keeps it on
-    the machine for one reason, that the alternative is a browser round-trip on every
-    start — and it is deliberately not the file the settings page edits.
+    ``~/.emrg/global/auth.json``: ``{token, machine_id, login, user_id}``, written at
+    :data:`CONFIG_FILE_MODE`; a logout empties ``token`` and leaves ``machine_id`` where it
+    was, so the next login is this machine again rather than a second one. It is a **key,
+    not configuration** — the design keeps it on the machine for one reason, that the
+    alternative is a browser round-trip on every start — and it is deliberately not the
+    file the settings page edits.
 
     The path is derived here rather than in the module that reads it so the two files
     deciding where configuration comes from are one line apart, and so no second spelling

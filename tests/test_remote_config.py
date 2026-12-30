@@ -371,18 +371,27 @@ def test_a_corrupt_key_file_is_not_an_empty_login(tmp_path):
     assert caught.value.kind == "bad_token_file"
 
 
-@pytest.mark.parametrize(
-    "body",
-    [{}, {"machine_id": "machine-1"}, {"token": "   ", "login": "me"}],
-)
-def test_a_key_file_missing_what_it_needs_is_named(tmp_path, body):
+def test_a_key_file_that_is_not_an_object_is_still_named(tmp_path):
     target = tmp_path / "auth.json"
-    target.write_text(json.dumps(body), encoding="utf-8")
+    target.write_text(json.dumps(["tok-1"]), encoding="utf-8")
 
     with pytest.raises(rc.RemoteConfigError) as caught:
         rc.read_auth(path=target)
 
     assert caught.value.kind == "bad_token_file"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"machine_id": "machine-1"}, {"token": "   ", "login": "me"}],
+)
+def test_a_key_file_with_no_token_is_a_logout_not_a_fault(tmp_path, body):
+    """What a logout leaves: the id may stay, the token is empty, nobody is logged in."""
+    target = tmp_path / "auth.json"
+    target.write_text(json.dumps(body), encoding="utf-8")
+
+    assert rc.read_auth(path=target) is None
+    assert target.exists(), "a token-less key file is a logout, not litter"
 
 
 def test_a_key_file_without_a_machine_id_still_answers_who_logged_in(tmp_path):
@@ -412,6 +421,15 @@ def test_clear_auth_answers_whether_there_was_a_key(tmp_path):
     rc.write_auth(auth(), path=target)
     assert rc.clear_auth(path=target) is True
     assert not target.exists()
+
+
+def test_kept_machine_id_reads_through_a_logout_and_nothing_else(tmp_path):
+    target = tmp_path / "auth.json"
+    assert rc.kept_machine_id(path=target) == ""
+    target.write_text("{not json", encoding="utf-8")
+    assert rc.kept_machine_id(path=target) == ""
+    rc.write_auth(rc.AuthRecord(token="", machine_id="machine-1"), path=target)
+    assert rc.kept_machine_id(path=target) == "machine-1"
 
 
 # --------------------------------------------------------------------------- the login
@@ -1057,6 +1075,27 @@ def test_a_second_login_keeps_this_machines_id():
     assert rc.read_auth().machine_id == "machine-1"
 
 
+def test_a_login_after_a_logout_is_the_same_machine():
+    """Each half was tested and the join was not: a logout took the id with it."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/device/token"):
+            return httpx.Response(
+                200, json={"token": "tok-1", "login": "me", "user_id": "u-1"}
+            )
+        return httpx.Response(200, json=config_reply())
+
+    rc.command_login_poll("dc", client=client_for(handler))
+    first = rc.read_auth().machine_id
+    assert first, "the first login wrote no id to keep"
+
+    rc.command_logout(client=client_for(lambda request: httpx.Response(200, json={})))
+    assert rc.read_auth() is None, "the logout left a token behind"
+
+    rc.command_login_poll("dc", client=client_for(handler))
+
+    assert rc.read_auth().machine_id == first, "the account gained a second machine"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not a Windows fact")
 def test_the_key_file_a_login_poll_writes_is_private():
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1092,7 +1131,7 @@ def test_login_poll_needs_the_code_it_started_with():
     assert seen == []
 
 
-def test_logout_revokes_then_forgets():
+def test_logout_revokes_the_token_and_keeps_the_id():
     key_file()
     seen: list[httpx.Request] = []
 
@@ -1105,7 +1144,11 @@ def test_logout_revokes_then_forgets():
     assert got == {"ok": True, "was_logged_in": True, "cleared_unreadable_key": False}
     assert seen[0].method == "POST"
     assert str(seen[0].url) == f"{rc.DEFAULT_BASE_URL}{rc.API_PREFIX}/auth/logout"
-    assert rc.read_auth() is None, "logout left a key file behind"
+    assert rc.read_auth() is None, "the token stayed spendable after a logout"
+    assert rc.kept_machine_id() == "machine-1", "the logout took this machine's id with it"
+    assert json.loads(rc.auth_file().read_text(encoding="utf-8")) == {
+        "token": "", "machine_id": "machine-1", "login": "", "user_id": "",
+    }
 
 
 def test_logout_with_no_key_file_is_not_an_error():
@@ -1128,7 +1171,8 @@ def test_logout_clears_a_key_the_service_already_rejects():
     got = rc.command_logout(client=client_for(lambda request: httpx.Response(401, text="revoked")))
 
     assert got == {"ok": True, "was_logged_in": True, "cleared_unreadable_key": False}
-    assert rc.read_auth() is None, "a token the service refuses stayed on disk"
+    assert rc.read_auth() is None, "a token the service refuses is still spendable"
+    assert rc.kept_machine_id() == "machine-1"
 
 
 def test_logout_clears_an_unreadable_key_so_the_host_can_log_in_again():

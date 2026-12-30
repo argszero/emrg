@@ -2,7 +2,8 @@
 
 Configuration lives in one row of the service's database and nowhere else. This machine
 keeps two things: ``~/.emrg/global/auth.json`` — the token, the machine's own id, and the
-login to show on screen — and the parsed configuration the daemon holds in memory. There
+login to show on screen (a logout empties the token and leaves the id) — and the
+parsed configuration the daemon holds in memory. There
 is no configuration file, no local copy to fall back on, and no second address to
 configure: :data:`DEFAULT_BASE_URL` is the one address and :data:`API_PREFIX` the one
 prefix.
@@ -113,9 +114,11 @@ class AuthRecord:
     """The key file's content: who is logged in, and which machine this is.
 
     ``machine_id`` is generated once, at the first login on this machine
-    (``m_YYMMDD_HHMM_xxxxxxxx``), and then kept across logins so the selection made here
-    survives a logout. ``login`` is carried for the screen only: it is what the interface
-    can say before the service has answered.
+    (``m_YYMMDD_HHMM_xxxxxxxx``) and then kept — across logins and across a logout, which
+    empties the token and leaves the id where it is (:func:`forget_token`). The account
+    keys its machine rows by this id, so a logout that took it away would come back as a
+    second machine with none of the selection this one had made. ``login`` is carried for
+    the screen only: it is what the interface can say before the service has answered.
     """
 
     token: str
@@ -300,19 +303,14 @@ def _refuse_non_regular(path: Path) -> None:
         )
 
 
-def read_auth(path: Optional[Path] = None) -> Optional[AuthRecord]:
-    """Read the key file; ``None`` means no login has happened yet.
+def _read_key_file(target: Path) -> Optional[dict]:
+    """The key file's object, or ``None`` when there is no file there.
 
-    A missing file is the ordinary fresh-install answer and is not an error. A file that
-    exists and will not parse raises ``bad_token_file`` instead of also answering
-    ``None``: the two states call for the same next step but for different words, and the
-    one that hides a corrupt file behind "not logged in" is the one nobody investigates.
-
-    ``machine_id`` is *not* required here. A reader that only wants to know who is logged
-    in — the settings page's greeting — must keep working while the id is missing; the
-    endpoints that need it say so themselves (:meth:`RemoteConfig._machine_headers`).
+    A file that will not parse, or that holds something other than an object, raises
+    ``bad_token_file`` naming the path rather than answering ``None``: the two states call
+    for the same next step but for different words, and the one that hides a corrupt file
+    behind "not logged in" is the one nobody investigates.
     """
-    target = auth_file() if path is None else Path(path)
     try:
         _refuse_non_regular(target)
         text = target.read_text(encoding="utf-8")
@@ -328,15 +326,53 @@ def read_auth(path: Optional[Path] = None) -> Optional[AuthRecord]:
         raise RemoteConfigError(
             "bad_token_file", detail=f"{target} holds {type(data).__name__}, not an object"
         )
+    return data
+
+
+def read_auth(path: Optional[Path] = None) -> Optional[AuthRecord]:
+    """Read the key file; ``None`` means this machine holds no token to spend.
+
+    A missing file is the ordinary fresh-install answer and is not an error. Neither is a
+    file whose token is empty: that is what a logout leaves, the machine's id kept in
+    place with no key beside it (:func:`forget_token`), and calling it a fault would make
+    every logout read like a broken login. A file that will not parse, or that holds no
+    object, still raises ``bad_token_file``.
+
+    ``machine_id`` is *not* required here. A reader that only wants to know who is logged
+    in — the settings page's greeting — must keep working while the id is missing; the
+    endpoints that need it say so themselves (:meth:`RemoteConfig._machine_headers`).
+    """
+    target = auth_file() if path is None else Path(path)
+    data = _read_key_file(target)
+    if data is None:
+        return None
     token = data.get("token")
     if not isinstance(token, str) or not token.strip():
-        raise RemoteConfigError("bad_token_file", detail=f"{target} holds no token")
+        return None
     return AuthRecord(
         token=token.strip(),
         machine_id=str(data.get("machine_id") or ""),
         login=str(data.get("login") or ""),
         user_id=str(data.get("user_id") or ""),
     )
+
+
+def kept_machine_id(path: Optional[Path] = None) -> str:
+    """The id this machine knows itself by, or ``""`` when the file names none.
+
+    It answers while the file holds no token, which is exactly the state a logout leaves:
+    the id outlives the login it arrived with. An unreadable file answers ``""`` as well —
+    a caller that mints a fresh id loses a selection, never a secret.
+    """
+    target = auth_file() if path is None else Path(path)
+    try:
+        data = _read_key_file(target)
+    except (RemoteConfigError, OSError, ValueError):
+        return ""
+    if data is None:
+        return ""
+    machine_id = data.get("machine_id")
+    return (machine_id if isinstance(machine_id, str) else "").strip()
 
 
 def write_auth(record: AuthRecord, path: Optional[Path] = None) -> Path:
@@ -371,6 +407,22 @@ def clear_auth(path: Optional[Path] = None) -> bool:
         return True
     except FileNotFoundError:
         return False
+
+
+def forget_token(auth: AuthRecord, path: Optional[Path] = None) -> bool:
+    """Drop the token, keep the machine's id; ``True`` when there was a key to drop.
+
+    Unlinking the whole file took the id with it, and the account keys its machine rows by
+    that id: the next login arrived as a second machine on a fresh row, with none of the
+    selection this one had made. The revoked secret is the token, so the token is what
+    goes — the file is rewritten with it empty and the id it already carried. Without an
+    id there is nothing worth keeping and the file goes whole.
+    """
+    target = auth_file() if path is None else Path(path)
+    if not auth.machine_id:
+        return clear_auth(target)
+    write_auth(AuthRecord(token="", machine_id=auth.machine_id), path=target)
+    return True
 
 
 def _url(path: str) -> str:
@@ -1355,14 +1407,12 @@ def _machine_id_for_login() -> str:
 
     Reusing it is what makes a logout a *logout* rather than a new machine: the account's
     other machines are untouched either way, but this one comes back to the profile it
-    selected instead of being asked to choose again.
+    selected instead of being asked to choose again. The id is read with the token gone
+    (:func:`kept_machine_id`), so a login after a logout answers the same one.
     """
-    try:
-        existing = read_auth()
-    except (RemoteConfigError, OSError, ValueError):
-        existing = None
-    if existing is not None and existing.machine_id:
-        return existing.machine_id
+    kept = kept_machine_id()
+    if kept:
+        return kept
     return generate_machine_id()
 
 
@@ -1410,6 +1460,9 @@ def command_logout(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
     where it is and the refusal in the frame, so the host can retry; forgetting first
     would strand a live token on the service that nothing here can revoke.
 
+    What goes is the token. The machine's id stays (:func:`forget_token`), so the next
+    login is this machine again rather than a second one on the account.
+
     Two answers clear the local key even though the service said no:
 
     * ``unauthorized`` — the token is already dead there, which is the state logout was
@@ -1440,7 +1493,13 @@ def command_logout(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
     except RemoteConfigError as exc:
         if exc.kind != "unauthorized":
             return exc.as_dict()
-    return {"ok": True, "was_logged_in": clear_auth(), "cleared_unreadable_key": False}
+    try:
+        was_logged_in = forget_token(auth)
+    except (NotARegularFile, OSError, ValueError) as exc:
+        return RemoteConfigError(
+            "unwritable", detail=f"{auth_file()} cannot be rewritten: {exc}"
+        ).as_dict()
+    return {"ok": True, "was_logged_in": was_logged_in, "cleared_unreadable_key": False}
 
 
 def command_list_machines(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
