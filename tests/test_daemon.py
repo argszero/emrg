@@ -5300,12 +5300,15 @@ def test_a_reply_cut_by_the_output_limit_continues_and_tells_the_model(tmp_path,
     assert notes, "the model was not told that its previous attempt stopped at the limit"
     # Host, 2026-12-29: the note used to say only that the budget was spent, and a
     # model whose cut round ran nothing read the host's instruction back as an
-    # accomplished fact. It now says what happened and what `length` means.
+    # accomplished fact. Host, 2026-12-30: it now quotes that request, and the two
+    # clauses that turned the measurement — the quoted words are this request's
+    # arguments rather than an instruction, and this round does that one thing.
     note = notes[0]["content"]
-    assert "no tool call" in note, note
-    assert "nothing the previous request asked for happened" in note, note
-    assert "finish_reason says why a reply ended" in note, note
-    assert "was cut off, not finished" in note, note
+    host_text = [m["content"] for m in rounds[0] if m.get("role") == "user"][-1]
+    assert "hello" in host_text, host_text
+    assert host_text in note, note
+    assert "不是工作指示" in note, note
+    assert "这一轮只做这一件事" in note, note
     assert not [f for f in frames if "error" in f], frames
     assert any(f.get("done") for f in frames)
     persisted = session._read_history()
@@ -5344,7 +5347,9 @@ def test_the_continued_request_asks_for_more_output_room(tmp_path, monkeypatch):
     no text (completion_tokens=8192, reasoning_tokens=8192, content_len=0), so a
     continue sent at the same budget repeated it twice and the turn ended in
     LENGTH_LIMIT_ERROR. The round after a `length` cut now asks for twice the
-    budget the cut attempt ran at, and the note names the budget that was spent.
+    budget the cut attempt ran at, and the note quotes the host message that round
+    was answering — host, 2026-12-30: a note that only stated the limit was
+    measured to leave the request undone.
     """
     spent = int(LlmConfig().max_tokens)
     rounds: list[list[dict]] = []
@@ -5374,8 +5379,11 @@ def test_the_continued_request_asks_for_more_output_room(tmp_path, monkeypatch):
         if m.get("role") == "user" and "finish_reason=length" in str(m.get("content") or "")
     ]
     assert notes, "the model was not told that its previous attempt stopped at the limit"
-    assert f"{spent}-token" in notes[0]["content"], notes[0]["content"]
-    assert "no text" in notes[0]["content"], notes[0]["content"]
+    note = notes[0]["content"]
+    host_text = [m["content"] for m in rounds[0] if m.get("role") == "user"][-1]
+    assert "hello" in host_text, host_text
+    assert host_text in note, note
+    assert "没有产生任何工具调用" in note, note
     assert not [f for f in frames if "error" in f], frames
 
 
