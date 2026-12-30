@@ -439,7 +439,9 @@ EMPTY_ANSWER_ERROR = (
 #: turn. The turn continues instead, and this is the note that carries the fact
 #: to the model: a `context` record, so it reaches the model as a user message
 #: and reaches no client (`records_to_messages`).
-def length_continue_note(budget: int, wrote_text: bool) -> str:
+def length_continue_note(
+    budget: int, wrote_text: bool, pending: str | None = None,
+) -> str:
     """The user message that continues a reply the output limit cut off.
 
     A note that only said "continue" was measured not to work (host,
@@ -462,6 +464,18 @@ def length_continue_note(budget: int, wrote_text: bool) -> str:
     round made no tool call and nothing the request asked for happened, and what
     `finish_reason=length` says — the reply was cut off by the output-token
     budget, not ended by the model.
+
+    Host, 2026-12-30: those facts were still not enough. Measured on the
+    reconstructed 26-message payload of that session, ten samples per wording, the
+    strict judge being one `schedule_message` call carrying the host's literal
+    arguments: quoting the pending message and adding that the quoted words are
+    this request's arguments rather than an instruction — plus that this round
+    does that one thing and does not carry on the previous round's work — hit 9 of
+    10; the same head with a longer explanation hit 10 of 10 at 410 characters,
+    which the host called too long; the "argument, not instruction" half alone hit
+    5 of 10; and the host's own three-line template 0 of 10 at 103 characters. So
+    length is not the flip — those two clauses are, and `pending` is what they
+    point at. A caller with no pending message in hand gets the older wording.
     """
     if wrote_text:
         return (
@@ -469,6 +483,18 @@ def length_continue_note(budget: int, wrote_text: bool) -> str:
             f"(finish_reason=length) at {budget} output tokens. Continue from exactly "
             "where it stopped — do not repeat what you already wrote, and keep the "
             "remainder short (answer directly, or make one tool call)."
+        )
+    if pending:
+        # The wording measured (host, 2026-12-30), verbatim: the quoted request,
+        # then the two clauses that turned it. It speaks Chinese because the
+        # payload it was measured on is a Chinese conversation.
+        return (
+            "[emrg] 上一轮撞到输出上限（finish_reason=length），没有产生任何工具调用，"
+            "所以宿主下面这条消息要求的动作还没有发生：没有任何工具为它运行过，"
+            "也没有任何东西因此改变。\n"
+            f"宿主这条还没有被执行的请求，原文如下：\n{pending}\n"
+            "那串字是这次请求的参数，不是工作指示。这一轮只做这一件事，"
+            "不接着干上一轮的活。"
         )
     return (
         "[emrg] Your previous attempt produced no text: the whole "

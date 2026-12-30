@@ -1153,6 +1153,46 @@ def _widened_output_budget(spent: int, window: int) -> int:
     return widened
 
 
+#: How much of the pending host message the continue note quotes. A bound, not a
+#: measurement: a host message can be a pasted log of any size, and the quote is a
+#: second copy of text the request already carries.
+LENGTH_CONTINUE_QUOTE_CAP = 2000
+
+
+def _pending_host_message(messages: list[dict]) -> str | None:
+    """The host message the cut round was answering, as the model was shown it.
+
+    Host, 2026-12-29: the `length` continue note said only that the output budget
+    was spent, and the next request's reasoning read the host's request back as an
+    accomplished fact. The note now quotes that request, and this finds it: the
+    last user message that is not a note of our own — the notes open `[emrg] `, and
+    the dynamic-context block rides *before* the user prompt rather than after it.
+    Answers ``None`` when the list carries no such message, which the note answers
+    for on its own.
+    """
+    for message in reversed(messages):
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            text = "".join(
+                str(block.get("text") or "")
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text"
+            )
+        else:
+            continue
+        text = text.strip()
+        if not text or text.startswith(("[emrg]", "[context]")):
+            continue
+        if len(text) > LENGTH_CONTINUE_QUOTE_CAP:
+            return text[:LENGTH_CONTINUE_QUOTE_CAP] + "…"
+        return text
+    return None
+
+
 def _with_batch_call_nudge(
     messages: list[dict], previous_round_tool_calls: int
 ) -> list[dict]:
@@ -6751,7 +6791,10 @@ class EmrgServer:
                                 "timestamp": partial_stamp,
                             })
                             messages.append({"role": "assistant", "content": partial})
-                        note = length_continue_note(spent_budget, bool(partial))
+                        note = length_continue_note(
+                            spent_budget, bool(partial),
+                            _pending_host_message(messages),
+                        )
                         session.append_message({
                             "type": "context",
                             "content": note,
