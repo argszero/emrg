@@ -27,7 +27,9 @@ from emrg.tools.base import non_regular_kind
 
 @dataclass
 class LlmConfig:
-    base_url: str = "https://api.openai.com/v1"
+    # DeepSeek's own address, with no trailing /v1 (host, 2026-12-30: the default
+    # endpoint should be https://api.deepseek.com).
+    base_url: str = "https://api.deepseek.com"
     api_key: str = ""
     model: str = "gpt-4o-mini"
     max_tokens: int = 8192
@@ -486,7 +488,7 @@ def parse_config(text: str) -> EmrgConfig:
         stream_opts = raw_stream_opts  # explicit None disables it
 
     llm = LlmConfig(
-        base_url=llm_data.get("base_url", "https://api.openai.com/v1"),
+        base_url=llm_data.get("base_url", "https://api.deepseek.com"),
         api_key=llm_data.get("api_key", ""),
         model=llm_data.get("model", "gpt-4o-mini"),
         max_tokens=llm_data.get("max_tokens", 8192),

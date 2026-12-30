@@ -65,7 +65,7 @@ def test_the_default_config_path_is_redirected_into_the_scratch_tree(tmp_path):
 
 def test_llm_config_defaults():
     cfg = LlmConfig()
-    assert cfg.base_url == "https://api.openai.com/v1"
+    assert cfg.base_url == "https://api.deepseek.com"
     assert cfg.api_key == ""
     assert cfg.model == "gpt-4o-mini"
     assert cfg.max_tokens == 8192
