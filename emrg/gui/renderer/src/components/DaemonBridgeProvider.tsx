@@ -238,7 +238,6 @@ interface EmrgWindow {
     configLoginPoll?: (p: { deviceCode: string }) => Promise<unknown>;
     configSwitchProfile?: (p: { name: string }) => Promise<unknown>;
     configCreateProfile?: (p: { name: string }) => Promise<unknown>;
-    configSaveKey?: (p: { apiKey: string }) => Promise<unknown>;
     configLogout?: () => Promise<unknown>;
     openExternal?: (p: { url: string }) => Promise<unknown>;
   };

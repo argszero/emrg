@@ -2580,22 +2580,6 @@ function main() {
       return { ok: true, deleted: frame.deleted || name.trim() };
     });
 
-    ipcMain.handle("emrg:configSaveKey", async (_e, { apiKey } = {}) => {
-      if (typeof apiKey !== "string" || !apiKey.trim()) return { ok: false, kind: "bad_request" };
-      const read = await settingsRead();
-      if (!read.ok) return { ok: false, kind: read.kind || "unknown" };
-      if (!read.activeName) return { ok: false, kind: "no_active_profile" };
-      // One key, one write: the profile's other keys are not this screen's to restate, and
-      // another machine's edit to them survives because they never travel.
-      const res = await configCommand(
-        "set_config",
-        { profile: read.activeName, set: { "llm.api_key": apiKey.trim() }, unset: [] },
-        20000,
-      );
-      if (!res || res.ok === false) return { ok: false, kind: (res && res.kind) || "unreachable" };
-      return { ok: true, rev: res.rev };
-    });
-
     ipcMain.handle("emrg:configLogout", async () => {
       const frame = await configCommand("logout", {}, 20000);
       if (!frame || frame.ok === false) return { ok: false, kind: (frame && frame.kind) || "unreachable" };

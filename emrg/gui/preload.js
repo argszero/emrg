@@ -173,7 +173,6 @@ const api = {
   configCreateProfile: (payload) => ipcRenderer.invoke("emrg:configCreateProfile", payload),
   // 宿主 2026-12-16：设置页删除一个配置；服务端拒绝「正在被某台机器用着」的那个。
   configDeleteProfile: (payload) => ipcRenderer.invoke("emrg:configDeleteProfile", payload),
-  configSaveKey: (payload) => ipcRenderer.invoke("emrg:configSaveKey", payload),
   configLogout: () => ipcRenderer.invoke("emrg:configLogout"),
   // Session terminals (docs/20261225-终端.html §03): one invoke for the five commands with
   // a reply, one fire-and-forget for the two without (`terminal_input` / `terminal_resize`).

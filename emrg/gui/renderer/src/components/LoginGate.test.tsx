@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { LoginGate, nextPollDelayMs, type ConfigState } from "./LoginGate";
 import { ZH_DICT } from "../lib/i18n-dicts";
 import { I18nProvider } from "../lib/i18n";
+import { onViewRequest } from "../lib/viewRequest";
 
 /**
  * LoginGate.test.tsx — 未配置机器上那道门（design §04/§06）。
@@ -43,7 +44,6 @@ function install(overrides: Partial<Channels> = {}): Channels {
     configLoginPoll: vi.fn(async () => ({ ok: true, login: "argszero" })),
     configSwitchProfile: vi.fn(async () => ({ ok: true, active: "work" })),
     configCreateProfile: vi.fn(async () => ({ ok: true, active: "default" })),
-    configSaveKey: vi.fn(async () => ({ ok: true })),
     openExternal: vi.fn(async () => undefined),
     ...overrides,
   };
@@ -386,8 +386,8 @@ describe("LoginGate", () => {
     await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
   });
 
-  it("选了配置但里面没有 Key：填上并保存，这一屏才结束", async () => {
-    const channels = install({
+  it("选了配置但里面没有 Key：只给一句引导，不再当场要人填", async () => {
+    install({
       configState: vi.fn(async () => ({
         ...GATE_STATE,
         loggedIn: true,
@@ -399,16 +399,17 @@ describe("LoginGate", () => {
     const onReady = vi.fn();
     renderGate({ configured: false, onReady });
     await screen.findByTestId("login-gate");
-    const input = screen.getByTestId("login-gate-key");
-    await userEvent.type(input, "  sk-test-key  ");
-    await userEvent.click(screen.getByText(ZH_DICT["gate.save"]));
-    // 前后空格不进配置：一个粘贴来的 Key 带着换行或空格是常事，而配置里那串要能直接用。
-    expect(channels.configSaveKey).toHaveBeenCalledWith({ apiKey: "sk-test-key" });
-    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+
+    // 宿主 2026-12-30：刚用 GitHub 登录完就被问 API Key，人只会发懵——这一屏只指路。
+    expect(
+      screen.getByText(ZH_DICT["gate.noKey"].replace("{name}", "work")),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("login-gate-key")).toBeNull();
+    expect(onReady).not.toHaveBeenCalled();
   });
 
-  it("保存失败时留下原因，而不是悄悄结束", async () => {
-    const channels = install({
+  it("引导那颗按钮把人送去设置页，这一屏随之收起", async () => {
+    install({
       configState: vi.fn(async () => ({
         ...GATE_STATE,
         loggedIn: true,
@@ -416,17 +417,16 @@ describe("LoginGate", () => {
         active: "work",
         profiles: [{ name: "work", rev: 3 }],
       })),
-      configSaveKey: vi.fn(async () => ({ ok: false, kind: "bad_request" })),
     });
-    const onReady = vi.fn();
-    renderGate({ configured: false, onReady });
+    const seen: string[] = [];
+    const off = onViewRequest((view) => seen.push(view));
+    renderGate({ configured: false, onReady: vi.fn() });
     await screen.findByTestId("login-gate");
-    await userEvent.type(screen.getByTestId("login-gate-key"), "sk-nope");
-    await userEvent.click(screen.getByText(ZH_DICT["gate.save"]));
-    expect(
-      await screen.findByText(ZH_DICT["gate.saveFailed"].replace("{kind}", "bad_request")),
-    ).toBeInTheDocument();
-    expect(onReady).not.toHaveBeenCalled();
-    expect(channels.configSaveKey).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(screen.getByTestId("login-gate-open-settings"));
+
+    expect(seen).toEqual(["settings"]);
+    await waitFor(() => expect(screen.queryByTestId("login-gate")).toBeNull());
+    off();
   });
 });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useI18n } from "../lib/i18n";
+import { onViewRequest } from "../lib/viewRequest";
 import { logLine } from "../lib/log";
 import { useSnapshotStore } from "../hooks/useSnapshotStore";
 import { useDaemonBridge } from "./DaemonBridgeProvider";
@@ -1117,6 +1118,21 @@ export function Shell() {
 
   /** 工作区视图切换（vanilla app.js switchView 语义）：
    *  点当前面板 → toggle 回会话视图；点其他面板 → 切换；点 sessions → 回会话视图 */
+  /**
+   * 登录闸门那句「去设置里填」发来的换页请求（宿主 2026-12-30）。
+   *
+   * 它与点导航栏不是一回事：`switchView` 点当前面板会 toggle 回会话，而这里要的就是设置页
+   * 本身，所以直接 set。闸门与 Shell 是兄弟节点，这条线是 `lib/viewRequest`。
+   */
+  useEffect(
+    () =>
+      onViewRequest((view) => {
+        setSwitchError(null);
+        setActiveView(view);
+      }),
+    [],
+  );
+
   function switchView(view: SidebarViewId): void {
     // 换视图即离开那次失败的操作现场，提示随之退场（issue #2637）
     setSwitchError(null);

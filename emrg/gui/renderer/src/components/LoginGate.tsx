@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useDaemonBridge } from "./DaemonBridgeProvider";
 import { useI18n } from "../lib/i18n";
+import { requestView } from "../lib/viewRequest";
 import { useSnapshotStore } from "../hooks/useSnapshotStore";
 
 export interface ConfigState {
@@ -60,7 +61,6 @@ interface GateChannels {
   configLoginPoll?: (p: { deviceCode: string }) => Promise<PollAnswer | null>;
   configSwitchProfile?: (p: { name: string }) => Promise<SimpleAnswer | null>;
   configCreateProfile?: (p: { name: string }) => Promise<SimpleAnswer | null>;
-  configSaveKey?: (p: { apiKey: string }) => Promise<SimpleAnswer | null>;
   openExternal?: (p: { url: string }) => Promise<unknown>;
   copyText?: (p: { text: string }) => Promise<SimpleAnswer | null>;
   /** 渲染进程的日志桥，写进 main 那份日志文件。可选：测试的替身不一定给。 */
@@ -205,10 +205,11 @@ export function LoginGate({ configured, onReady }: GateProps) {
   /** 这个码是什么时候换来的。卡片上只有码没有时刻，人分不清浏览器里那个是不是新的。 */
   const [codeAt, setCodeAt] = useState(0);
   const [name, setName] = useState("");
-  const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState(false);
   /** 最近一次问到的结果，带秒。空字符串表示这一屏还没有问过。 */
   const [note, setNote] = useState("");
+  /** 「去设置里填」按过了：这一屏在那一种状态下不再挡人（宿主 2026-12-30）。 */
+  const [skippedKey, setSkippedKey] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** 当前两跳之间的间隔：`slow_down` 会把它加长，所以它不是常数。 */
   const pollGap = useRef(5000);
@@ -514,26 +515,12 @@ export function LoginGate({ configured, onReady }: GateProps) {
     }
   }, [finish, name]);
 
-  const saveKey = useCallback(async () => {
-    const c = channels();
-    if (!c?.configSaveKey || !apiKey.trim()) return;
-    setBusy(true);
-    setError("");
-    try {
-      const answer = await c.configSaveKey({ apiKey: apiKey.trim() });
-      if (!answer?.ok) {
-        setError(t("gate.saveFailed", { kind: (answer && answer.kind) || "unknown" }));
-        return;
-      }
-      finish();
-    } finally {
-      setBusy(false);
-    }
-  }, [apiKey, finish]);
-
   if (configured) return null;
   // 还没问出结果就先不画：闪一下"正在检查"只是噪音。
   if (state === null) return null;
+  // 按了「去设置里填」之后这一屏收起。只在「登录了、选了配置，就差一个 Key」这一句上
+  // 收起：登出之后 loggedIn 变 false，门自己回来。
+  if (skippedKey && state.loggedIn && state.active) return null;
 
   const why = state.ok ? "" : state.kind || "unknown";
   return (
@@ -619,15 +606,15 @@ export function LoginGate({ configured, onReady }: GateProps) {
           <>
             <div>{t("gate.noKey", { name: state.active })}</div>
             <div style={{ display: "flex", gap: 8 }}>
-              <input
-                style={INPUT}
-                placeholder="sk-..."
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                data-testid="login-gate-key"
-              />
-              <button style={PRIMARY} onClick={() => void saveKey()} disabled={busy || !apiKey.trim()}>
-                {t("gate.save")}
+              <button
+                style={PRIMARY}
+                onClick={() => {
+                  setSkippedKey(true);
+                  requestView("settings");
+                }}
+                data-testid="login-gate-open-settings"
+              >
+                {t("gate.openSettings")}
               </button>
             </div>
           </>

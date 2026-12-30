@@ -151,7 +151,6 @@ const EXPECTED_INVOKE_METHODS = [
   "configSwitchProfile",
   "configCreateProfile",
   "configDeleteProfile",
-  "configSaveKey",
   "configLogout",
 ];
 
