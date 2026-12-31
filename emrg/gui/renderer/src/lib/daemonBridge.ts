@@ -1535,6 +1535,13 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
   function handleFrame(frame: DaemonEventFrame): void {
     const { type, data } = frame;
     const sid = frame.sid ?? null;
+    // 一帧还在来的帧就是「那个会话又回来了」。`disconnected` 只在隧道断掉那一刻说一次，
+    // 断点续传、轮次继续、队列重报都不会再有人替它撤销——横幅于是挂到窗口关闭为止
+    // （宿主 2026-12-31 的截图：resume 成功的同一分钟 banner 还在，当天 v0.4.77 那台机器
+    // 记了 10 次）。除了 `disconnected` 自己，来谁的帧就撤谁的标记。
+    if (sid && type !== "disconnected" && store.get().disconnectedBySid[KEY(sid)]) {
+      sidDisconnected(sid, false);
+    }
     switch (type) {
       case "terminal_output":
       case "terminal_exit":

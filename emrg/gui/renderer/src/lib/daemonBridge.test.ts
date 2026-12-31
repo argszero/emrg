@@ -713,6 +713,50 @@ describe("createDaemonBridge", () => {
     expect(segs.every((s) => !s.typing)).toBe(true);
   });
 
+  it("断连后 resume_result 回来 → 标记复位（横幅撤掉，宿主 2026-12-31 的截图）", () => {
+    const { emit, bridge } = setup();
+    emit({ type: "disconnected", data: {}, sid: "s1" });
+    // 前提先钉住：断开确实立起了标记 —— 否则下面的 false 可能是空过的
+    expect(bridge.store.get().disconnectedBySid["s1"]).toBe(true);
+    emit({
+      type: "command_result",
+      data: { type: "resume_result", session_id: "s1", meta: { turn: { running: false, started_at: null } } },
+      sid: "s1",
+    } as DaemonEventFrame);
+    expect(bridge.store.get().disconnectedBySid["s1"]).toBe(false);
+  });
+
+  it("断连后该会话的任意活帧到达都复位，不只是 resume_result", () => {
+    for (const type of ["message_delta", "done", "inbox"]) {
+      const { emit, bridge } = setup();
+      emit({ type: "disconnected", data: {}, sid: "s1" });
+      expect(bridge.store.get().disconnectedBySid["s1"]).toBe(true);
+      emit({
+        type,
+        data: type === "message_delta" ? { chunks: [{ request_id: "r1", content: "a" }] } : {},
+        sid: "s1",
+      } as DaemonEventFrame);
+      expect(bridge.store.get().disconnectedBySid["s1"], `${type} 到达后仍挂着断连`).toBe(false);
+    }
+  });
+
+  it("复位只作用于到达的那一帧的 sid：s2 的帧不清 s1 的断开", () => {
+    const { emit, bridge } = setup();
+    emit({ type: "disconnected", data: {}, sid: "s1" });
+    emit({ type: "disconnected", data: {}, sid: "s2" });
+    emit({ type: "message_delta", data: { chunks: [{ request_id: "r1", content: "b" }] }, sid: "s2" });
+    const st = bridge.store.get();
+    expect(st.disconnectedBySid["s2"]).toBe(false);
+    expect(st.disconnectedBySid["s1"]).toBe(true);
+  });
+
+  it("disconnected 帧自己不复位自己：重连失败又断一次，标记仍是 true", () => {
+    const { emit, bridge } = setup();
+    emit({ type: "disconnected", data: {}, sid: "s1" });
+    emit({ type: "disconnected", data: {}, sid: "s1" });
+    expect(bridge.store.get().disconnectedBySid["s1"]).toBe(true);
+  });
+
   it("未知事件类型静默忽略", () => {
     const { emit, transcript } = setup();
     emit({ type: "future_type", data: {}, sid: null });
