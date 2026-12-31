@@ -507,6 +507,30 @@ def length_continue_note(
         "directly, or make one tool call)."
     )
 
+
+def truncated_tool_call_note(budget: int, tool_names: list[str]) -> str:
+    """The note that resumes a turn whose tool call was cut off by the output limit.
+
+    Measured 2026-12-31 (session s_261211_1631_bca992e2, 11:05): a `write` call
+    carrying a whole HTML page hit the 8,192-token output budget mid-JSON —
+    `finish_reason=length`, `completion_tokens=8192`, the arguments 18,845 then
+    23,990 characters and both unterminated. Nothing ran, and the old code said so
+    only as "Error: no file_path provided", so the model re-sent the same size write
+    and was cut again. The note states the two facts it had no way to learn: the
+    budget covers a call's arguments as well as its text, and this call never ran.
+    """
+    names = ", ".join(tool_names) or "tool"
+    return (
+        "[emrg] Your previous reply was cut off by the output limit "
+        f"(finish_reason=length) at {budget} output tokens while writing the "
+        f"arguments of a {names} call. The arguments ended mid-JSON, so that call "
+        "did not run and nothing changed. That budget covers a call's arguments as "
+        "well as its text, and one call whose arguments are a whole file exceeds "
+        "it: re-issue it in smaller pieces (write the file in several writes, or "
+        "build it with a shell command) instead of reasoning further."
+    )
+
+
 #: The client-facing text when the continue budget is spent and the model still
 #: produced nothing: the host has to know the limit is what stopped it, and what
 #: to change.

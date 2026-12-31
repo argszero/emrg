@@ -5387,6 +5387,104 @@ def test_the_continued_request_asks_for_more_output_room(tmp_path, monkeypatch):
     assert not [f for f in frames if "error" in f], frames
 
 
+# Host, 2026-12-31: a `write` call carrying a whole HTML page was cut off by the
+# output limit mid-JSON (finish_reason=length, completion_tokens=8192, the arguments
+# 18,845 then 23,990 characters, both unterminated — session s_261211_1631_bca992e2,
+# 11:05). The loop parsed them into `{}` and ran the tool anyway, so `write` answered
+# "Error: no file_path provided"; and the continue ladder never saw the round, because
+# its condition asks the cut round to carry no tool call. Measured across that agent's
+# 27 sessions: 52 such answers, 44 of them for calls whose arguments never parsed.
+# The turn now continues at twice the budget and the model is told nothing ran.
+
+
+def test_a_tool_call_cut_off_mid_json_is_not_run_and_the_turn_continues(tmp_path, monkeypatch):
+    """The cut round takes the continue ladder instead of running a call on `{}`."""
+    spent = int(LlmConfig().max_tokens)
+    target = tmp_path / "page.html"
+    rounds: list[list[dict]] = []
+    budgets: list[int | None] = []
+
+    async def stream(messages, tools=None, exchange=None, max_tokens=None):
+        rounds.append([dict(m) for m in messages])
+        budgets.append(max_tokens)
+        if len(rounds) == 1:
+            yield {"content": None, "tool_calls": [{
+                "id": "call_cut", "index": 0,
+                "function": {"name": "write", "arguments": '{"content": "<html>'},
+            }], "finish_reason": "length", "usage": None}
+            return
+        yield {"content": "the answer after continuing", "tool_calls": None,
+               "finish_reason": "stop", "usage": None}
+
+    session, frames = _drive_tool_loop_with_stream(tmp_path, monkeypatch, stream)
+
+    assert len(rounds) == 2, (
+        "a round the output limit cut mid-call must continue the turn, "
+        f"got {len(rounds)} request(s)"
+    )
+    assert budgets[1] == spent * 2, (
+        f"the continued request must ask for more room than the {spent} tokens the "
+        f"cut attempt spent, got {budgets[1]}"
+    )
+    notes = [
+        m for m in rounds[1]
+        if m.get("role") == "user" and "mid-JSON" in str(m.get("content") or "")
+    ]
+    assert notes, "the model was not told that the output limit cut its call's arguments"
+    assert "did not run" in notes[0]["content"], notes[0]["content"]
+    persisted = session._read_history()
+    assert not [m for m in persisted if m.get("type") == "tool_result"], (
+        "a call whose arguments never arrived whole must not run"
+    )
+    assert [m for m in persisted if m.get("type") == "context"], (
+        "the continued turn must record the note it sent the model"
+    )
+    assert not target.exists(), "the write ran on arguments that never arrived whole"
+    answers = [m.get("content") for m in persisted if m.get("role") == "assistant"]
+    assert answers == ["the answer after continuing"], answers
+    assert (tmp_path / "planted-fire-round-complete").exists(), (
+        "the continued turn finished with a real answer and must stamp the completed round"
+    )
+
+
+def test_a_call_whose_arguments_are_not_json_is_refused_instead_of_run_as_empty(
+    tmp_path, monkeypatch
+):
+    """The silent `{}` fallback answered "no file_path provided" for a cut round.
+
+    The model was told its argument was wrong when the round's output had run out,
+    so it re-sent the same size write. The refusal names the arguments that did not
+    arrive whole instead of a field the model can be talked into re-supplying.
+    """
+    target = tmp_path / "page.html"
+    rounds: list[int] = []
+
+    async def stream(messages, tools=None, exchange=None, max_tokens=None):
+        rounds.append(1)
+        if len(rounds) == 1:
+            yield {"content": None, "tool_calls": [{
+                "id": "call_broken", "index": 0,
+                "function": {"name": "write", "arguments": '{"content": "abc'},
+            }], "finish_reason": "tool_calls", "usage": None}
+            return
+        yield {"content": "the answer", "tool_calls": None,
+               "finish_reason": "stop", "usage": None}
+
+    session, frames = _drive_tool_loop_with_stream(tmp_path, monkeypatch, stream)
+
+    results = [m for m in session._read_history() if m.get("type") == "tool_result"]
+    assert len(results) == 1, results
+    assert results[0].get("error") is True, results[0]
+    assert "not valid JSON" in results[0]["content"], results[0]["content"]
+    assert "file_path" not in results[0]["content"], (
+        "the model was told its argument was wrong when its arguments never arrived whole"
+    )
+    assert not target.exists()
+    assert len(rounds) == 2, (
+        f"the turn must carry on after a refused call, got {len(rounds)} request(s)"
+    )
+
+
 # ── the subject has to be a regular file ──────────────────────────
 #
 # An open is not a read: on a FIFO a read blocks until a writer appears, on a socket

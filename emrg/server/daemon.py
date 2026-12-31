@@ -74,6 +74,7 @@ from emrg.server.llm import (
     classify_llm_error,
     is_overlong_error,
     length_continue_note,
+    truncated_tool_call_note,
     with_content_risk_hint,
 )
 from emrg.server.git_utils import (
@@ -1002,6 +1003,45 @@ def _tool_call_labels(tool_calls) -> list[str]:
     if total < 2:
         return [""] * total
     return [f"({index}/{total}) " for index in range(1, total + 1)]
+
+
+def _tool_arguments_problem(raw: str, finish_reason: str | None = None) -> str | None:
+    """Why this call's raw arguments cannot be handed to a tool, or ``None`` when they can.
+
+    Measured 2026-12-31 (host, session s_261211_1631_bca992e2, 11:05): a ``write``
+    call carrying a whole HTML page hit the 8,192-token output budget mid-JSON —
+    ``finish_reason=length``, ``completion_tokens=8192``, the arguments 18,845 then
+    23,990 characters and both unterminated. The loop parsed them into ``{}`` and
+    ran the tool anyway, so ``write`` answered "Error: no file_path provided": the
+    model was told its argument was wrong when the round had run out of output
+    budget, and it re-sent the same size write (in that agent's sessions, 44 of the
+    52 such answers belong to calls whose arguments never parsed).
+
+    ``finish_reason`` is the round's own verdict and only shapes the wording: a
+    ``length`` round names the output limit, anything else names the parse error.
+    """
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as e:
+        cause = (
+            f"the output limit cut this call's arguments off mid-JSON "
+            f"(finish_reason=length, {len(raw)} characters arrived)"
+            if finish_reason == "length"
+            else f"this call's arguments are not valid JSON ({e.msg}, {len(raw)} characters)"
+        )
+        return (
+            f"⛔ {cause}, so the tool did not run and nothing changed. Re-issue the "
+            "call with a smaller payload — write the file in several writes, or "
+            "build it with a shell command."
+        )
+    if not isinstance(parsed, dict):
+        return (
+            "⛔ this call's arguments are valid JSON but not an object "
+            f"({type(parsed).__name__}), so the tool did not run and nothing changed."
+        )
+    return None
 
 
 def _image_mime_of(data: bytes) -> str:
@@ -5919,6 +5959,7 @@ class EmrgServer:
         req: TaskRequest,
         turn_tool_names: list[str],
         turn_tool_set: set[str],
+        finish_reason: str | None = None,
     ) -> tuple[ToolResult, float]:
         """Run one tool call and hand back its result and elapsed seconds.
 
@@ -5980,6 +6021,23 @@ class EmrgServer:
             # rather than inventing a start of its own.
             "started_at": call_started_at,
         })
+
+        # A call whose arguments did not arrive whole never reaches a tool: the
+        # loop's `json.loads` used to fall back to `{}`, which answered
+        # "Error: no file_path provided" for a round the output limit had cut
+        # mid-JSON, and the model re-sent the same size write. The refusal names
+        # which of the two shapes happened (`_tool_arguments_problem`).
+        raw_args = tc["function"].get("arguments", "")
+        problem = _tool_arguments_problem(raw_args, finish_reason)
+        if problem is not None:
+            logger.warning(
+                "tool call %s refused: its arguments did not arrive whole "
+                "(%d characters, finish_reason=%s)",
+                tc_name, len(raw_args or ""), finish_reason,
+            )
+            return ToolResult(
+                tool_call_id=tc_id, name=tc_name, content=problem, error=True,
+            ), round(time.monotonic() - call_started, 3)
 
         # The pieces of a call the model must not choose (D1).
         self._inject_tool_arguments(
@@ -6924,6 +6982,49 @@ class EmrgServer:
                     exchange=exchange,
                 )
 
+                # A round the output limit cut mid-call (measured 2026-12-31): the
+                # arguments arrived unterminated, so nothing may run — and the
+                # continue ladder below Case 1 never saw this shape, because its
+                # condition requires the cut round to carry no tool call. Continue
+                # the turn instead, at twice the budget, telling the model that the
+                # call never ran (`truncated_tool_call_note`).
+                cut_call_names = sorted({
+                    tc.get("function", {}).get("name", "") or "tool"
+                    for tc in tool_calls
+                    if _tool_arguments_problem(
+                        tc.get("function", {}).get("arguments", ""), final_finish,
+                    ) is not None
+                })
+                if cut_call_names and final_finish == "length" and length_continues_left > 0:
+                    length_continues_left -= 1
+                    spent_budget = int(
+                        length_output_budget or self.llm.config.max_tokens
+                    )
+                    length_output_budget = _widened_output_budget(
+                        spent_budget, self._active_choice().context_window,
+                    )
+                    logger.warning(
+                        "round %d: the model hit its output limit "
+                        "(finish_reason=length) while writing the arguments of a "
+                        "%s call — nothing ran; continuing the turn at %d output "
+                        "tokens, %d continue(s) left",
+                        round_num, ", ".join(cut_call_names), length_output_budget,
+                        length_continues_left,
+                    )
+                    if full_content:
+                        session.append_message({
+                            "type": "message",
+                            "role": "assistant",
+                            "content": full_content,
+                            "timestamp": datetime.now().isoformat(),
+                        })
+                        messages.append({"role": "assistant", "content": full_content})
+                    cut_note = truncated_tool_call_note(spent_budget, cut_call_names)
+                    session.append_message({"type": "context", "content": cut_note})
+                    messages.append({"role": "user", "content": cut_note})
+                    round_num += 1
+                    continue
+
                 # Build the assistant message with tool_calls
                 assistant_msg: dict = {"role": "assistant", "content": full_content or None}
                 openai_tool_calls: list[dict] = []
@@ -6995,6 +7096,7 @@ class EmrgServer:
                             req=req,
                             turn_tool_names=turn_tool_names,
                             turn_tool_set=turn_tool_set,
+                            finish_reason=final_finish,
                         )
                         for i in batch
                     ))
@@ -12527,6 +12629,7 @@ class EmrgServer:
                         tc_id = tc.get("id", "")
                         tc_name = fn.get("name", "")
                         tc_args_str = fn.get("arguments", "")
+                        args_problem = _tool_arguments_problem(tc_args_str)
                         try:
                             args = json.loads(tc_args_str) if tc_args_str else {}
                         except json.JSONDecodeError:
@@ -12534,12 +12637,23 @@ class EmrgServer:
 
                         # `batch_num` is scheduling for the main tool loop, not
                         # an argument any tool reads: drop it before the call.
-                        args.pop(BATCH_NUM_PARAM, None)
+                        if isinstance(args, dict):
+                            args.pop(BATCH_NUM_PARAM, None)
                         tool = (
                             self.tools.get(tc_name)
-                            if tc_name in reflect_tool_set else None
+                            if tc_name in reflect_tool_set and args_problem is None
+                            else None
                         )
-                        if tool:
+                        if args_problem is not None:
+                            # The reflection loop parsed arguments the same silent
+                            # way the tool loop did, so a cut round ran the tool on
+                            # `{}`. Refused here, and said out loud in the log.
+                            logger.warning(
+                                "memory reflection: id=%s round=%d tool %s refused — %s",
+                                session.session_id, _round + 1, tc_name, args_problem,
+                            )
+                            result_text = args_problem
+                        elif tool:
                             try:
                                 result = await tool.execute(args)
                                 result_text = result.content
