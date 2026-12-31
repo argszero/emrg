@@ -240,20 +240,25 @@ button.history-load-bar:active {
 /* ── 工具友好状态行 ───────────────────── */
 .tool-row {
   display: flex;
+  flex-direction: column;
+  font-size: var(--fs-small);
+  color: var(--text-2);
+  transition: color var(--dur-fast) var(--ease);
+}
+/* 宿主 2026-12-31：点击面只有标题这一行。整块 `.tool-row` 挂点击时，展开出来的
+   `.tool-output` 也在里面——想在输出里选一段字，按下就把卡片收起来了。 */
+.tool-row-head {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
-  font-size: var(--fs-small);
-  color: var(--text-2);
   padding: 2px 2px;
   border-radius: 8px;
   cursor: pointer;
   user-select: none;
-  transition:
-    background-color var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease);
+  transition: background-color var(--dur-fast) var(--ease);
 }
-.tool-row:hover {
+.tool-row-head:hover {
   background: var(--bg-soft);
 }
 .tool-row .tool-spinner {
@@ -310,7 +315,8 @@ button.history-load-bar:active {
   transform: rotate(180deg);
 }
 .tool-output {
-  flex-basis: 100%;
+  /* 展开出来的这一块是给宿主选和复制的正文：不可选的只有上面那条标题。 */
+  user-select: text;
   font-size: var(--fs-secondary);
   line-height: 1.6;
   background: var(--bg-soft);

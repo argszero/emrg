@@ -1102,16 +1102,23 @@ function ToolRowView({
     <div
       className={`tool-row ${row.status}${row.outputExpanded ? " expanded" : ""}`}
       title={title}
-      onClick={() => store.toggleRowOutput(sid, row.callId)}
     >
-      {row.status === "running" ? <span className="tool-spinner" /> : null}
-      {ok ? <span className="tool-check">✓ </span> : null}
-      {row.callLabel ? <span className="tool-call-label">{row.callLabel}</span> : null}
-      <span className="tool-name">{row.toolName}</span>
-      <span className="tool-label">{label}</span>
-      {row.intent ? <span className="tool-intent">{row.intent}</span> : null}
-      {timeText ? <span className="tool-time">{timeText}</span> : null}
-      <span className="tool-chevron">⌄</span>
+      {/* 宿主 2026-12-31：点击面原先是整块 `.tool-row`，展开出来的 `.tool-output` 也在
+          里面——想在输出里选一段字，按下就把卡片收起来了。点击面收到标题这一行：只有它
+          切换展开与收起，展开的内容是可选的正文。 */}
+      <div
+        className="tool-row-head"
+        onClick={() => store.toggleRowOutput(sid, row.callId)}
+      >
+        {row.status === "running" ? <span className="tool-spinner" /> : null}
+        {ok ? <span className="tool-check">✓ </span> : null}
+        {row.callLabel ? <span className="tool-call-label">{row.callLabel}</span> : null}
+        <span className="tool-name">{row.toolName}</span>
+        <span className="tool-label">{label}</span>
+        {row.intent ? <span className="tool-intent">{row.intent}</span> : null}
+        {timeText ? <span className="tool-time">{timeText}</span> : null}
+        <span className="tool-chevron">⌄</span>
+      </div>
       <div className={`tool-output ${row.outputExpanded ? "" : "hidden"}`}>
         <div className="tool-detail">
           <span className="tool-detail-title">{t("tool.detailName")}</span>
@@ -1134,10 +1141,7 @@ function ToolRowView({
         <button
           type="button"
           className="tool-expand-btn"
-          onClick={(e) => {
-            e.stopPropagation();
-            store.expandRowContent(sid, row.callId);
-          }}
+          onClick={() => store.expandRowContent(sid, row.callId)}
         >
           {t("chat.expand")}
         </button>

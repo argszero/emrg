@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // 提升了 `@types/node` 才编得过，而 CI 在 `emrg/gui/renderer` 里 `npm ci` 没有这个邻居——
 // 同一份文件这里绿、那里红（`tests/test_renderer_node_types.py` 钉的就是这条）。
 import shellCss from "../shell.css?raw";
+import componentsCss from "../../css/components.css?raw";
 import { act } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { TOOL_GROUP_TICK_MS, TranscriptView, summaryLine } from "./TranscriptView";
@@ -438,9 +439,9 @@ describe("TranscriptView", () => {
     const output = container.querySelector(".tool-output")!;
     expect(output).toHaveClass("hidden");
     expect(output).toHaveTextContent("out");
-    // 点击行 → 展开输出
+    // 点击标题 → 展开输出
     act(() => {
-      (row as HTMLElement).click();
+      (row.querySelector(".tool-row-head") as HTMLElement).click();
     });
     expect(output).not.toHaveClass("hidden");
   });
@@ -475,12 +476,56 @@ describe("TranscriptView", () => {
     expect(bodies[1]).toContain('"command": "ls -la"');
     expect(bodies[2]).toContain("out");
 
-    // 点击行 → 展开（同时挂上 expanded，chevron 规则不再是死代码）
+    // 点击标题 → 展开（同时挂上 expanded，chevron 规则不再是死代码）
     act(() => {
-      (row as HTMLElement).click();
+      (row.querySelector(".tool-row-head") as HTMLElement).click();
     });
     expect(output).not.toHaveClass("hidden");
     expect(row).toHaveClass("expanded");
+  });
+
+  it("展开出来的输出是可选正文：按它不收起卡片，切换只认标题那一下（宿主 2026-12-31）", () => {
+    const store = createTranscriptStore({ t: (k) => k });
+    store.handleToolStart(
+      { tool_call_id: "t1", tool_name: "bash", request_id: "r1", intent: "check config" },
+      "s1",
+    );
+    store.handleToolEnd({ tool_call_id: "t1", tool_name: "bash", elapsed: 0.4, content: "out" }, "s1");
+    const { container } = setup(store, "s1");
+    const row = container.querySelector(".tool-row")!;
+    const head = row.querySelector(".tool-row-head") as HTMLElement;
+    const output = row.querySelector(".tool-output") as HTMLElement;
+    expect(head, "标题行没了，就没有切换展开的地方").not.toBeNull();
+
+    act(() => head.click());
+    expect(output).not.toHaveClass("hidden");
+
+    // 在展开的内容上按一下（想在输出里选一段字）：卡片不许收起来
+    act(() => output.click());
+    expect(output).not.toHaveClass("hidden");
+
+    // 卡片本身也不再是点击面
+    act(() => (row as HTMLElement).click());
+    expect(output).not.toHaveClass("hidden");
+
+    // 收起只有标题那一下说了算
+    act(() => head.click());
+    expect(output).toHaveClass("hidden");
+  });
+
+  it("样式上不可选的只有标题行，展开的输出留着 user-select: text（宿主 2026-12-31）", () => {
+    expect(componentsCss.length).toBeGreaterThan(0); // 读成空串会让下面的断言空转通过
+    const headRule = /\.tool-row-head\s*\{[^}]*\}/.exec(componentsCss)?.[0] ?? "";
+    expect(headRule, ".tool-row-head 不在 components.css 里").not.toBe("");
+    expect(headRule).toMatch(/user-select:\s*none/);
+    expect(headRule).toMatch(/cursor:\s*pointer/);
+    const outputRule = /\.tool-output\s*\{[^}]*\}/.exec(componentsCss)?.[0] ?? "";
+    expect(outputRule, ".tool-output 不在 components.css 里").not.toBe("");
+    expect(outputRule).toMatch(/user-select:\s*text/);
+    // 行本身不再不可选：它包着展开的正文
+    const rowRule = /\.tool-row\s*\{[^}]*\}/.exec(componentsCss)?.[0] ?? "";
+    expect(rowRule).not.toBe("");
+    expect(rowRule).not.toMatch(/user-select:\s*none/);
   });
 
   it("无入参的工具行不渲染「输入」段（daemon 对空载荷发 {}，画成一段噪音不如不画）", () => {
