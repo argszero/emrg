@@ -252,9 +252,9 @@ def test_the_turn_boundary_expires_a_held_receipt():
     The `turn_start` frame is the daemon's authoritative turn boundary for every
     turn of a session, so it is where a hold that was never completed by a `done`
     has to expire — otherwise it would still be held when a *later* turn is cut
-    off, and a turn ended by a disconnect broadcasts a cancelled `done` with no
-    receipt of its own. The control is the alignment line beside it: if the
-    extraction collapsed, both assertions would fail together.
+    off, and a turn the daemon's own wrapper ends broadcasts a cancelled `done`
+    with no receipt of its own. The control is the alignment line beside it: if
+    the extraction collapsed, both assertions would fail together.
     """
     block = _block_after('if data.get("type") == "turn_start":', "continue")
 

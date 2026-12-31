@@ -6954,6 +6954,57 @@ def test_the_read_loop_still_accepts_a_task_carrying_a_plain_session_id(
     assert (agent / ".emrg" / "sessions" / "fresh").is_dir()
 
 
+def test_a_disconnect_leaves_the_running_turn_alone(tmp_path, monkeypatch):
+    """A turn is the session's, not the connection's that asked for it.
+
+    Host, 2026-12-31: they restarted their own machine while a *remote* session's turn
+    was running, and the remote turn stopped. The tunnel is an ordinary client
+    connection on the machine that owns the session (`relay.py` `_open_tunnel` hands it
+    to this same `_handle_client`), so closing it ran the disconnect cleanup — which
+    used to set the cancel event and cancel the turn. The scheduler's and the mailbox's
+    turns already start with no connection at all, so nothing about the loop needs one.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "tmpdir"))
+    (tmp_path / "home").mkdir()
+    (tmp_path / "tmpdir").mkdir()
+    monkeypatch.setattr(daemon_mod, "_PLANTED_FIRE_MARKER_PATH", tmp_path / "fire")
+    monkeypatch.setattr(daemon_mod, "_PLANTED_FIRE_ROUND_COMPLETE_PATH", tmp_path / "rc")
+    server = _make_server()
+    server._auth_token = "test-token"
+    ran: list[str] = []
+
+    async def turn(req, ws=None, session=None, cancel_event=None, allow_tools=True):
+        ran.append("started")
+        await asyncio.sleep(0.2)
+        ran.append("finished")
+
+    server._run_tool_loop_locked = turn
+    socket = _FakeSocket([
+        {"type": "auth", "token": "test-token"},
+        {
+            "type": "task", "id": "req-keep", "session_id": "s-keep",
+            "cwd": str(tmp_path), "prompt": "go",
+        },
+        # The turn is spawned, so the read loop must be given one more frame to await
+        # before it lets the connection go.
+        {"type": "list_history", "session_id": "s-keep", "cwd": str(tmp_path)},
+    ])
+
+    async def _drive():
+        await server._handle_client(socket)
+        # The connection is gone; the turn is not. Give it the time the disconnect
+        # cleanup used to take away from it.
+        await asyncio.sleep(0.5)
+
+    asyncio.run(_drive())
+
+    assert ran == ["started", "finished"], (
+        "the turn was cut off by the close of a connection that only asked for it: "
+        f"{ran}"
+    )
+
+
 # ── the task list frame is the renderer's one source for the floor ───────────
 
 

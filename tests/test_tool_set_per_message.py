@@ -476,11 +476,10 @@ class _FakeSocket:
 
     async def send(self, data) -> None:
         self.sent.append(json.loads(data))
-        # Yield to the loop. The turn is started with `asyncio.create_task`, and a
-        # disconnect cancels it in `_handle_client`'s `finally` — so a stand-in
-        # whose `send` never yields lets the connection close before the spawned
-        # turn has run at all, and the assertion below would read "not started" as
-        # "field dropped".
+        # Yield to the loop. The turn is started with `asyncio.create_task`, so a
+        # stand-in whose `send` never yields lets the connection close before the
+        # spawned turn has run at all, and the assertion below would read "not
+        # started" as "field dropped".
         await asyncio.sleep(0)
 
     async def close(self) -> None:
@@ -516,9 +515,9 @@ def test_the_task_message_carries_its_tool_list_into_the_turn(tmp_path, monkeypa
     seen: dict = {}
 
     async def handle(req, ws=None, session=None, cancel_event=None, allow_tools=True):
-        # The wrapper, not `_run_tool_loop`: a disconnect cancels the turn, and the
-        # cancel lands before the loop body runs — so the assertion is about what
-        # the turn was **handed**, which is exactly what this test is about.
+        # The wrapper, not `_run_tool_loop`: the loop body would call the LLM, and the
+        # assertion here is about what the turn was **handed**, which is exactly what
+        # this test is about.
         seen["tools"] = req.tools
 
     server._run_tool_loop_locked = handle

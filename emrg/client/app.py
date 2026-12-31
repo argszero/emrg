@@ -1774,9 +1774,9 @@ async def interactive(init_auto_evolve: bool = False, console=None):
                     # belongs to the turn that just ended, and the daemon broadcasts
                     # `turn_start` for every turn of the session, so a hold can never
                     # outlive it. Without this it would also answer the cancelled `done`
-                    # of a *later* turn cut off by a disconnect — the one cancel that
-                    # broadcasts no receipt of its own — and print an interruption under
-                    # that turn instead.
+                    # of a *later* turn the daemon's own wrapper ended — the one cancel
+                    # that broadcasts no receipt of its own — and print an interruption
+                    # under that turn instead.
                     cancel_receipt_held = False
                     # The tier this turn runs at travels with the frame (rant
                     # 2026-09-30T09:30:16): a session nobody has set a tier on

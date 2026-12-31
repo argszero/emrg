@@ -2587,15 +2587,16 @@ class EmrgServer:
                     pass
                 except Exception:
                     pass
-            # Cancel any running tool task on disconnect
-            if _tool_task and not _tool_task.done():
-                if _cancel_event:
-                    _cancel_event.set()
-                _tool_task.cancel()
-                try:
-                    await _tool_task
-                except asyncio.CancelledError:
-                    pass
+            # A turn belongs to the session, not to the connection that asked for it
+            # (host, 2026-12-31: 「不管是普通客户端，还是远端客户端，断连时都不应该取消
+            # 正在运行的任务」). This cleanup used to set the cancel event and cancel the
+            # turn; the host lost a remote session's turn that way while upgrading their
+            # own machine, because the tunnel is an ordinary client connection on the
+            # machine that runs the session (`relay.py` `_open_tunnel` hands it to this
+            # same `_handle_client`), so closing it reached this line. Nothing about the
+            # loop needs a connection: the scheduler's and the mailbox's turns already
+            # start with none (`_start_turn(session, req)`), and a client that comes
+            # back reads `meta.turn` from `resume_result` and finds the turn running.
             # Phase 2 broadcast: unsubscribe on disconnect (protocol-contract §2.6.2)
             if last_session_id:
                 self._session_subscribers.get(last_session_id, {}).pop(ws, None)
