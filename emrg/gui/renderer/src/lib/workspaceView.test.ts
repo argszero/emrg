@@ -15,6 +15,10 @@ import {
   rantSummary,
   rantTimestamp,
   relTime,
+  scheduledHead,
+  scheduledRuleText,
+  scheduledRulesText,
+  scheduledTargetText,
   taskHint,
   taskMeta,
   taskStatusBadge,
@@ -224,3 +228,32 @@ describe("taskMeta", () => {
 
 // 确保 t 被使用（避免 lint 未使用告警）
 void vi;
+
+describe("定时消息的三列（宿主 2027-01-01）", () => {
+  it("规则：cron 原样、起止写成 →、空规则 —", () => {
+    expect(scheduledRuleText({ cron: "0 8 * * 1-5" })).toBe("cron 0 8 * * 1-5");
+    expect(scheduledRuleText({ start: "2027-01-01T08:00:00+08:00", end: "2027-01-02T08:00:00+08:00" }))
+      .toBe("2027-01-01 08:00 → 2027-01-02 08:00");
+    expect(scheduledRuleText({ start: "2027-01-01T08:00:00+08:00" })).toBe("2027-01-01 08:00");
+    expect(scheduledRuleText({ end: "2027-01-02T08:00:00+08:00" })).toBe("→ 2027-01-02 08:00");
+    expect(scheduledRuleText({})).toBe("—");
+  });
+  it("规则列：多条用 ; 连，空列表 —", () => {
+    expect(scheduledRulesText([{ cron: "0 8 * * *" }, { start: "2027-01-01T08:00:00+08:00" }]))
+      .toBe("cron 0 8 * * * ; 2027-01-01 08:00");
+    expect(scheduledRulesText([])).toBe("—");
+    expect(scheduledRulesText(null)).toBe("—");
+  });
+  it("正文开头：空白归一、60 字截断加省略号、空 —", () => {
+    expect(scheduledHead("  hello \n  world  ")).toBe("hello world");
+    expect(scheduledHead("x".repeat(60))).toBe("x".repeat(60));
+    expect(scheduledHead("x".repeat(61))).toBe(`${"x".repeat(60)}…`);
+    expect(scheduledHead("")).toBe("—");
+  });
+  it("目标会话：有标题用标题、没有退回 id、会话不在本机就标明", () => {
+    expect(scheduledTargetText({ session_id: "s1", session_title: "修登录", session_found: true }, t))
+      .toBe("修登录");
+    expect(scheduledTargetText({ session_id: "s1", session_title: "", session_found: true }, t)).toBe("s1");
+    expect(scheduledTargetText({ session_id: "s1", session_found: false }, t)).toBe("s1 · scheduled.sessionGone");
+  });
+});

@@ -167,6 +167,8 @@ In the TUI: `Esc` interrupts streaming, `Ctrl+C` / `exit` quits (config is share
 | `/rewind` | Rewind conversation to a history point |
 | `/trigger` | Trigger an evolution task — interactive picker (manage tasks in GUI Settings → Scheduled tasks) |
 | `/task-session` | Open a scheduled task's own session — interactive picker |
+| `/scheduled` | List the scheduled messages this machine holds (view and delete them in the GUI's task page) |
+| `/unschedule <id>` | Delete one scheduled message by its `schedule_id` |
 | `/skills` | List loaded skills; `/skills available\|install\|update` — [how to write one](docs/skills.md) |
 | `/version` | Show EMRG version and instance info |
 | `Esc` | Interrupt a running response mid-stream |

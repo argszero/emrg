@@ -2036,6 +2036,24 @@ function main() {
       return frame;
     });
 
+    // ── 定时消息（宿主 2027-01-01）─────────────────────────────────────
+    // 面板看的是整台机器的记录文件，而不是某一条会话的地址；删除按 schedule_id。
+    ipcMain.handle("emrg:listScheduled", async () => {
+      const frame = await requireConn().sendCommandAndWait("list_scheduled", {}, 5000);
+      return frame.schedules || [];
+    });
+
+    ipcMain.handle("emrg:cancelScheduled", async (_e, { schedule_id } = {}) => {
+      if (typeof schedule_id !== "string" || !schedule_id.trim()) {
+        throw new Error("invalid schedule_id");
+      }
+      const frame = await requireConn().sendCommandAndWait(
+        "cancel_scheduled", { schedule_id: schedule_id.trim() }, 8000,
+      );
+      if (!frame.ok && frame.error) throw new Error(frame.error);
+      return frame;
+    });
+
     ipcMain.handle("emrg:taskTemplateList", async () => {
       const frame = await requireConn().sendCommandAndWait("task_template_list", {}, 5000);
       return frame.templates || [];

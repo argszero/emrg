@@ -14,12 +14,16 @@ import {
   rantSummary,
   rantStatusMeta,
   rantTimestamp,
+  scheduledHead,
+  scheduledRulesText,
+  scheduledTargetText,
   taskHint,
   taskMeta,
   taskStatusBadge,
   type AgentRec,
   type RantFilter,
   type RantRec,
+  type ScheduledRec,
   type TaskRec,
 } from "../lib/workspaceView";
 
@@ -79,6 +83,9 @@ export interface WorkspaceViewProps {
   onToggleTaskEnabled?: (task: TaskRec) => void;
   /** 任务面板「打开会话」（vanilla #924：switchSession 到任务所属会话，无 session_id 时按钮禁用） */
   onOpenSessionTask?: (task: TaskRec) => void;
+  /** 定时消息（宿主 2027-01-01）：整台机器排着的记录，以及按 schedule_id 删除。 */
+  scheduled?: ScheduledRec[];
+  onCancelScheduled?: (rec: ScheduledRec) => void;
   onNewRant?: () => void;
   /** 删除一条 rant（issue #2959 item 7：三种行同样可删，确认在行内） */
   onDeleteRant?: (rant: RantRec) => void;
@@ -99,6 +106,7 @@ const RANT_FILTERS: { value: RantFilter; labelKey: string }[] = [
 export function WorkspaceView({
   agents = [],
   tasks = [],
+  scheduled = [],
   rants = [],
   projectSessions = null,
   projectSessionsError = null,
@@ -120,6 +128,7 @@ export function WorkspaceView({
   onDeleteTask,
   onToggleTaskEnabled,
   onOpenSessionTask,
+  onCancelScheduled,
   onNewRant,
   onDeleteRant,
   renderer,
@@ -316,6 +325,39 @@ export function WorkspaceView({
                 {t("settings.taskAdd")}
               </button>
             </div>
+            {/* 定时消息（宿主 2027-01-01）：这一块和上面的定时任务是两件事——任务是周期
+                触发一个 agent，"定时消息"是到点往一条会话里送一句话，按 id 就能删。 */}
+            <h3 className="workspace-view-title" style={{ fontSize: 14, margin: "16px 0 6px" }}>
+              {t("scheduled.title")}
+            </h3>
+            <div className="hint" style={{ marginBottom: 6 }}>{t("scheduled.hint")}</div>
+            {scheduled.length === 0 ? (
+              <div className="task-empty" data-testid="scheduled-empty">{t("scheduled.empty")}</div>
+            ) : (
+              <div className="task-list" data-testid="scheduled-list">
+                {scheduled.map((rec) => (
+                  <div className="task-row" key={rec.schedule_id || "?"} data-testid="scheduled-row">
+                    <span className="task-name">{scheduledTargetText(rec, t)}</span>
+                    <span className="task-meta-item" data-testid="scheduled-next">
+                      {t("scheduled.next")} {rantTimestamp(rec.next_at)}
+                    </span>
+                    <span className="task-meta-item" data-testid="scheduled-rules">
+                      {t("scheduled.rules")} {scheduledRulesText(rec.rules)}
+                    </span>
+                    <span className="task-hint" data-testid="scheduled-head">{scheduledHead(rec.message)}</span>
+                    <span className="task-actions">
+                      {onCancelScheduled
+                        ? deleteControl(
+                            `scheduled:${rec.schedule_id || ""}`,
+                            t("scheduled.delete"),
+                            () => onCancelScheduled(rec),
+                          )
+                        : null}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </section>
       )}

@@ -105,6 +105,66 @@ export function rantTimestamp(ts?: string | null): string {
   return s || "—";
 }
 
+/* ── 定时消息行（宿主 2027-01-01）───────────────────────────── */
+
+/** 一条定时规则：`scheduled_messages.RULE_FIELDS` 的三个字段，都可缺。 */
+export interface ScheduledRule {
+  start?: string;
+  end?: string;
+  cron?: string;
+}
+
+/** 本机排着的一条定时消息（daemon `scheduled_list` 的一行）。 */
+export interface ScheduledRec {
+  schedule_id?: string;
+  session_id?: string;
+  /** 目标会话的标题（daemon 读那条会话的 meta.json）；空 ⇒ 这一行没有标题 */
+  session_title?: string;
+  /** 目标会话是否还在这台机器上：false 的排程到点会被跳过，宿主该看见 */
+  session_found?: boolean;
+  sender?: string;
+  message?: string;
+  rules?: ScheduledRule[] | null;
+  tz_offset?: string;
+  next_at?: string;
+  created_at?: string;
+}
+
+/** 一条规则的文字：`cron` 原样，`start`/`end` 写成 `起 → 止`；空规则 "—"。 */
+export function scheduledRuleText(rule: ScheduledRule): string {
+  const parts: string[] = [];
+  if (rule.cron) parts.push(`cron ${rule.cron}`);
+  const start = rule.start ? rantTimestamp(rule.start) : "";
+  const end = rule.end ? rantTimestamp(rule.end) : "";
+  if (start && end) parts.push(`${start} → ${end}`);
+  else if (start) parts.push(start);
+  else if (end) parts.push(`→ ${end}`);
+  return parts.join(" · ") || "—";
+}
+
+/** 规则列：多条规则用 ` ; ` 连起来；没有规则 "—"。 */
+export function scheduledRulesText(rules?: ScheduledRule[] | null): string {
+  const parts = (rules || []).map(scheduledRuleText).filter((s) => s && s !== "—");
+  return parts.length ? parts.join(" ; ") : "—";
+}
+
+/** 一条定时消息正文的开头：空白归一，超过 60 字截断加省略号，空 "—"。 */
+export function scheduledHead(message?: string | null): string {
+  const body = String(message || "").replace(/\s+/g, " ").trim();
+  if (!body) return "—";
+  return body.length > 60 ? `${body.slice(0, 60)}…` : body;
+}
+
+/** 目标会话列：有标题用标题，没有退回 session_id；会话已不在这台机器就说明它。 */
+export function scheduledTargetText(rec: ScheduledRec, t?: TFunc): string {
+  const named = rec.session_title || rec.session_id || "—";
+  if (rec.session_found === false) {
+    const tr = t || ((k: string) => k);
+    return `${named} · ${tr("scheduled.sessionGone")}`;
+  }
+  return named;
+}
+
 /* ── Rant 行工具 ─────────────────────────────────────────── */
 
 /** 内容列摘要的长度上限：超出即截断并加省略号（issue #3015） */

@@ -105,6 +105,9 @@ const EXPECTED_INVOKE_METHODS = [
   "taskCreate",
   "taskUpdate",
   "taskDelete",
+  // 宿主 2027-01-01：定时消息面板——整机列表与按 id 删除。
+  "listScheduled",
+  "cancelScheduled",
   "taskTemplateList",
   "taskTemplateCreate",
   "taskTemplateUpdate",

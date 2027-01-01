@@ -143,6 +143,9 @@ const api = {
   taskCreate: (payload) => ipcRenderer.invoke("emrg:taskCreate", payload),
   taskUpdate: (payload) => ipcRenderer.invoke("emrg:taskUpdate", payload),
   taskDelete: (payload) => ipcRenderer.invoke("emrg:taskDelete", payload),
+  // 宿主 2027-01-01：定时消息——本机排着的全部，以及按 schedule_id 删除。
+  listScheduled: () => ipcRenderer.invoke("emrg:listScheduled"),
+  cancelScheduled: (payload) => ipcRenderer.invoke("emrg:cancelScheduled", payload),
   taskTemplateList: () => ipcRenderer.invoke("emrg:taskTemplateList"),
   taskTemplateCreate: (payload) => ipcRenderer.invoke("emrg:taskTemplateCreate", payload),
   taskTemplateUpdate: (payload) => ipcRenderer.invoke("emrg:taskTemplateUpdate", payload),

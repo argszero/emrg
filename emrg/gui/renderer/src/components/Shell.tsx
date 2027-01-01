@@ -10,7 +10,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { ApprovalDialog } from "./ApprovalDialog";
 import { TaskFormDialog, type TaskFormPayload } from "./TaskFormDialog";
 import { RantDialog } from "./RantDialog";
-import type { AgentRec, RantRec, TaskRec } from "../lib/workspaceView";
+import type { AgentRec, RantRec, ScheduledRec, TaskRec } from "../lib/workspaceView";
 import type { SessionRow } from "../lib/openSession";
 import { machineIdOfRemote, resolveEntryTitle, sessionLabel, type SessionInfo } from "../lib/sidebar";
 import { SessionColumn } from "./SessionColumn";
@@ -165,6 +165,9 @@ interface WorkspaceBridge {
    */
   taskLimits?(): Promise<{ minInterval?: number }>;
   taskDelete(p: { name: string }): Promise<unknown>;
+  /** 定时消息（宿主 2027-01-01）：整台机器排着的记录，以及按 schedule_id 删除。 */
+  listScheduled?(): Promise<ScheduledRec[]>;
+  cancelScheduled?(p: { schedule_id: string }): Promise<unknown>;
   taskTemplateList(): Promise<{ name: string }[]>;
   sendRant(p: { message: string; agent?: string }): Promise<{ ok?: boolean; count?: number }>;
   /** 删除一条 rant（issue #2959 item 7）——`ok: false` 表示账本里没有这一行 */
@@ -311,6 +314,7 @@ export function Shell() {
   // workspace 面板数据（Batch 5 接线：项目/任务/Rant 真实列表 + 项目会话）
   const [agents, setAgents] = useState<AgentRec[]>([]);
   const [tasks, setTasks] = useState<TaskRec[]>([]);
+  const [scheduled, setScheduled] = useState<ScheduledRec[]>([]);
   const [rants, setRants] = useState<RantRec[]>([]);
   const [projectSessions, setAgentSessions] = useState<SessionRow[] | null>(null);
   const [projectSessionsError, setAgentSessionsError] = useState<string | null>(null);
@@ -585,6 +589,16 @@ export function Shell() {
     }
   }
 
+  async function loadScheduled() {
+    const b = wsBridge();
+    if (!b?.listScheduled) return;
+    try {
+      setScheduled(await b.listScheduled());
+    } catch {
+      setScheduled([]);
+    }
+  }
+
   async function loadRants() {
     const b = wsBridge();
     if (!b?.listRants) return;
@@ -611,8 +625,10 @@ export function Shell() {
   // 面板激活 → 加载对应数据（每次进入刷新，vanilla 面板激活时拉取）
   useEffect(() => {
     if (activeView === "agents") void loadAgents();
-    else if (activeView === "tasks") void loadTasks();
-    else if (activeView === "rants") void loadRants();
+    else if (activeView === "tasks") {
+      void loadTasks();
+      void loadScheduled();
+    } else if (activeView === "rants") void loadRants();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeView]);
 
@@ -623,6 +639,7 @@ export function Shell() {
     if (activeView !== "tasks") return;
     const id = setInterval(() => {
       void loadTasks();
+      void loadScheduled();
     }, 5000);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -769,6 +786,19 @@ export function Shell() {
       await b.taskDelete({ name: task.name });
       transcript.addSystemMessage(t("settings.taskDeleted"), activeSid);
       await loadTasks();
+    } catch (e) {
+      transcript.addSystemMessage(t("app.tasksFailed", { msg: (e as Error)?.message ?? String(e) }), activeSid);
+    }
+  }
+
+  /** 定时消息的删除（宿主 2027-01-01）：行里已经问过，这里只回答。 */
+  async function cancelScheduled(rec: ScheduledRec) {
+    const b = wsBridge();
+    if (!b?.cancelScheduled || !rec.schedule_id) return;
+    try {
+      await b.cancelScheduled({ schedule_id: rec.schedule_id });
+      transcript.addSystemMessage(t("scheduled.deleted"), activeSid);
+      await loadScheduled();
     } catch (e) {
       transcript.addSystemMessage(t("app.tasksFailed", { msg: (e as Error)?.message ?? String(e) }), activeSid);
     }
@@ -1743,6 +1773,8 @@ export function Shell() {
                 onEditTask={(task) => void openTaskForm(task)}
                 onDeleteTask={(task) => void deleteTask(task)}
                 onToggleTaskEnabled={(task) => void toggleTaskEnabled(task)}
+                scheduled={scheduled}
+                onCancelScheduled={(rec) => void cancelScheduled(rec)}
                 onNewRant={() => void newRant()}
                 onDeleteRant={(r) => void deleteRant(r)}
                 renderer={mdRenderer}

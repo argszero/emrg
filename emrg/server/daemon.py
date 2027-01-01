@@ -4034,6 +4034,46 @@ class EmrgServer:
                 "min_interval": MIN_INTERVAL,
             })
 
+        elif msg_type == "list_scheduled":
+            # 宿主 2027-01-01：「定时消息」要有地方查看。面板问的是**整台机器**的记录文件，
+            # 而给模型用的 `list_scheduled` 工具按一条会话地址答（那是模型的问题，不是宿主的）。
+            await self._send(ws, {
+                "type": "scheduled_list",
+                "schedules": self._scheduled_rows(),
+            })
+
+        elif msg_type == "cancel_scheduled":
+            schedule_id = str(msg.get("schedule_id") or "").strip()
+            if not schedule_id:
+                await self._send(ws, {
+                    "type": "scheduled_cancel_result",
+                    "ok": False,
+                    "error": "cancel_scheduled requires schedule_id",
+                })
+                return
+            try:
+                removed = scheduled_messages.cancel_record(schedule_id)
+            except (scheduled_messages.ScheduleError, OSError) as exc:
+                await self._send(ws, {
+                    "type": "scheduled_cancel_result",
+                    "ok": False,
+                    "error": str(exc),
+                })
+                return
+            if not removed:
+                await self._send(ws, {
+                    "type": "scheduled_cancel_result",
+                    "ok": False,
+                    "error": f"no scheduled message has the schedule_id {schedule_id!r}",
+                })
+                return
+            logger.info("scheduled message cancelled from a client: %s", schedule_id)
+            await self._send(ws, {
+                "type": "scheduled_cancel_result",
+                "ok": True,
+                "schedule_id": schedule_id,
+            })
+
         elif msg_type == "trigger_task":
             name = msg.get("name", "").strip()
             if not name:
@@ -10108,6 +10148,50 @@ class EmrgServer:
         if not cwd:
             return None
         return self._get_or_create_session(session_id, Path(cwd))
+
+    def _scheduled_rows(self) -> list[dict]:
+        """Every schedule this machine keeps, soonest first, each row naming its session.
+
+        One row is a record plus two derivations a client cannot make for itself: the
+        title of the session it targets, and whether that session is still on this
+        machine. Both come from the global index and the session's own ``meta.json``,
+        read only — a listing that called ``_get_or_create_session`` would build the
+        sessions it is describing.
+        """
+        from emrg.sessions_index import _load, sessions_index_path
+
+        try:
+            records = scheduled_messages.read_records()
+        except (scheduled_messages.ScheduleError, OSError) as exc:
+            logger.warning("scheduled messages: could not list: %s", exc)
+            return []
+        try:
+            index = _load(sessions_index_path())
+        except OSError:
+            index = {}
+        rows: list[dict] = []
+        for record in records:
+            row = dict(record)
+            session_id = str(record.get("session_id") or "")
+            entry = index.get(session_id) if isinstance(index, dict) else None
+            title, found = "", False
+            if isinstance(entry, str) and entry:
+                meta_path = Path(entry) / "meta.json"
+                meta = None
+                try:
+                    # The kind is asked first: a FIFO at this path blocks every reader,
+                    # and this listing runs on the daemon's own message loop.
+                    if _non_regular_kind(meta_path) is None:
+                        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    meta = None
+                if isinstance(meta, dict):
+                    found = True
+                    title = str(meta.get("title") or "")
+            row["session_title"] = title
+            row["session_found"] = found
+            rows.append(row)
+        return sorted(rows, key=lambda item: str(item.get("next_at") or ""))
 
     def _scheduled_sleep_seconds(self, now: Optional[datetime] = None) -> float:
         """How long to sleep: the nearest ``next_at`` ahead, at most 60 seconds."""

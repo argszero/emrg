@@ -208,6 +208,10 @@ const RESPONSE_TYPES = {
   // mapping is required for the GUI's composer recall to be able to wait for it.
   list_input_history: "input_history",
   list_tasks: "tasks_list",
+  // 宿主 2027-01-01：「定时消息」页 —— 整机列表与删除。缺这两行就按命令名等回包，帧永远
+  // 没人认领（issue #3103 的形状）。
+  list_scheduled: "scheduled_list",
+  cancel_scheduled: "scheduled_cancel_result",
   list_rants: "rants_list",
   // issue #3103：rant 面板的三个写操作。`delete_rant` 与 `rant` 此前都不在表里，于是客户端按
   // 命令名等 `delete_rant` / `rant` 两个帧——前者 daemon 从不发，后者连 `type` 都没有。

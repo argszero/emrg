@@ -2599,6 +2599,41 @@ async def interactive(init_auto_evolve: bool = False, console=None):
                     term.render()
                     continue
 
+                # Scheduled messages list (host, 2027-01-01)
+                if data.get("type") == "scheduled_list":
+                    rows = data.get("schedules", [])
+                    err = data.get("error", "")
+                    if err:
+                        chat.add("system", f"Error: {err}")
+                    elif not rows:
+                        chat.add("system", "No scheduled messages on this machine.")
+                    else:
+                        lines = ["**Scheduled messages:**", ""]
+                        for row in rows:
+                            body = " ".join(str(row.get("message") or "").split())
+                            if len(body) > 60:
+                                body = body[:60] + "…"
+                            rules = json.dumps(row.get("rules") or [], ensure_ascii=False)
+                            target = row.get("session_title") or row.get("session_id") or "?"
+                            lines.append(
+                                f"- `{row.get('schedule_id', '?')}` next {row.get('next_at', '')} "
+                                f"→ {target} rules {rules} — {body}"
+                            )
+                        chat.add("system", "\n".join(lines))
+                    status.update(center=server_id or "emrg")
+                    term.render()
+                    continue
+
+                # Scheduled message cancel result
+                if data.get("type") == "scheduled_cancel_result":
+                    if data.get("ok"):
+                        chat.add("system", f"Cancelled {data.get('schedule_id', '?')}.")
+                    else:
+                        chat.add("system", f"Cancel failed: {data.get('error', 'unknown error')}")
+                    status.update(center=server_id or "emrg")
+                    term.render()
+                    continue
+
                 # Trigger result response
                 if data.get("type") == "trigger_result":
                     err = data.get("error", "")
@@ -3824,6 +3859,8 @@ Commands
   /trigger             List scheduled tasks (type name to trigger)
   /trigger <name>      Manually trigger a scheduled task now
   /task-session        Open a scheduled task's session (↑↓/j/k picker, Enter opens)
+  /scheduled           List this machine's scheduled messages
+  /unschedule <id>     Delete one scheduled message by its schedule_id
   quit / exit         Exit EMRG
 
 Streaming
@@ -4033,6 +4070,26 @@ Streaming
                         _task_list_intent = "trigger"
                         await conn.send_command("list_tasks")
                         status.update(center="loading tasks...")
+                    inp.text = ""; inp.cursor = 0; inp.dirty = True; term.render()
+                    return True
+
+                # Scheduled messages (host, 2027-01-01): the tool side listed one
+                # session at a time, so the host had no way to see the whole machine.
+                if text.strip().lower() == "/scheduled":
+                    await conn.send_command("list_scheduled")
+                    status.update(center="loading scheduled messages...")
+                    inp.text = ""; inp.cursor = 0; inp.dirty = True; term.render()
+                    return True
+
+                if text.lower().startswith("/unschedule"):
+                    parts = text.split(None, 1)
+                    schedule_id = parts[1].strip() if len(parts) > 1 else ""
+                    if not schedule_id:
+                        chat.add("system", "Usage: /unschedule <schedule_id>  (/scheduled lists them)")
+                        status.update(center=server_id or "emrg")
+                    else:
+                        await conn.send_command("cancel_scheduled", schedule_id=schedule_id)
+                        status.update(center=f"cancelling schedule '{schedule_id}'...")
                     inp.text = ""; inp.cursor = 0; inp.dirty = True; term.render()
                     return True
 

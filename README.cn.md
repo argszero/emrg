@@ -165,6 +165,8 @@ TUI 内：`Esc` 中断流式输出，`Ctrl+C` / `exit` 退出（配置与 GUI �
 | `/rewind` | 回退对话到历史某个节点 |
 | `/trigger` | 触发演化任务——交互式选择器（任务管理在 GUI 设置 → 定时任务） |
 | `/task-session` | 打开某个定时任务自己的会话——交互式选择器 |
+| `/scheduled` | 列出本机排着的定时消息（GUI 任务页里可查看与删除） |
+| `/unschedule <id>` | 按 `schedule_id` 删除一条定时消息 |
 | `/skills` | 列出已加载技能；`/skills available\|install\|update`——[如何编写技能](docs/skills.md) |
 | `/version` | 显示 EMRG 版本和实例信息 |
 | `Esc` | 中断正在运行的响应 |
