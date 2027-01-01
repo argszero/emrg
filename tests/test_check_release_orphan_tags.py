@@ -400,6 +400,75 @@ def test_dropping_a_baseline_row_makes_that_tag_fault_again(mod, monkeypatch, ca
     assert "ABANDONED" not in out
 
 
+def test_a_tag_beneath_the_newest_published_release_is_superseded_not_faulted(
+    mod, monkeypatch, capsys, no_baseline
+):
+    """A later release already replaced it: named on one line, never a fault, still confirmed."""
+    routes = _routes(
+        _tags("v0.4.70", "v0.4.79"),
+        _releases(*_published("v0.4.79")),
+        {("api", f"repos/{REPO}/releases/tags/v0.4.70"): _confirmed_absent(mod, "v0.4.70")},
+    )
+    code, out, fake = _check(mod, monkeypatch, capsys, routes)
+    assert code == 0, "a superseded tag is the state the repository has no work for"
+    assert "superseded: 1 tag(s)" in out
+    assert "newest published release v0.4.79: v0.4.70" in out
+    assert "NO RELEASE" not in out
+    assert "FAULT" not in out
+    assert fake.called("api", f"repos/{REPO}/releases/tags/v0.4.70"), (
+        "the class reclassifies a verdict the per-tag endpoint still had to reach"
+    )
+
+
+def test_an_orphan_at_or_above_the_newest_published_release_still_faults(
+    mod, monkeypatch, capsys, no_baseline
+):
+    """The class sweeps in only what is beneath the newest release: the top orphan is the news."""
+    routes = _routes(
+        _tags("v0.4.80", "v0.4.70"),
+        _releases(*_published("v0.4.79")),
+        {
+            ("api", f"repos/{REPO}/releases/tags/{t}"): _confirmed_absent(mod, t)
+            for t in ("v0.4.80", "v0.4.70")
+        },
+    )
+    code, out, _ = _check(mod, monkeypatch, capsys, routes)
+    assert code == 1
+    assert "v0.4.80 -- NO RELEASE" in out
+    assert "FAULT: 1 tag(s) with no release" in out, "only the tag nothing supersedes is counted"
+    line = next(l for l in out.splitlines() if "superseded:" in l)
+    assert "v0.4.70" in line
+    assert "v0.4.80" not in line, "the faulting tag is never filed under a class that clears it"
+
+
+def test_a_tag_name_no_version_parses_from_still_faults(mod, monkeypatch, capsys, no_baseline):
+    """Fail closed: a name the comparison cannot order is not read as an old version."""
+    routes = _routes(
+        _tags("nightly", "v0.4.79"),
+        _releases(*_published("v0.4.79")),
+        {("api", f"repos/{REPO}/releases/tags/nightly"): _confirmed_absent(mod, "nightly")},
+    )
+    code, out, _ = _check(mod, monkeypatch, capsys, routes)
+    assert code == 1
+    assert "nightly -- NO RELEASE" in out
+    assert "superseded" not in out, "nothing was compared, so no class was reached"
+
+
+def test_a_draft_release_publishes_nothing_and_supersedes_nothing(
+    mod, monkeypatch, capsys, no_baseline
+):
+    """A draft is not a version anyone runs, so it is not the release that replaced a tag."""
+    routes = _routes(
+        _tags("v0.4.70"),
+        _releases(("v0.4.60", "false", "false", "9"), ("v0.4.80", "true", "false", "9")),
+        {("api", f"repos/{REPO}/releases/tags/v0.4.70"): _confirmed_absent(mod, "v0.4.70")},
+    )
+    code, out, _ = _check(mod, monkeypatch, capsys, routes)
+    assert code == 1
+    assert "v0.4.70 -- NO RELEASE" in out
+    assert "superseded" not in out, "the newest *published* release is v0.4.60, below the tag"
+
+
 def test_the_baseline_never_suppresses_a_different_fault_on_a_recorded_tag(
     mod, monkeypatch, capsys
 ):

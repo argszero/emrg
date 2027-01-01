@@ -72,8 +72,10 @@ The record is the narrowest thing that suppresses anything.
   different sentence with a different remedy.
 * A recorded tag is still **confirmed** by the per-tag endpoint. The record reclassifies a
   verdict; it does not take a shortcut around the reading that produced it.
-* A third tag faults whether or not it is in the record. This is a list of tags, never a
-  class of them.
+* The record is a list of tags, never a class of them: a row reclassifies one tag and
+  nothing else. The one class this screen does form is **measured, not recorded** -- a tag
+  whose version sits beneath the newest published release has been superseded by it, and
+  that is read off the collections on every run rather than written down a row at a time.
 * A recorded row that a release **contradicts** is a fault: the record claimed no release
   would ever exist for that tag, and one does. Removing the row is the whole remedy, which is
   what keeps the record from becoming a permanent blanket.
@@ -83,11 +85,26 @@ The record is the narrowest thing that suppresses anything.
   to remove is exactly the blanket this record must not become. The tag's own ref is asked
   first, because that absence was read from a collection.
 
+A tag a later release has already superseded
+--------------------------------------------
+The record is not the only thing that makes an orphan unactionable. A tag whose version sits
+below a **published** release -- not a draft, not a prerelease, with at least one asset --
+has been replaced: a build of that tag today would publish a version older than the one
+hosts already run, which is the reason each recorded row gives for its own tag. That is
+measurable from the release collection this screen has already read, so it is measured and
+not recorded, and it costs no row: those tags are named together on one line and are not
+counted as faults. Nothing else is swept in with them. A tag at or above the newest
+published release keeps the fault, because no release answers it. A tag whose name carries
+no version keeps it too, because there is nothing to compare it with. And a recorded row
+still wins over the class for its own tag, so the failed run and the successor a reader
+looks for are still printed.
+
 Exit codes, the family's contract:
 
     0  every tag carries a release that is published: not a draft, not a prerelease, with
        at least one asset -- or carries none at all and is recorded in `ABANDONED_TAGS`,
-       which is printed on its own line and never silently
+       which is printed on its own line and never silently, or sits beneath the newest
+       published release, which supersedes it
     1  a fault, named per tag with its remedy: a tag with no release at all, or a release
        that is a draft, is a prerelease, or carries no asset; and a recorded row that no
        longer describes the repository
@@ -295,6 +312,42 @@ def _unusable(release: dict) -> list[str]:
     return faults
 
 
+_VERSION = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+
+
+def _version(tag: str) -> tuple[int, int, int] | None:
+    """The version a tag names, or None when its name carries none.
+
+    None keeps the full verdict: a tag nothing can be compared with is not swept into the
+    superseded class, and an unparsed name is never read as a small version.
+    """
+    match = _VERSION.match(tag)
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+
+
+def _newest_published(releases: dict[str, dict]) -> tuple[int, int, int] | None:
+    """The highest version a host can install today, or None when the collection has none.
+
+    "Published" is the word the clean line already uses, and `_unusable` is its predicate:
+    not a draft, not a prerelease, with at least one asset. A draft or an asset-less release
+    is a version nobody can install, so it supersedes nothing.
+    """
+    versions = [
+        version
+        for tag, release in releases.items()
+        if not _unusable(release) and (version := _version(tag)) is not None
+    ]
+    return max(versions) if versions else None
+
+
+def _superseded(tag: str, newest: tuple[int, int, int] | None) -> bool:
+    """Is a later version already published, so building this tag publishes an older one?"""
+    version = _version(tag)
+    return version is not None and newest is not None and version < newest
+
+
 def check(repo: str, only: str | None = None) -> int:
     """Print the reading and return the exit code, naming the subject before anything fails."""
     print(f"repo: {repo}")
@@ -350,7 +403,17 @@ def _read(repo: str, only: str | None) -> int:
 
     # The record splits the orphans; it does not shorten the list before it is read.
     abandoned = [tag for tag in orphans if tag in ABANDONED_TAGS]
-    faults = [tag for tag in orphans if tag not in ABANDONED_TAGS]
+    # The one class here is measured, not recorded: the release collection this scan already
+    # read answers whether a later version is published, and a build of such a tag would
+    # publish an older version than the one hosts run -- the reason a recorded row gives,
+    # read off the collections instead of written down one row at a time.
+    newest = _newest_published(releases)
+    superseded = [
+        tag for tag in orphans if tag not in ABANDONED_TAGS and _superseded(tag, newest)
+    ]
+    faults = [
+        tag for tag in orphans if tag not in ABANDONED_TAGS and tag not in superseded
+    ]
 
     # Both ways a row can stop describing the repository are faults of the record itself: the
     # record claimed no release would ever exist for that tag, and either one does, or the tag
@@ -399,17 +462,36 @@ def _read(repo: str, only: str | None) -> int:
             f"  tag: {tag} -- ABANDONED, no release by recorded decision: "
             f"{ABANDONED_TAGS[tag]}"
         )
+    if superseded:
+        # `superseded` is non-empty only where `_superseded` found a published version above
+        # the tag, so `newest` is a version here and never None.
+        print(
+            f"  superseded: {len(superseded)} tag(s) carry no release and sit beneath the "
+            f"newest published release v{newest[0]}.{newest[1]}.{newest[2]}: "
+            f"{' '.join(superseded)}"
+        )
     for tag, why in stale:
         print(f"  baseline row: {tag} -- STALE: {why}; remove it from ABANDONED_TAGS")
     for tag, tag_faults in unusable:
         print(f"  tag: {tag} -- release unusable: {'; '.join(tag_faults)}")
 
     if not faults and not unusable and not stale:
-        if abandoned:
+        if abandoned or superseded:
             print(
-                f"OK: {len(subject) - len(abandoned)} of {len(subject)} tag(s) read carry a "
-                f"published release -- not a draft, not a prerelease, with at least one "
-                f"asset; the {len(abandoned)} abandoned above carry none by recorded decision"
+                f"OK: {len(subject) - len(abandoned) - len(superseded)} of "
+                f"{len(subject)} tag(s) read carry a published release -- not a draft, not "
+                f"a prerelease, with at least one asset"
+                + (
+                    f"; the {len(abandoned)} abandoned above carry none by recorded decision"
+                    if abandoned
+                    else ""
+                )
+                + (
+                    f"; the {len(superseded)} superseded above carry none and sit beneath "
+                    f"the newest published release"
+                    if superseded
+                    else ""
+                )
             )
         else:
             print(
@@ -427,6 +509,12 @@ def _read(repo: str, only: str | None) -> int:
             f" ({len(abandoned)} more carry no release by recorded decision and are not "
             f"counted)"
             if abandoned
+            else ""
+        )
+        + (
+            f" ({len(superseded)} more sit beneath the newest published release, which "
+            f"supersedes them, and are not counted)"
+            if superseded
             else ""
         )
         + ". A tag with no release behind it is a version someone was told was cut; the four "
