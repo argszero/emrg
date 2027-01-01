@@ -10,10 +10,10 @@ import { EmrgMark } from "./EmrgMark";
  * What the prototype fixes, and what this file therefore states literally:
  *
  *  - the top mark is the repository's own EMRG icon, not a character;
- *  - five page buttons in one contiguous run — sessions, agents, tasks, rants,
- *    settings — because settings is a page like the other four. It used to sit on its
- *    own at the bottom behind a flexible spacer, which read as a different kind of
- *    thing from the four it opens;
+ *  - six page buttons in one contiguous run — sessions, agents, tasks, scheduled,
+ *    rants, settings — because settings is a page like the other five. It used to sit
+ *    on its own at the bottom behind a flexible spacer, which read as a different kind
+ *    of thing from the pages it opens;
  *  - the spacer, the theme toggle and the daemon dot come *after* the five;
  *  - nothing here wears a class from the sidebar nav this rail replaced. Those rules
  *    outlived the layout that used them (`css/layout.css`), and `.side-nav-item`'s
@@ -75,6 +75,16 @@ const ITEMS: RailItem[] = [
       <>
         <circle cx="12" cy="12" r="8.5" />
         <path d="M12 7.5V12l3 2" />
+      </>,
+    ),
+  },
+  {
+    view: "scheduled",
+    labelKey: "nav.scheduled",
+    icon: svg(
+      <>
+        <path d="M3.5 6.5h17v11h-17z" />
+        <path d="M3.5 6.5 12 13l8.5-6.5" />
       </>,
     ),
   },

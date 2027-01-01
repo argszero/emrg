@@ -625,10 +625,9 @@ export function Shell() {
   // 面板激活 → 加载对应数据（每次进入刷新，vanilla 面板激活时拉取）
   useEffect(() => {
     if (activeView === "agents") void loadAgents();
-    else if (activeView === "tasks") {
-      void loadTasks();
-      void loadScheduled();
-    } else if (activeView === "rants") void loadRants();
+    else if (activeView === "tasks") void loadTasks();
+    else if (activeView === "scheduled") void loadScheduled();
+    else if (activeView === "rants") void loadRants();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeView]);
 
@@ -636,10 +635,11 @@ export function Shell() {
   // 宿主确认轮询、可接受几秒滞后）——让"运行中→待运行"切换与下次倒计时 ≤5s 内自动更新，
   // 不引入事件推送。幂等：重复启动先清旧定时器；离开任务视图清除防泄漏；轮询失败静默下轮重试。
   useEffect(() => {
-    if (activeView !== "tasks") return;
+    if (activeView !== "tasks" && activeView !== "scheduled") return;
     const id = setInterval(() => {
-      void loadTasks();
-      void loadScheduled();
+      // 定时消息页自己轮询：一条到点后被投递、被对方删掉，都该在几秒内从这一页上掉下去。
+      if (activeView === "tasks") void loadTasks();
+      else void loadScheduled();
     }, 5000);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps

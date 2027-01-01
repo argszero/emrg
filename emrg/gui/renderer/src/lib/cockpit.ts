@@ -20,7 +20,7 @@ import type { OpenSessionEntry, SessionInfo } from "./sidebar";
  * the shell, and the workspace panel — and a union declared in one component makes
  * that component every other one's dependency.
  */
-export type SidebarViewId = "sessions" | "agents" | "tasks" | "rants" | "settings";
+export type SidebarViewId = "sessions" | "agents" | "tasks" | "scheduled" | "rants" | "settings";
 
 /* ── Geometry ─────────────────────────────────────────────── */
 

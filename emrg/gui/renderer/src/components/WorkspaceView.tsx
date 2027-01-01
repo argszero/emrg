@@ -48,7 +48,7 @@ import {
  * that looks alive and does nothing, which is the defect class this cockpit exists to
  * remove — so the row offers none until the daemon can answer one.
  */
-export type WorkspaceViewId = "agents" | "tasks" | "rants" | "settings";
+export type WorkspaceViewId = "agents" | "tasks" | "scheduled" | "rants" | "settings";
 
 export interface WorkspaceViewProps {
   agents?: AgentRec[];
@@ -141,6 +141,7 @@ export function WorkspaceView({
   // a filter the host cannot see. A single shared box would hide that state change.
   const [agentQuery, setAgentQuery] = useState("");
   const [taskQuery, setTaskQuery] = useState("");
+  const [scheduledQuery, setScheduledQuery] = useState("");
   const [rantQuery, setRantQuery] = useState("");
   /** The row whose delete button is asking, `${kind}:${name}` — never a dialog. */
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
@@ -170,6 +171,19 @@ export function WorkspaceView({
     () => filterByName(sortByName(tasks), taskQuery),
     [tasks, taskQuery],
   );
+  // A scheduled message has no name either: what a reader would search it by is the
+  // conversation it targets, what it says, and its rule.
+  const scheduledRows = useMemo(() => {
+    const q = scheduledQuery.trim().toLowerCase();
+    if (!q) return scheduled;
+    return scheduled.filter((rec) =>
+      `${scheduledTargetText(rec, t)} ${rec.message || ""} ${scheduledRulesText(rec.rules)} ${
+        rec.schedule_id || ""
+      }`
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [scheduled, scheduledQuery, t]);
   const filteredRants = useMemo(
     () => (rantFilter ? rants.filter((r) => (r.status || "pending") === rantFilter) : rants),
     [rants, rantFilter],
@@ -325,39 +339,35 @@ export function WorkspaceView({
                 {t("settings.taskAdd")}
               </button>
             </div>
-            {/* 定时消息（宿主 2027-01-01）：这一块和上面的定时任务是两件事——任务是周期
-                触发一个 agent，"定时消息"是到点往一条会话里送一句话，按 id 就能删。 */}
-            <h3 className="workspace-view-title" style={{ fontSize: 14, margin: "16px 0 6px" }}>
-              {t("scheduled.title")}
-            </h3>
+          </div>
+        </section>
+      )}
+
+      {/* 定时消息（宿主 2027-01-01）：自己的一页。它是到点往一条会话里送一句话，
+          没有触发、没有编辑、没有启用开关——那些是定时任务的东西，不是它的。 */}
+      {activeView === "scheduled" && (
+        <section className="workspace-view" data-view="scheduled" data-testid="panel-scheduled">
+          <div className="workspace-view-body">
+            <h2 className="workspace-view-title">{t("scheduled.title")}</h2>
             <div className="hint" style={{ marginBottom: 6 }}>{t("scheduled.hint")}</div>
-            {scheduled.length === 0 ? (
-              <div className="task-empty" data-testid="scheduled-empty">{t("scheduled.empty")}</div>
-            ) : (
-              <div className="task-list" data-testid="scheduled-list">
-                {scheduled.map((rec) => (
-                  <div className="task-row" key={rec.schedule_id || "?"} data-testid="scheduled-row">
-                    <span className="task-name">{scheduledTargetText(rec, t)}</span>
-                    <span className="task-meta-item" data-testid="scheduled-next">
-                      {t("scheduled.next")} {rantTimestamp(rec.next_at)}
-                    </span>
-                    <span className="task-meta-item" data-testid="scheduled-rules">
-                      {t("scheduled.rules")} {scheduledRulesText(rec.rules)}
-                    </span>
-                    <span className="task-hint" data-testid="scheduled-head">{scheduledHead(rec.message)}</span>
-                    <span className="task-actions">
-                      {onCancelScheduled
-                        ? deleteControl(
-                            `scheduled:${rec.schedule_id || ""}`,
-                            t("scheduled.delete"),
-                            () => onCancelScheduled(rec),
-                          )
-                        : null}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
+            <SearchRow
+              testId="scheduled"
+              value={scheduledQuery}
+              onChange={setScheduledQuery}
+              hits={scheduledRows.length}
+              total={scheduled.length}
+            />
+            <ScheduledList
+              rows={scheduledRows}
+              t={t}
+              renderDelete={(rec) =>
+                onCancelScheduled
+                  ? deleteControl(`scheduled:${rec.schedule_id || ""}`, t("scheduled.delete"), () =>
+                      onCancelScheduled(rec),
+                    )
+                  : null
+              }
+            />
           </div>
         </section>
       )}
@@ -584,6 +594,47 @@ function AgentSessions({
           );
         })
       )}
+    </div>
+  );
+}
+
+/* ── 定时消息列表（宿主 2027-01-01）────────────────────────── */
+
+/**
+ * One row is one schedule: the conversation it targets, when it next fires, its rule,
+ * the head of what it says, and the only action it has — delete, asked inside the row.
+ *
+ * The class names are the panel's shared row styles (`cockpit.css`), not task
+ * semantics: there is no trigger, no edit and no enable switch here, because a
+ * scheduled message is not a task.
+ */
+function ScheduledList({
+  rows,
+  t,
+  renderDelete,
+}: {
+  rows: ScheduledRec[];
+  t: (k: string, v?: Record<string, unknown>) => string;
+  renderDelete: (rec: ScheduledRec) => React.ReactNode;
+}) {
+  if (!rows.length) {
+    return <div className="task-empty" data-testid="scheduled-empty">{t("scheduled.empty")}</div>;
+  }
+  return (
+    <div className="task-list" data-testid="scheduled-list">
+      {rows.map((rec) => (
+        <div className="task-row" key={rec.schedule_id || "?"} data-testid="scheduled-row">
+          <span className="task-name">{scheduledTargetText(rec, t)}</span>
+          <span className="task-meta-item" data-testid="scheduled-next">
+            {t("scheduled.next")} {rantTimestamp(rec.next_at)}
+          </span>
+          <span className="task-meta-item" data-testid="scheduled-rules">
+            {t("scheduled.rules")} {scheduledRulesText(rec.rules)}
+          </span>
+          <span className="task-hint" data-testid="scheduled-head">{scheduledHead(rec.message)}</span>
+          <span className="task-actions">{renderDelete(rec)}</span>
+        </div>
+      ))}
     </div>
   );
 }

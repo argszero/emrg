@@ -32,6 +32,19 @@ function mockEmrg() {
   const listAllSessions = vi.fn().mockResolvedValue({ sessions: [] });
   const listTasks = vi.fn().mockResolvedValue([{ name: "evo", type: "evolution", enabled: true, session_id: "evo", agent_path: "/p/emrg" }]);
   const listRants = vi.fn().mockResolvedValue([{ timestamp: "2026-08-26T12:00:00+08:00", agent: "emrg", status: "pending", message: "x" }]);
+  // 宿主 2027-01-01：定时消息页 —— 整机列表与按 schedule_id 删除
+  const listScheduled = vi.fn().mockResolvedValue([
+    {
+      schedule_id: "sch-1",
+      session_id: "s1",
+      session_title: "Alpha",
+      session_found: true,
+      message: "the build is green",
+      rules: [{ cron: "0 8 * * *" }],
+      next_at: "2027-01-01T08:00:00+08:00",
+    },
+  ]);
+  const cancelScheduled = vi.fn().mockResolvedValue({ ok: true, schedule_id: "sch-1" });
   const listMemories = vi.fn().mockResolvedValue([]);
   const listSkills = vi.fn().mockResolvedValue({ skills: [], shadows: [] });
   const listHistory = vi.fn().mockResolvedValue({ messages: [] });
@@ -108,6 +121,8 @@ function mockEmrg() {
     taskDelete,
     taskTemplateList,
     taskLimits,
+    listScheduled,
+    cancelScheduled,
     sendRant,
     listMachines,
     restartDaemon,
@@ -133,6 +148,8 @@ function mockEmrg() {
     listAgents,
     listAllSessions,
     listTasks,
+    listScheduled,
+    cancelScheduled,
     listRants,
     listHistory,
     listInputHistory,
@@ -868,6 +885,27 @@ describe("Shell (Batch 5 slice 3 chat wiring)", () => {
   });
 
   // ── Batch 5 slice 7：workspace 面板数据接线（真实 listAgents/listTasks/listRants） ──
+
+  it("进入定时消息页 → 加载 listScheduled 并渲染行；删除走 cancelScheduled", async () => {
+    const m = mockEmrg();
+    render(wrapper(<Shell />));
+    await waitFor(() => expect(screen.getByTestId("composer")).toBeInTheDocument());
+    // 它是自己的一页：定时任务页不该替它加载（宿主 2027-01-01）
+    fireEvent.click(screen.getByTestId("nav-tasks"));
+    await waitFor(() => expect(screen.getByTestId("panel-tasks")).toBeInTheDocument());
+    expect(m.listScheduled).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("nav-scheduled"));
+    await waitFor(() => expect(m.listScheduled).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId("scheduled-row")).toBeInTheDocument());
+    expect(screen.getByTestId("scheduled-row")).toHaveTextContent("Alpha");
+    expect(screen.getByTestId("scheduled-head")).toHaveTextContent("the build is green");
+    // 行内确认：第一下只是问，第二下才删
+    fireEvent.click(screen.getByTestId("row-delete"));
+    expect(m.cancelScheduled).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("row-delete-confirm"));
+    await waitFor(() => expect(m.cancelScheduled).toHaveBeenCalledWith({ schedule_id: "sch-1" }));
+    await waitFor(() => expect(m.listScheduled).toHaveBeenCalledTimes(2));
+  });
 
   it("进入任务面板 → 加载 listTasks 并渲染任务行", async () => {
     const m = mockEmrg();

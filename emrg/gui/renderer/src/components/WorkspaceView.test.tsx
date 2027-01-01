@@ -5,14 +5,14 @@
  * 类名与 vanilla CSS 一致（Batch 5 复用）。
  */
 import { describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import componentsCss from "../../css/components.css?raw";
 import cockpitCss from "../cockpit.css?raw";
 import { I18nProvider } from "../lib/i18n";
 import { WorkspaceView, type WorkspaceViewProps } from "./WorkspaceView";
 import type { MarkdownRenderer } from "../lib/markdown";
-import type { AgentRec, RantRec, TaskRec } from "../lib/workspaceView";
+import type { AgentRec, RantRec, ScheduledRec, TaskRec } from "../lib/workspaceView";
 
 function setup(props: Partial<WorkspaceViewProps> = {}) {
   const utils = render(
@@ -64,6 +64,15 @@ describe("WorkspaceView", () => {
       </I18nProvider>,
     );
     expect(screen.getByTestId("panel-tasks")).toBeInTheDocument();
+
+    rerender(
+      <I18nProvider lang="zh">
+        <WorkspaceView activeView="scheduled" onSwitch={onSwitch} />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId("panel-scheduled")).toBeInTheDocument();
+    // 定时消息不在任务页里：它是自己的一页，没有触发、编辑、启用
+    expect(screen.queryByTestId("panel-tasks")).not.toBeInTheDocument();
 
     rerender(
       <I18nProvider lang="zh">
@@ -208,6 +217,52 @@ describe("WorkspaceView", () => {
   it("任务空态 → taskEmpty", () => {
     setup({ activeView: "tasks", tasks: [] });
     expect(screen.getByTestId("tasks-empty")).toBeInTheDocument();
+  });
+
+  // ── 定时消息（宿主 2027-01-01）：自己的一页，只有查看与删除 ──────────
+
+  const schedule = (over: Partial<ScheduledRec> = {}): ScheduledRec => ({
+    schedule_id: "sch-1",
+    session_id: "s1",
+    session_title: "修登录",
+    session_found: true,
+    message: "the build is green",
+    rules: [{ cron: "0 8 * * *" }],
+    next_at: "2027-01-01T08:00:00+08:00",
+    ...over,
+  });
+
+  it("定时消息空态 → scheduled-empty", () => {
+    setup({ activeView: "scheduled", scheduled: [] });
+    expect(screen.getByTestId("scheduled-empty")).toBeInTheDocument();
+    expect(screen.queryByTestId("scheduled-list")).not.toBeInTheDocument();
+  });
+
+  it("定时消息行：目标会话 / 下次时刻 / 规则 / 正文开头，且没有触发与编辑", () => {
+    setup({ activeView: "scheduled", scheduled: [schedule()] });
+    const row = screen.getByTestId("scheduled-row");
+    expect(row).toHaveTextContent("修登录");
+    expect(screen.getByTestId("scheduled-next")).toHaveTextContent("2027-01-01 08:00");
+    expect(screen.getByTestId("scheduled-rules")).toHaveTextContent("cron 0 8 * * *");
+    expect(screen.getByTestId("scheduled-head")).toHaveTextContent("the build is green");
+    // 定时消息不是定时任务：整行没有触发、编辑、启用/停用
+    expect(screen.queryByTitle("触发")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("编辑")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("task-toggle-enabled")).not.toBeInTheDocument();
+  });
+
+  it("定时消息页把删除交回 Shell：行内确认后才调用", () => {
+    const onCancel = vi.fn();
+    setup({ activeView: "scheduled", scheduled: [schedule()], onCancelScheduled: onCancel });
+    fireEvent.click(screen.getByTestId("row-delete"));
+    expect(onCancel).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("row-delete-confirm"));
+    expect(onCancel).toHaveBeenCalledWith(expect.objectContaining({ schedule_id: "sch-1" }));
+  });
+
+  it("会话已不在这台机器时，行里就说出来", () => {
+    setup({ activeView: "scheduled", scheduled: [schedule({ session_found: false, session_title: "" })] });
+    expect(screen.getByTestId("scheduled-row")).toHaveTextContent("会话已不在这台机器");
   });
 
   it("Rant 列表：筛选 tab + 行渲染 + 详情展开/收起", async () => {
