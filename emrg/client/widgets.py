@@ -1042,6 +1042,8 @@ _COMMAND_HELP: dict[str, str] = {
                  "[/sandbox add|remove --registry <key> names a registry key]",
     "/trigger":  "List or manually trigger scheduled tasks [/trigger | /trigger <name>]",
     "/task-session": "Open a scheduled task's session (no args = interactive picker)",
+    "/scheduled": "List the scheduled messages this machine holds",
+    "/unschedule": "Delete one scheduled message [/unschedule <schedule_id>]",
     "/skills":   "List loaded skills (user + agent)",
     "/version":  "Show EMRG version and instance info",
     "/login":    "Log in to the configuration service (device code)",
