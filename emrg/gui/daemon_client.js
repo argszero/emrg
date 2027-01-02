@@ -228,6 +228,10 @@ const RESPONSE_TYPES = {
   // 宿主 2026-12-16：设置里的「机器」一页。daemon 对每条命令各答一个名字——缺了这三行，
   // 客户端按命令名等回包，帧永远没人认领，页面就一直等到超时。
   list_machines: "machines",
+  // 宿主 2027-01-02：军团。名册由 daemon 从配置服务收下（`groups` 帧），客户端问一次
+  // 就是问它手里那一份；发一句话的命令是 `group_message`，daemon 答 `group_message_result`。
+  list_groups: "groups",
+  group_message: "group_message_result",
   rename_machine: "machine_renamed",
   delete_machine: "machine_deleted",
   delete_session: "session_deleted",
@@ -243,6 +247,10 @@ const RESPONSE_TYPES = {
   // 命令名与帧名不同 —— 缺这一行，客户端会按命令名等一个永不出现的帧，
   // 删除按钮于是等满超时后报失败，而信其实早就撤掉了。
   withdraw_message: "inbox_withdrawn",
+  // 名册的三种写：改名／暂停／加减成员、删组。帧名与命令名不同，缺一行客户端就按命令名
+  // 等一个永不出现的帧（同上）。
+  group_edit: "group_updated",
+  group_delete: "group_deleted",
   rename_session: "rename_result", // 修正：daemon 命令名是 rename_session
   trigger_task: "trigger_result", // 修正：daemon 命令名是 trigger_task
   compact: "compact_result",

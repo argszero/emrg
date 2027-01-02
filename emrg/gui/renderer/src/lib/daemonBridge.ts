@@ -860,6 +860,16 @@ export interface DaemonBridgeDeps {
     reorderOpenSessions?(p: { sids: string[] }): Promise<unknown>;
     /** Host, 2026-12-16: Settings → Machines (list, rename, delete). */
     listMachines?(): Promise<unknown>;
+    /**
+     * The group page (host, 2027-01-02): the roster read, a message for a whole group, and
+     * the two writes. Named here for the reason every channel above is named — a channel
+     * missing from this literal reaches the bridge as `undefined`, and the page would then
+     * read "this build cannot ask" as "there are no groups".
+     */
+    listGroups?(): Promise<unknown>;
+    sendGroupMessage?(p: unknown): Promise<unknown>;
+    groupEdit?(p: unknown): Promise<unknown>;
+    groupDelete?(p: unknown): Promise<unknown>;
     renameMachine?(p: { machineId: string; name: string }): Promise<unknown>;
     deleteMachine?(p: { machineId: string }): Promise<unknown>;
     /**
@@ -1075,6 +1085,11 @@ export interface DaemonBridge {
   onTerminal(cb: (evt: TerminalEvent) => void): () => void;
   /** 宿主 2026-12-16：设置 → 机器。 */
   listMachines?: () => Promise<unknown>;
+  /** 军团一页的四条通道（宿主 2027-01-02）。 */
+  listGroups?: () => Promise<unknown>;
+  sendGroupMessage?: (p: unknown) => Promise<unknown>;
+  groupEdit?: (p: unknown) => Promise<unknown>;
+  groupDelete?: (p: unknown) => Promise<unknown>;
   /**
    * Machine id → the name the account gave it (host, 2026-12-16): the sidebar shows a
    * remote conversation's machine by name when it has one. An absent channel or a failed

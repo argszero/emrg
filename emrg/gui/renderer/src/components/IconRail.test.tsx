@@ -13,7 +13,7 @@ import { RAIL_WIDTH } from "../lib/cockpit";
  * a door, because a page nobody can open is a page lost in a layout change.
  */
 
-const VIEWS = ["sessions", "agents", "tasks", "scheduled", "rants", "settings"] as const;
+const VIEWS = ["sessions", "agents", "tasks", "scheduled", "rants", "groups", "settings"] as const;
 
 function setup(props: Partial<Parameters<typeof IconRail>[0]> = {}) {
   const onSwitchView = vi.fn();
@@ -26,15 +26,15 @@ function setup(props: Partial<Parameters<typeof IconRail>[0]> = {}) {
 }
 
 describe("IconRail", () => {
-  it("六个页面各一个按钮，宽度是契约写的 60px", () => {
+  it("七个页面各一个按钮，宽度是契约写的 60px", () => {
     setup();
     for (const view of VIEWS) {
       const btn = screen.getByTestId(`nav-${view}`);
       expect(btn).toHaveAttribute("data-view", view);
     }
-    // 页面集合是这六个，不是「至少这六个」：多出来的一个同样是这次重建要拿掉的东西
+    // 页面集合是这七个，不是「至少这七个」：多出来的一个同样是这次重建要拿掉的东西
     // （一个没人要的页面留在栏里，正是把导航搬出来时要清理的那一半）。下一轮的循环
-    // 只会点它认识的六个，所以计数必须自己站在这里。
+    // 只会点它认识的七个，所以计数必须自己站在这里。
     expect(screen.getAllByTestId(/^nav-/)).toHaveLength(VIEWS.length);
     expect(screen.getByTestId("side-nav").style.width).toBe(`${RAIL_WIDTH}px`);
   });
@@ -76,12 +76,12 @@ describe("图标轨的结构（issue #2986）", () => {
     expect((railEl() as HTMLElement).style.width).toBe("60px");
   });
 
-  it("六个页面按钮连续排列，弹性占位在它们之后（设置不被推到底部）", () => {
+  it("七个页面按钮连续排列，弹性占位在它们之后（设置不被推到底部）", () => {
     setup();
     const rail = railEl();
     const items = Array.from(rail.querySelectorAll(".rail-item"));
-    // 六个页面 + 主题切换
-    expect(items.length).toBe(7);
+    // 七个页面 + 主题切换
+    expect(items.length).toBe(8);
     const children = Array.from(rail.children);
     const lastPageAt = children.indexOf(items[VIEWS.length - 1]);
     const spacerAt = children.indexOf(rail.querySelector(".rail-spacer") as Element);
@@ -95,7 +95,7 @@ describe("图标轨的结构（issue #2986）", () => {
     const rail = railEl();
     expect(rail.className).toBe("icon-rail");
     const pages = Array.from(rail.querySelectorAll<HTMLElement>("[data-view]"));
-    expect(pages).toHaveLength(6);
+    expect(pages).toHaveLength(7);
     for (const page of pages) {
       // 允许的只有自己的两个：盒子类与选中态。多出来的一个类就是别人的规则能进来的门，
       // 而那条规则不需要写在这里，它已经在这个仓库里了。

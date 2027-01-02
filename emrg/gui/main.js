@@ -2164,6 +2164,82 @@ function main() {
     // daemon's answer rather than from its own click.
     // 宿主 2026-12-16：设置 → 机器。三条命令都走 daemon（配置服务的凭据只在 daemon 手里），
     // 本层只把帧交回去。
+    // 宿主 2027-01-02：军团（group）一页。名册住在配置服务上，daemon 收着它推下来的那一份
+    // （`groups` 帧），本层只把命令交过去、把帧交回来 —— 与「设置 → 机器」同一条路。
+    ipcMain.handle("emrg:listGroups", async () => {
+      try {
+        const frame = await requireConn().sendCommandAndWait("list_groups", {}, 12000);
+        return {
+          groups: frame.groups || [],
+          linked: frame.linked !== false,
+          error: frame.error || null,
+        };
+      } catch (err) {
+        logger.warn(`[gui:listGroups] failed: ${err?.message || err}`);
+        return { groups: [], linked: false, error: String(err?.message || err) };
+      }
+    });
+
+    // 往一个组发一句话：同一条正文抄给每个成员，@ 到的那些被叫醒，没 @ 任何人时被叫醒的
+    // 是园丁。收件人是组，不是一封信 —— 所以命令叫 `group_message`。
+    ipcMain.handle("emrg:sendGroupMessage", async (_e, payload = {}) => {
+      const groupId = typeof payload.groupId === "string" ? payload.groupId.trim() : "";
+      const message = typeof payload.message === "string" ? payload.message : "";
+      const mention = Array.isArray(payload.mention)
+        ? payload.mention.filter((m) => typeof m === "string")
+        : [];
+      if (!groupId) return { ok: false, error: "invalid group_id" };
+      if (!message.trim()) return { ok: false, error: "empty message" };
+      try {
+        const frame = await requireConn().sendCommandAndWait(
+          "group_message",
+          { group_id: groupId, message, mention },
+          20000,
+        );
+        if (frame.error) return { ok: false, error: String(frame.error) };
+        return { ok: true, text: String(frame.text || "") };
+      } catch (err) {
+        logger.warn(`[gui:sendGroupMessage] gid=${groupId} failed: ${err?.message || err}`);
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+
+    // 名册的写：改名、暂停／恢复、加人与移人都是同一个 PATCH；删组另给一条。
+    ipcMain.handle("emrg:groupEdit", async (_e, payload = {}) => {
+      const groupId = typeof payload.groupId === "string" ? payload.groupId.trim() : "";
+      const edit = payload.edit && typeof payload.edit === "object" ? payload.edit : null;
+      if (!groupId || !edit || Object.keys(edit).length === 0) {
+        return { ok: false, error: "invalid group edit" };
+      }
+      try {
+        const frame = await requireConn().sendCommandAndWait(
+          "group_edit",
+          { group_id: groupId, edit },
+          15000,
+        );
+        if (frame.error) return { ok: false, error: String(frame.error) };
+        return { ok: true, group: frame.group || null };
+      } catch (err) {
+        logger.warn(`[gui:groupEdit] gid=${groupId} failed: ${err?.message || err}`);
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+
+    ipcMain.handle("emrg:groupDelete", async (_e, payload = {}) => {
+      const groupId = typeof payload.groupId === "string" ? payload.groupId.trim() : "";
+      if (!groupId) return { ok: false, error: "invalid group_id" };
+      try {
+        const frame = await requireConn().sendCommandAndWait(
+          "group_delete", { group_id: groupId }, 15000,
+        );
+        if (frame.error) return { ok: false, error: String(frame.error) };
+        return { ok: true, group: frame.group || null };
+      } catch (err) {
+        logger.warn(`[gui:groupDelete] gid=${groupId} failed: ${err?.message || err}`);
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+
     ipcMain.handle("emrg:listMachines", async () => {
       const frame = await requireConn().sendCommandAndWait("list_machines", {}, 12000);
       return {

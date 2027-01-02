@@ -13,6 +13,7 @@ import { RantDialog } from "./RantDialog";
 import type { AgentRec, RantRec, ScheduledRec, TaskRec } from "../lib/workspaceView";
 import type { SessionRow } from "../lib/openSession";
 import { machineIdOfRemote, resolveEntryTitle, sessionLabel, type SessionInfo } from "../lib/sidebar";
+import type { GroupRow, GroupSessionTarget } from "./GroupsView";
 import { SessionColumn } from "./SessionColumn";
 import { IconRail } from "./IconRail";
 import { StatusBand } from "./StatusBand";
@@ -210,6 +211,21 @@ interface WorkspaceBridge {
     messages?: HistoryRecord[];
     hasMore?: boolean;
   }>;
+  /**
+   * The group page (host, 2027-01-02). The roster lives in the configuration service and
+   * reaches this machine through the daemon, so all four of these are one command each.
+   */
+  listGroups?: () => Promise<{ groups: GroupRow[]; linked: boolean; error: string | null }>;
+  sendGroupMessage?: (p: {
+    groupId: string;
+    message: string;
+    mention: string[];
+  }) => Promise<{ ok: boolean; text?: string; error?: string }>;
+  groupEdit?: (p: {
+    groupId: string;
+    edit: { name?: string; paused?: boolean; add?: string[]; remove?: string[] };
+  }) => Promise<{ ok: boolean; error?: string }>;
+  groupDelete?: (p: { groupId: string }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 function wsBridge(): WorkspaceBridge | undefined {
@@ -272,6 +288,11 @@ export function Shell() {
   // Host, 2026-12-16: machine id → the name the account gave it, so a remote
   // conversation in the list shows "mbp" where the id's first 8 characters stood.
   const [machineNames, setMachineNames] = useState<Record<string, string>>({});
+  // The group roster (host, 2027-01-02). Read once per visit to the page and again after
+  // every change, because the daemon answers each change with the roster itself.
+  const [groups, setGroups] = useState<GroupRow[] | null>(null);
+  const [groupsLinked, setGroupsLinked] = useState(true);
+  const [groupsError, setGroupsError] = useState<string | null>(null);
   // The remote machines named in the open list: refetched on mount, when a new one
   // appears, and when the window leaves the settings page (where a name is edited).
   const remoteMachineKey = appState.openSessions
@@ -623,11 +644,78 @@ export function Shell() {
   }
 
   // 面板激活 → 加载对应数据（每次进入刷新，vanilla 面板激活时拉取）
+  async function loadGroups(): Promise<void> {
+    const b = wsBridge();
+    if (!b?.listGroups) return;
+    setGroupsError(null);
+    try {
+      const res = await b.listGroups();
+      setGroups(Array.isArray(res.groups) ? res.groups : []);
+      setGroupsLinked(res.linked !== false);
+      if (res.error) setGroupsError(String(res.error));
+    } catch (e) {
+      setGroups([]);
+      setGroupsLinked(false);
+      setGroupsError((e as Error)?.message ?? String(e));
+    }
+  }
+
+  async function sendGroupMessage(p: {
+    group_id: string;
+    message: string;
+    mention: string[];
+  }): Promise<{ ok: boolean; text?: string; error?: string }> {
+    const b = wsBridge();
+    if (!b?.sendGroupMessage) return { ok: false, error: "sendGroupMessage unavailable" };
+    const res = await b.sendGroupMessage({
+      groupId: p.group_id,
+      message: p.message,
+      mention: p.mention,
+    });
+    if (res.ok) void loadGroups();
+    return res;
+  }
+
+  async function editGroup(p: {
+    group_id: string;
+    name?: string;
+    paused?: boolean;
+    add?: string[];
+    remove?: string[];
+  }): Promise<{ ok: boolean; error?: string }> {
+    const b = wsBridge();
+    if (!b?.groupEdit) return { ok: false, error: "groupEdit unavailable" };
+    const { group_id, ...edit } = p;
+    const res = await b.groupEdit({ groupId: group_id, edit });
+    if (res.ok) void loadGroups();
+    return { ok: res.ok, error: res.error };
+  }
+
+  async function deleteGroup(p: { group_id: string }): Promise<{ ok: boolean; error?: string }> {
+    const b = wsBridge();
+    if (!b?.groupDelete) return { ok: false, error: "groupDelete unavailable" };
+    const res = await b.groupDelete({ groupId: p.group_id });
+    if (res.ok) void loadGroups();
+    return { ok: res.ok, error: res.error };
+  }
+
+  /**
+   * A member is a session — opening one is opening that conversation. A session on this
+   * computer opens by its own id; one on another machine is the `remote|<machine>|<session>`
+   * id the open list already carries. Which of the two this is comes from the sessions in
+   * hand, not from a machine id the renderer was never given.
+   */
+  function openGroupSession(target: GroupSessionTarget): void {
+    const local = allSessions.some((s) => s.session_id === target.sid);
+    void selectSession(local ? target.sid : `remote|${target.machine_id}|${target.sid}`);
+  }
+
   useEffect(() => {
     if (activeView === "agents") void loadAgents();
     else if (activeView === "tasks") void loadTasks();
     else if (activeView === "scheduled") void loadScheduled();
     else if (activeView === "rants") void loadRants();
+    else if (activeView === "groups") void loadGroups();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeView]);
 
@@ -1777,6 +1865,13 @@ export function Shell() {
                 onCancelScheduled={(rec) => void cancelScheduled(rec)}
                 onNewRant={() => void newRant()}
                 onDeleteRant={(r) => void deleteRant(r)}
+                groups={groups}
+                groupsLinked={groupsLinked}
+                groupsError={groupsError}
+                onOpenGroupSession={openGroupSession}
+                onSendGroupMessage={sendGroupMessage}
+                onEditGroup={editGroup}
+                onDeleteGroup={deleteGroup}
                 renderer={mdRenderer}
               />
             </>

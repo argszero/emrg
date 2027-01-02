@@ -91,6 +91,10 @@ interface EmrgWindow {
     getMcp?: () => Promise<unknown>;
     /** The account's machines, and the two edits the settings page offers (host, 2026-12-16). */
     listMachines?: () => Promise<unknown>;
+    listGroups?: () => Promise<unknown>;
+    sendGroupMessage?: (p: unknown) => Promise<unknown>;
+    groupEdit?: (p: unknown) => Promise<unknown>;
+    groupDelete?: (p: unknown) => Promise<unknown>;
     renameMachine?: (p: { machineId: string; name: string }) => Promise<unknown>;
     deleteMachine?: (p: { machineId: string }) => Promise<unknown>;
     /** The global `[mcp]` default-enabled switches. */
@@ -443,6 +447,28 @@ export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
           const emrg = (window as unknown as EmrgWindow).emrg;
           if (!emrg?.listMachines) throw new Error("listMachines unavailable");
           return emrg.listMachines();
+        },
+        // 军团一页的四条通道（宿主 2027-01-02）：与「机器」那三条同一形状 —— 缺一个就抛，
+        // 抛出去由 bridge 收成 null，页面说的是「读不到」，不是「没有组」。
+        listGroups: async () => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.listGroups) throw new Error("listGroups unavailable");
+          return emrg.listGroups();
+        },
+        sendGroupMessage: async (p) => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.sendGroupMessage) throw new Error("sendGroupMessage unavailable");
+          return emrg.sendGroupMessage(p);
+        },
+        groupEdit: async (p) => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.groupEdit) throw new Error("groupEdit unavailable");
+          return emrg.groupEdit(p);
+        },
+        groupDelete: async (p) => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.groupDelete) throw new Error("groupDelete unavailable");
+          return emrg.groupDelete(p);
         },
         renameMachine: async (p) => {
           const emrg = (window as unknown as EmrgWindow).emrg;

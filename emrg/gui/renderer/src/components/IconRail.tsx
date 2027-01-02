@@ -10,10 +10,10 @@ import { EmrgMark } from "./EmrgMark";
  * What the prototype fixes, and what this file therefore states literally:
  *
  *  - the top mark is the repository's own EMRG icon, not a character;
- *  - six page buttons in one contiguous run — sessions, agents, tasks, scheduled,
- *    rants, settings — because settings is a page like the other five. It used to sit
- *    on its own at the bottom behind a flexible spacer, which read as a different kind
- *    of thing from the pages it opens;
+ *  - seven page buttons in one contiguous run — sessions, agents, tasks, scheduled,
+ *    rants, groups, settings — because settings is a page like the other six. It used
+ *    to sit on its own at the bottom behind a flexible spacer, which read as a different
+ *    kind of thing from the pages it opens;
  *  - the spacer, the theme toggle and the daemon dot come *after* the five;
  *  - nothing here wears a class from the sidebar nav this rail replaced. Those rules
  *    outlived the layout that used them (`css/layout.css`), and `.side-nav-item`'s
@@ -46,7 +46,7 @@ const svg = (children: ReactNode) => (
   </svg>
 );
 
-/** The five pages, in the prototype's order, settings last among them. */
+/** The seven pages, in the prototype's order, settings last among them. */
 const ITEMS: RailItem[] = [
   {
     view: "sessions",
@@ -95,6 +95,17 @@ const ITEMS: RailItem[] = [
       <>
         <path d="M4 10v4a1 1 0 0 0 1 1h2l3.5 3.5V5.5L7 9H5a1 1 0 0 0-1 1Z" />
         <path d="M15 8.5a4 4 0 0 1 0 7M18 6a7.5 7.5 0 0 1 0 12" />
+      </>,
+    ),
+  },
+  {
+    view: "groups",
+    labelKey: "nav.groups",
+    icon: svg(
+      <>
+        <circle cx="9" cy="9" r="3" />
+        <circle cx="16.5" cy="14.5" r="2.5" />
+        <path d="M3.5 19a5.5 5.5 0 0 1 11 0M13 19a3.5 3.5 0 0 1 7 0" />
       </>,
     ),
   },

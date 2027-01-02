@@ -7,6 +7,7 @@ import { SettingsPanel } from "./SettingsPanel";
 import type { UpdateCheckReading } from "../lib/daemonBridge";
 import { sessionRowView, type SessionRow } from "../lib/openSession";
 import { TerminalContextMenu } from "./TerminalContextMenu";
+import { GroupsView, type GroupRow, type GroupSessionTarget } from "./GroupsView";
 import {
   buildEvolveAgents,
   preprocessRantMarkdown,
@@ -48,7 +49,7 @@ import {
  * that looks alive and does nothing, which is the defect class this cockpit exists to
  * remove — so the row offers none until the daemon can answer one.
  */
-export type WorkspaceViewId = "agents" | "tasks" | "scheduled" | "rants" | "settings";
+export type WorkspaceViewId = "agents" | "tasks" | "scheduled" | "rants" | "groups" | "settings";
 
 export interface WorkspaceViewProps {
   agents?: AgentRec[];
@@ -94,6 +95,25 @@ export interface WorkspaceViewProps {
    * 缺省 ⇒ Rant 详情退回纯文本（vanilla else 分支语义），不白屏、不抛错。
    */
   renderer?: MarkdownRenderer;
+  /** The group roster, as the daemon last answered it; null = not asked yet. */
+  groups?: GroupRow[] | null;
+  groupsLinked?: boolean;
+  groupsError?: string | null;
+  /** Open a member's session: a session on this computer, or the one behind another. */
+  onOpenGroupSession?: (target: GroupSessionTarget) => void;
+  onSendGroupMessage?: (p: {
+    group_id: string;
+    message: string;
+    mention: string[];
+  }) => Promise<{ ok: boolean; text?: string; error?: string }>;
+  onEditGroup?: (p: {
+    group_id: string;
+    name?: string;
+    paused?: boolean;
+    add?: string[];
+    remove?: string[];
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteGroup?: (p: { group_id: string }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const RANT_FILTERS: { value: RantFilter; labelKey: string }[] = [
@@ -132,6 +152,13 @@ export function WorkspaceView({
   onNewRant,
   onDeleteRant,
   renderer,
+  groups = null,
+  groupsLinked = true,
+  groupsError = null,
+  onOpenGroupSession,
+  onSendGroupMessage,
+  onEditGroup,
+  onDeleteGroup,
 }: WorkspaceViewProps) {
   const { t } = useI18n();
   const [rantFilter, setRantFilter] = useState<RantFilter>("");
@@ -423,6 +450,22 @@ export function WorkspaceView({
                 {t("rants.new")}
               </button>
             </div>
+          </div>
+        </section>
+      )}
+
+      {activeView === "groups" && (
+        <section className="workspace-view" data-view="groups" data-testid="panel-groups">
+          <div className="workspace-view-body">
+            <GroupsView
+              groups={groups}
+              linked={groupsLinked}
+              error={groupsError}
+              onOpenSession={onOpenGroupSession}
+              onSend={onSendGroupMessage}
+              onEdit={onEditGroup}
+              onDelete={onDeleteGroup}
+            />
           </div>
         </section>
       )}
