@@ -238,6 +238,57 @@ def test_appending_to_a_board_name_that_is_not_a_regular_file_is_refused(tmp_pat
     assert "FIFO" in out["error"], out["error"]
 
 
+def test_an_append_past_the_cap_drops_the_oldest_lines_instead_of_breaking_the_item(
+    tmp_path, monkeypatch,
+):
+    """超限的条目 get 拒收 ⇒ 追加者丢最旧的行，不造出一个自己写、自己读不了的文件。"""
+    server, _ = _server(tmp_path, monkeypatch)
+    cap = server._GROUP_ITEM_MAX_BYTES
+    line = "值" * 1300  # 一条像样的消息那么长，远小于上限
+    rounds = cap // len(line.encode("utf-8")) + 5
+
+    for _ in range(rounds):
+        out = server._group_item_at(GID, "append", "chat.jsonl", line)
+
+    assert "error" not in out, out
+    assert "Dropped" in out["text"], out["text"]
+    path = server._group_board_dir(GID) / "chat.jsonl"
+    assert path.stat().st_size <= cap
+    assert "error" not in server._group_item_at(GID, "get", "chat.jsonl", None)
+
+
+def test_an_append_line_over_the_cap_is_refused_by_name(tmp_path, monkeypatch):
+    server, _ = _server(tmp_path, monkeypatch)
+    over = "x" * (server._GROUP_ITEM_MAX_BYTES + 1)
+
+    out = server._group_item_at(GID, "append", "big.jsonl", over)
+
+    assert "error" in out, out
+    assert str(server._GROUP_ITEM_MAX_BYTES) in out["error"]
+    assert not (server._group_board_dir(GID) / "big.jsonl").exists()
+
+
+def test_the_groups_own_history_never_grows_past_the_cap(tmp_path, monkeypatch):
+    """群自己的写者（_group_history_append 的本地分支）走的是同一个上限。"""
+    server, _ = _server(tmp_path, monkeypatch)
+    _recorder(server)
+
+    for i in range(60):
+        asyncio.run(server._group_history_append(GID, _group_row(), {
+            "at": f"2027-01-03T00:00:{i:02d}",
+            "from": host_address(UID),
+            "text": "值班表" * 2000,
+            "mention": [],
+        }))
+
+    path = server._group_board_dir(GID) / "messages.jsonl"
+    assert path.stat().st_size <= server._GROUP_ITEM_MAX_BYTES
+    assert "error" not in server._group_item_at(GID, "get", "messages.jsonl", None)
+    rows = server._group_history_local(GID)
+    assert rows, "群自己的对话还读得出来"
+    assert rows[-1]["at"] == "2027-01-03T00:00:59"
+
+
 def test_a_group_letter_is_written_onto_the_boards_history(tmp_path, monkeypatch):
     server, _ = _server(tmp_path, monkeypatch)
     _recorder(server)
