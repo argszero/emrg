@@ -4929,6 +4929,14 @@ class EmrgServer:
             if result.get("ok"):
                 await self._stop_relay_link()
 
+        elif msg_type == "group_candidates":
+            # 群成员从列表里挑，不让宿主手打地址（宿主 2027-01-02「成员应该支持选择才对」）。
+            # 地址的四段只有 daemon 手里齐，所以名单与地址一起由它给出。
+            await self._send(ws, {
+                "type": "group_candidates",
+                "candidates": await self._group_candidates(),
+            })
+
         elif msg_type == "group_create":
             # 建群（宿主 2027-01-02「怎么新建 group?」）：与 `group` 工具的 create 同一个写者
             # （`config_service.command_create_group`），只是入口在 GUI。服务端建完把本账号的
@@ -10672,6 +10680,73 @@ class EmrgServer:
         if not (user_id and mid and aid and sid):
             return ""
         return session_address(user_id, mid, aid, sid)
+
+    async def _group_candidates(self) -> list[dict]:
+        """Every session a group could name, each with the address that names it.
+
+        A member is a session, so a list to pick one from is the account's sessions: this
+        machine's register read off disk and every other machine's published listing — the
+        same two sources `list_all_sessions` reads. The address is built here because its
+        four parts are the daemon's to know; a client holding ids it was never given would
+        be spelling a grammar it cannot check. A row whose four parts are not all known is
+        left out rather than handed over with a hole in its address.
+        """
+        user_id, mid, _refusal = self._mail_identity()
+        if not user_id:
+            return []
+        rows: list[dict] = []
+
+        def add(machine_id: str, aid: str, sid: str, *, title: str, agent: str,
+                updated_at: str, remote: bool) -> None:
+            if not (machine_id and aid and sid):
+                return
+            rows.append({
+                "address": session_address(user_id, machine_id, aid, sid),
+                "session_id": sid,
+                "aid": aid,
+                "machine_id": machine_id,
+                "agent": agent,
+                "title": title,
+                "updated_at": updated_at,
+                "remote": remote,
+            })
+
+        for entry in self._agents.entries():
+            path = str(entry.get("path") or "")
+            aid = str(entry.get("aid") or "")
+            name = str(entry.get("name") or "")
+            if not path or not aid:
+                continue
+            try:
+                found = await asyncio.to_thread(Session.list_sessions, Path(path))
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+            for row in found:
+                if isinstance(row, dict):
+                    add(
+                        mid, aid, str(row.get("session_id") or ""),
+                        title=str(row.get("title") or ""), agent=name,
+                        updated_at=str(row.get("updated_at") or ""), remote=False,
+                    )
+        for machine in (self._relay.machines if self._relay is not None else []):
+            if not isinstance(machine, dict):
+                continue
+            machine_id = str(machine.get("machine_id") or "")
+            if not machine_id or machine_id == mid:
+                continue
+            listing = machine.get("listing")
+            rows_of = listing.get("sessions") if isinstance(listing, dict) else None
+            for row in rows_of or []:
+                if isinstance(row, dict):
+                    add(
+                        machine_id, str(row.get("aid") or ""),
+                        str(row.get("session_id") or ""),
+                        title=str(row.get("title") or ""),
+                        agent=str(row.get("agent") or ""),
+                        updated_at=str(row.get("updated_at") or ""), remote=True,
+                    )
+        rows.sort(key=lambda item: item["updated_at"], reverse=True)
+        return rows
 
     async def _on_groups(self) -> None:
         """The roster frame arrived: build the gardeners this machine owes, cancel the rest.

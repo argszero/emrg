@@ -2169,6 +2169,25 @@ function main() {
     // 建群（宿主 2027-01-02「怎么新建 group?」）：与 `group` 工具的 create 同一条命令
     // （daemon `group_create`）。服务端建完把名册推给本账号每台机器，daemon 等到本机
     // 名册上有这一行才作答 —— 拿到 group_id 的那一刻，页面重读的名册里已经有它。
+    // 可选的成员（宿主 2027-01-02「成员应该支持选择才对」）：这个账号的每台机器上、每个
+    // agent 下的会话，各带一条能直接进名册的地址 —— 地址由 daemon 拼，页面只画勾选框。
+    ipcMain.handle("emrg:listGroupCandidates", async () => {
+      try {
+        const frame = await requireConn().sendCommandAndWait(
+          "group_candidates",
+          {},
+          15000,
+        );
+        return {
+          candidates: Array.isArray(frame.candidates) ? frame.candidates : [],
+          error: frame.error || null,
+        };
+      } catch (err) {
+        logger.warn(`[gui:listGroupCandidates] failed: ${err?.message || err}`);
+        return { candidates: [], error: String(err?.message || err) };
+      }
+    });
+
     ipcMain.handle("emrg:createGroup", async (_e, payload = {}) => {
       const name = typeof payload.name === "string" ? payload.name.trim() : "";
       const members = Array.isArray(payload.members)

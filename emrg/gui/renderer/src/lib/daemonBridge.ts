@@ -866,6 +866,7 @@ export interface DaemonBridgeDeps {
      * channel missing from this literal reaches the bridge as `undefined`, and the page would
      * then read "this build cannot ask" as "there are no groups".
      */
+    listGroupCandidates?(): Promise<unknown>;
     createGroup?(p: unknown): Promise<unknown>;
     listGroups?(): Promise<unknown>;
     sendGroupMessage?(p: unknown): Promise<unknown>;
@@ -1086,7 +1087,8 @@ export interface DaemonBridge {
   onTerminal(cb: (evt: TerminalEvent) => void): () => void;
   /** 宿主 2026-12-16：设置 → 机器。 */
   listMachines?: () => Promise<unknown>;
-  /** 群一页的五条通道（宿主 2027-01-02）。 */
+  /** 群一页的六条通道（宿主 2027-01-02）。 */
+  listGroupCandidates?: () => Promise<unknown>;
   createGroup?: (p: unknown) => Promise<unknown>;
   listGroups?: () => Promise<unknown>;
   sendGroupMessage?: (p: unknown) => Promise<unknown>;

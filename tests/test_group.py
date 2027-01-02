@@ -31,6 +31,7 @@ from emrg.address import group_address, host_address, session_address
 from emrg.config import LlmConfig
 from emrg.server import daemon as daemon_mod
 from emrg.server import remote_config, scheduled_messages
+from emrg.server.agents import AgentRegistry
 from emrg.server.daemon import EmrgServer
 from emrg.tools.group_tool import GroupItemTool, GroupTool
 from emrg.tools.mail_tool import SendMessageTool, TouchSessionTool
@@ -51,6 +52,7 @@ class _Link:
 
     def __init__(self, groups: list[dict] | None = None) -> None:
         self.groups: list[dict] = list(groups or [])
+        self.machines: list[dict] = []
         self.mail_frames: list[dict] = []
         self.results: list[dict] = []
         self.answer: dict | None = None
@@ -856,3 +858,52 @@ def test_a_refused_create_answers_the_reason_it_was_refused(tmp_path, monkeypatc
     assert answered, writer.frames
     assert "group_id" not in answered[-1]
     assert "members must be addresses" in answered[-1]["error"]
+
+
+def test_group_candidates_hands_the_address_of_every_session_it_can_pick(
+    tmp_path, monkeypatch,
+):
+    """可选的成员名单（宿主 2027-01-02「成员应该支持选择才对」）。
+
+    成员是一个会话，所以可选的是一组会话：本机注册表里的、以及别的机器报上来的那份清
+    单。四段齐的才给地址 —— 缺一段的地址不是「挑一个」该交出去的东西。
+    """
+    server, link = _server(tmp_path, monkeypatch, groups=[])
+    aid = str(AgentRegistry(server._agents_log).upsert("emrg", str(tmp_path))["aid"])
+    monkeypatch.setattr(
+        daemon_mod.Session, "list_sessions",
+        staticmethod(lambda path: [
+            {"session_id": "s_local", "title": "值班表", "updated_at": "2027-01-02T14:00:00"},
+            {"session_id": "s_no_aid", "title": "另一台", "updated_at": "2027-01-01T09:00:00"},
+        ]),
+    )
+    link.machines = [
+        {
+            "machine_id": MID,
+            "listing": {"sessions": [{"session_id": "s_own", "aid": aid, "title": "自己"}]},
+        },
+        {
+            "machine_id": "m_other",
+            "listing": {"sessions": [
+                {"session_id": "s_remote", "aid": "a_other", "agent": "work",
+                 "title": "远端那个", "updated_at": "2027-01-02T13:00:00"},
+                {"session_id": "s_hole", "aid": "", "title": "没有 aid"},
+            ]},
+        },
+    ]
+    writer = _Writer()
+
+    asyncio.run(server._process_message({"type": "group_candidates"}, writer))  # type: ignore[arg-type]
+
+    answered = [f for f in writer.frames if f.get("type") == "group_candidates"]
+    assert answered, writer.frames
+    picks = answered[-1]["candidates"]
+    by_sid = {row["session_id"]: row for row in picks}
+    assert by_sid["s_local"]["address"] == session_address(UID, MID, aid, "s_local")
+    assert by_sid["s_local"]["remote"] is False
+    assert by_sid["s_remote"]["address"] == session_address(UID, "m_other", "a_other", "s_remote")
+    assert by_sid["s_remote"]["remote"] is True
+    assert "s_hole" not in by_sid, "an address with a hole in it was offered as a member"
+    assert "s_own" not in by_sid, (
+        "a group's own machine is read from disk; a report about itself is not a second source"
+    )

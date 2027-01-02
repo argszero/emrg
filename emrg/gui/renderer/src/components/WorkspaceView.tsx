@@ -7,7 +7,12 @@ import { SettingsPanel } from "./SettingsPanel";
 import type { UpdateCheckReading } from "../lib/daemonBridge";
 import { sessionRowView, type SessionRow } from "../lib/openSession";
 import { TerminalContextMenu } from "./TerminalContextMenu";
-import { GroupsView, type GroupRow, type GroupSessionTarget } from "./GroupsView";
+import {
+  GroupsView,
+  type GroupCandidate,
+  type GroupRow,
+  type GroupSessionTarget,
+} from "./GroupsView";
 import {
   buildEvolveAgents,
   preprocessRantMarkdown,
@@ -101,6 +106,8 @@ export interface WorkspaceViewProps {
   groupsError?: string | null;
   /** Open a member's session: a session on this computer, or the one behind another. */
   onOpenGroupSession?: (target: GroupSessionTarget) => void;
+  /** What a member can be picked from (host, 2027-01-02). */
+  groupCandidates?: GroupCandidate[];
   onCreateGroup?: (p: {
     name: string;
     members: string[];
@@ -160,6 +167,7 @@ export function WorkspaceView({
   groupsLinked = true,
   groupsError = null,
   onOpenGroupSession,
+  groupCandidates,
   onCreateGroup,
   onSendGroupMessage,
   onEditGroup,
@@ -466,6 +474,7 @@ export function WorkspaceView({
               groups={groups}
               linked={groupsLinked}
               error={groupsError}
+              candidates={groupCandidates}
               onOpenSession={onOpenGroupSession}
               onCreate={onCreateGroup}
               onSend={onSendGroupMessage}

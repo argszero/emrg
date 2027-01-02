@@ -91,6 +91,7 @@ interface EmrgWindow {
     getMcp?: () => Promise<unknown>;
     /** The account's machines, and the two edits the settings page offers (host, 2026-12-16). */
     listMachines?: () => Promise<unknown>;
+    listGroupCandidates?: () => Promise<unknown>;
     createGroup?: (p: unknown) => Promise<unknown>;
     listGroups?: () => Promise<unknown>;
     sendGroupMessage?: (p: unknown) => Promise<unknown>;
@@ -451,6 +452,13 @@ export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
         },
         // 群一页的五条通道（宿主 2027-01-02）：与「机器」那三条同一形状 —— 缺一个就抛，
         // 抛出去由 bridge 收成 null，页面说的是「读不到」，不是「没有群」。
+        listGroupCandidates: async () => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.listGroupCandidates) {
+            throw new Error("listGroupCandidates unavailable");
+          }
+          return emrg.listGroupCandidates();
+        },
         createGroup: async (p) => {
           const emrg = (window as unknown as EmrgWindow).emrg;
           if (!emrg?.createGroup) throw new Error("createGroup unavailable");

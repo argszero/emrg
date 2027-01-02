@@ -47,6 +47,8 @@ export interface GroupsViewProps {
   linked?: boolean;
   error?: string | null;
   thisMachineId?: string | null;
+  /** What a member can be picked from (host, 2027-01-02). */
+  candidates?: GroupCandidate[];
   onOpenSession?: (target: GroupSessionTarget) => void;
   onCreate?: (p: {
     name: string;
@@ -74,6 +76,96 @@ export function memberAddress(userId: string, member: GroupMemberRow): string {
   return `session:${user}/${member.machine_id}/${member.aid}/${member.sid}@emrg`;
 }
 
+/** One session a group could name, as the daemon answered it (host, 2027-01-02). */
+export interface GroupCandidate {
+  /** The address the roster stores — the daemon builds it, the page only hands it back. */
+  address: string;
+  /** The session's title, or its id when it has none. */
+  title?: string;
+  agent?: string;
+  /** The machine's name when the account gave it one, else the machine id. */
+  machine?: string;
+  sid?: string;
+}
+
+/** The candidates a filter keeps: title, agent, machine and the address all match. */
+export function filterCandidates(
+  candidates: GroupCandidate[],
+  query: string,
+): GroupCandidate[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return candidates;
+  return candidates.filter((c) =>
+    [c.title, c.agent, c.machine, c.address].some((part) =>
+      String(part || "").toLowerCase().includes(q),
+    ),
+  );
+}
+
+/**
+ * A member is picked, never typed (host, 2027-01-02 「成员应该支持选择才对」): the rows are the
+ * sessions the daemon answered, each a tick box, and what the page hands up is the address
+ * that row carries.
+ */
+function MemberPicker({
+  candidates,
+  picked,
+  onToggle,
+  testPrefix,
+}: {
+  candidates: GroupCandidate[];
+  picked: Record<string, boolean>;
+  onToggle: (address: string) => void;
+  testPrefix: string;
+}) {
+  const { t } = useI18n();
+  const [query, setQuery] = useState("");
+  const count = Object.values(picked).filter(Boolean).length;
+  if (candidates.length === 0) {
+    return (
+      <p className="workspace-hint" data-testid={`${testPrefix}-none`}>
+        {t("groups.noCandidates")}
+      </p>
+    );
+  }
+  const shown = filterCandidates(candidates, query);
+  return (
+    <div data-testid={`${testPrefix}-list`} style={{ marginTop: 6 }}>
+      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <input
+          className="composer-input"
+          data-testid={`${testPrefix}-filter`}
+          value={query}
+          placeholder={t("groups.pickFilter")}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <span className="workspace-hint" data-testid={`${testPrefix}-count`}>
+          {t("groups.picked", { n: String(count) })}
+        </span>
+      </div>
+      <div style={{ maxHeight: 180, overflowY: "auto", marginTop: 6 }}>
+        {shown.map((c) => (
+          <label
+            key={c.address}
+            style={{ display: "flex", gap: 8, alignItems: "center" }}
+          >
+            <input
+              type="checkbox"
+              data-testid={`${testPrefix}-pick-${c.sid || c.address}`}
+              checked={Boolean(picked[c.address])}
+              onChange={() => onToggle(c.address)}
+            />
+            <span>{c.title || c.sid || c.address}</span>
+            <span className="workspace-hint">
+              {[c.agent, c.machine].filter(Boolean).join(" · ")}
+            </span>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** The machine a gardener address names, and its session id — from `session:<u>/<m>/<a>/<s>@emrg`. */
 export function parseSessionAddress(text: string): GroupSessionTarget | null {
   const body = text.trim().replace(/^session:/, "").replace(/@emrg$/, "");
@@ -87,6 +179,7 @@ export function GroupsView({
   linked = true,
   error = null,
   thisMachineId = null,
+  candidates = [],
   onOpenSession,
   onCreate,
   onSend,
@@ -97,10 +190,10 @@ export function GroupsView({
   const [open, setOpen] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [mention, setMention] = useState<Record<string, boolean>>({});
-  const [addDraft, setAddDraft] = useState("");
   const [renameDraft, setRenameDraft] = useState("");
   const [newName, setNewName] = useState("");
-  const [newMembers, setNewMembers] = useState("");
+  const [newPick, setNewPick] = useState<Record<string, boolean>>({});
+  const [addPick, setAddPick] = useState<Record<string, boolean>>({});
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -115,17 +208,14 @@ export function GroupsView({
    */
   async function create(): Promise<void> {
     if (!onCreate) return;
-    const members = newMembers
-      .split(/[\r\n,]+/)
-      .map((line) => line.trim())
-      .filter(Boolean);
+    const members = Object.keys(newPick).filter((address) => newPick[address]);
     setBusy(true);
     try {
       const res = await onCreate({ name: newName.trim(), members });
       if (res?.ok) {
         report("ok", t("groups.created", { msg: res.group_id || "" }));
         setNewName("");
-        setNewMembers("");
+        setNewPick({});
       } else {
         report("err", t("groups.createFailed", { msg: res?.error || "" }));
       }
@@ -213,14 +303,16 @@ export function GroupsView({
             placeholder={t("groups.newName")}
             onChange={(e) => setNewName(e.target.value)}
           />
-          <textarea
-            className="composer-input"
-            data-testid="group-new-members"
-            value={newMembers}
-            placeholder={t("groups.newMembers")}
-            onChange={(e) => setNewMembers(e.target.value)}
-            rows={2}
-            style={{ marginTop: 6 }}
+          <div className="settings-group-title" style={{ marginTop: 8 }}>
+            {t("groups.pickMembers")}
+          </div>
+          <MemberPicker
+            candidates={candidates}
+            picked={newPick}
+            onToggle={(address) =>
+              setNewPick((cur) => ({ ...cur, [address]: !cur[address] }))
+            }
+            testPrefix="group-new-member"
           />
           <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
             <button
@@ -264,6 +356,11 @@ export function GroupsView({
         const isOpen = open === row.group_id;
         const members = row.members || [];
         const gardener = row.gardener ? parseSessionAddress(row.gardener) : null;
+        const inGroup = new Set(
+          members.map((m) => memberAddress(row.user_id || "", m)).filter(Boolean),
+        );
+        const addable = candidates.filter((c) => !inGroup.has(c.address));
+        const ticked = Object.keys(addPick).filter((address) => addPick[address]);
         return (
           <div className="settings-group" key={row.group_id} data-testid={`group-${row.group_id}`}>
             <div className="settings-group-title" style={{ display: "flex", gap: 8 }}>
@@ -391,21 +488,23 @@ export function GroupsView({
                   </button>
                 </div>
 
-                <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-                  <input
-                    className="composer-input"
-                    data-testid={`group-add-input-${row.group_id}`}
-                    value={addDraft}
-                    placeholder={t("groups.addMemberPlaceholder")}
-                    onChange={(e) => setAddDraft(e.target.value)}
+                <div style={{ marginTop: 12 }}>
+                  <MemberPicker
+                    candidates={addable}
+                    picked={addPick}
+                    onToggle={(address) =>
+                      setAddPick((cur) => ({ ...cur, [address]: !cur[address] }))
+                    }
+                    testPrefix={`group-add-member-${row.group_id}`}
                   />
                   <button
                     type="button"
                     className="btn btn-ghost"
-                    disabled={busy || !addDraft.trim()}
+                    disabled={busy || ticked.length === 0}
                     data-testid={`group-add-${row.group_id}`}
+                    style={{ marginTop: 6 }}
                     onClick={() => {
-                      void edit(row, { add: [addDraft.trim()] }).then(() => setAddDraft(""));
+                      void edit(row, { add: ticked }).then(() => setAddPick({}));
                     }}
                   >
                     {t("groups.addMember")}

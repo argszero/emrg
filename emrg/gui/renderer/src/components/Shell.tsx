@@ -13,7 +13,7 @@ import { RantDialog } from "./RantDialog";
 import type { AgentRec, RantRec, ScheduledRec, TaskRec } from "../lib/workspaceView";
 import type { SessionRow } from "../lib/openSession";
 import { machineIdOfRemote, resolveEntryTitle, sessionLabel, type SessionInfo } from "../lib/sidebar";
-import type { GroupRow, GroupSessionTarget } from "./GroupsView";
+import type { GroupCandidate, GroupRow, GroupSessionTarget } from "./GroupsView";
 import { SessionColumn } from "./SessionColumn";
 import { IconRail } from "./IconRail";
 import { StatusBand } from "./StatusBand";
@@ -215,6 +215,16 @@ interface WorkspaceBridge {
    * The group page (host, 2027-01-02). The roster lives in the configuration service and
    * reaches this machine through the daemon, so all five of these are one command each.
    */
+  listGroupCandidates?: () => Promise<{
+    candidates: Array<{
+      address: string;
+      title?: string;
+      agent?: string;
+      session_id?: string;
+      machine_id?: string;
+    }>;
+    error?: string | null;
+  }>;
   createGroup?: (p: {
     name: string;
     members: string[];
@@ -295,6 +305,7 @@ export function Shell() {
   // The group roster (host, 2027-01-02). Read once per visit to the page and again after
   // every change, because the daemon answers each change with the roster itself.
   const [groups, setGroups] = useState<GroupRow[] | null>(null);
+  const [groupCandidates, setGroupCandidates] = useState<GroupCandidate[]>([]);
   const [groupsLinked, setGroupsLinked] = useState(true);
   const [groupsError, setGroupsError] = useState<string | null>(null);
   // The remote machines named in the open list: refetched on mount, when a new one
@@ -648,6 +659,37 @@ export function Shell() {
   }
 
   // 面板激活 → 加载对应数据（每次进入刷新，vanilla 面板激活时拉取）
+  /**
+   * The sessions a group member can be (host, 2027-01-02 「成员应该支持选择才对」): the list
+   * the daemon builds — its own register plus every machine's published listing, each row
+   * with the address that names it. A failed read leaves an empty list, which the page says
+   * out loud rather than drawing a picker with nothing in it.
+   */
+  async function loadGroupCandidates(): Promise<void> {
+    const b = wsBridge();
+    if (!b?.listGroupCandidates) return;
+    try {
+      const res = await b.listGroupCandidates();
+      const rows = Array.isArray(res.candidates) ? res.candidates : [];
+      setGroupCandidates(
+        rows
+          .filter((c) => c && typeof c.address === "string" && c.address)
+          .map((c) => ({
+            address: c.address,
+            title: c.title || "",
+            agent: c.agent || "",
+            sid: c.session_id || "",
+            machine:
+              (machineNames && c.machine_id ? machineNames[c.machine_id] : "") ||
+              c.machine_id ||
+              "",
+          })),
+      );
+    } catch {
+      setGroupCandidates([]);
+    }
+  }
+
   async function loadGroups(): Promise<void> {
     const b = wsBridge();
     if (!b?.listGroups) return;
@@ -735,7 +777,10 @@ export function Shell() {
     else if (activeView === "tasks") void loadTasks();
     else if (activeView === "scheduled") void loadScheduled();
     else if (activeView === "rants") void loadRants();
-    else if (activeView === "groups") void loadGroups();
+    else if (activeView === "groups") {
+      void loadGroups();
+      void loadGroupCandidates();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeView]);
 
@@ -1889,6 +1934,7 @@ export function Shell() {
                 groupsLinked={groupsLinked}
                 groupsError={groupsError}
                 onOpenGroupSession={openGroupSession}
+                groupCandidates={groupCandidates}
                 onCreateGroup={createGroup}
                 onSendGroupMessage={sendGroupMessage}
                 onEditGroup={editGroup}
