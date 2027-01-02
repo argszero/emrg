@@ -189,6 +189,10 @@ class RelayLink:
         #: What the service last told us about this account's machines. Read by `list_machines`,
         #: so a client's answer costs no network round trip.
         self.machines: list[dict] = []
+        #: What the service last told us about this account's groups: the roster frame, carried
+        #: here the way `machines` is. The `group` tool reads it, so a listing costs no round trip
+        #: and no polling; a group that has been deleted is simply not in it.
+        self.groups: list[dict] = []
         #: Live tunnels, by the service's own id. Kept so a `tunnel_frame` finds its socket and a
         #: `tunnel_closed` can end it.
         self._tunnels: dict[str, TunnelSocket] = {}
@@ -397,7 +401,20 @@ class RelayLink:
             # it, and the answer goes back as `mail_result` on its own.
             await self._server._handle_mail_frame(frame)
             return
-        if kind == "mail_result":
+        if kind == "groups":
+            # The account's group roster. The daemon acts on it: a group of this machine without a
+            # gardener gets one, and a pause or a delete takes the gardener's schedule away.
+            groups = frame.get("groups")
+            self.groups = groups if isinstance(groups, list) else []
+            await self._server._on_groups()
+            return
+        if kind == "group_item":
+            # The board lives on one machine; this is another machine asking it for one item.
+            await self._server._handle_group_item_frame(frame)
+            return
+        if kind in ("mail_result", "group_item_result"):
+            # Both answers ride the same wait: whatever was asked for, the asker is keyed by the
+            # request id it sent.
             waiting = self._mail_waiting.pop(str(frame.get("request_id") or ""), None)
             if waiting is not None and not waiting.done():
                 waiting.set_result(frame)

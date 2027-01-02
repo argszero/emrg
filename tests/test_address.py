@@ -1,13 +1,9 @@
-"""Session addresses: four fields in base64, a lower-case ``@emrg``, and nothing else.
+"""Addresses: one grammar, three kinds, and a refusal that names the place it went wrong.
 
-An address is the one string with which one session names another across accounts and
-machines, so every rule here is a rule about what a bad string must be refused for: a
-missing field, an unknown key, or a suffix spelled in capitals (the daemon would decode
-none of them, and a refusal that does not say which is a refusal the sender has to guess
-at).
-
-The host's own address is the one exception to the four keys: it carries ``user_id``
-only, because the host has no inbox and is a sender only.
+An address is the one string with which one session names another, or names a group, or
+names the host. The grammar is ``<kind>:<user_id>[/<segment>…]@emrg`` and the kind fixes
+how many segments follow it, so every refusal here is about which field of the string is
+wrong — a sender that has to guess at its own mistake has to guess at the fix too.
 """
 
 from __future__ import annotations
@@ -18,188 +14,113 @@ import json
 import pytest
 
 from emrg.address import (
-    HOST_KEYS,
-    SESSION_KEYS,
     SUFFIX,
     Address,
     AddressError,
-    address_text,
     decode_address,
+    group_address,
     host_address,
     session_address,
 )
 
-FOUR = {"user_id": "u_1", "mid": "m_1", "aid": "a_1", "sid": "s_1"}
+HOST = "52026"
+GROUP_ID = "g_270102_1003_a1b2c3d4"
+MID = "m_261228_2242_e01e006a"
+AID = "a_261224_1003_9e27b730"
+SID = "emrg-task"
 
 
-def _blob(payload) -> str:
-    """An address-shaped string carrying `payload` as its JSON body."""
-    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") + SUFFIX
+def test_the_three_kinds_are_the_three_shapes_the_design_prints():
+    assert host_address(HOST) == f"host:{HOST}@emrg"
+    assert group_address(HOST, GROUP_ID) == f"group:{HOST}/{GROUP_ID}@emrg"
+    assert session_address(HOST, MID, AID, SID) == f"session:{HOST}/{MID}/{AID}/{SID}@emrg"
 
 
-def _payload(text: str) -> dict:
-    """The JSON body an address carries, decoded independently of the code under test."""
-    body = text[: -len(SUFFIX)]
-    padded = body + "=" * (-len(body) % 4)
-    return json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+def test_each_kind_round_trips_and_says_which_kind_it_is():
+    host = decode_address(host_address(HOST))
+    assert (host.kind, host.user_id) == ("host", HOST)
+    assert host.is_host and not host.is_group and not host.is_session
 
+    group = decode_address(group_address(HOST, GROUP_ID))
+    assert (group.kind, group.user_id, group.group_id) == ("group", HOST, GROUP_ID)
+    assert group.is_group and not group.is_host
 
-# ── the round trip ────────────────────────────────────────────────────────
-
-
-def test_a_session_address_round_trips():
-    text = session_address(**FOUR)
-
-    addr = decode_address(text)
-
-    assert addr == Address(**FOUR)
-    assert addr.is_host is False
-    assert addr.encode() == text, "decoding and re-encoding moved the address"
-    assert text.endswith(SUFFIX)
-
-
-def test_the_json_holds_exactly_the_four_keys():
-    assert _payload(session_address(**FOUR)) == FOUR
-    assert set(_payload(session_address(**FOUR))) <= set(SESSION_KEYS)
-
-
-def test_the_carrier_can_sit_inside_a_sentence():
-    """A model quotes the address in prose; the whitespace around it is not part of it."""
-    text = session_address(**FOUR)
-
-    assert decode_address(f"  {text}\n") == Address(**FOUR)
-
-
-@pytest.mark.parametrize("sid", ["s", "s_1", "s_1234567890", "a much longer session id"])
-def test_an_address_survives_any_payload_length(sid):
-    """The base64 blob is unpadded, so the padding is restored on the way back in."""
-    assert decode_address(session_address("u_1", "m_1", "a_1", sid)).sid == sid
-
-
-# ── the suffix ────────────────────────────────────────────────────────────
-
-
-def test_an_uppercase_suffix_is_refused():
-    """Only ``@emrg`` is the suffix; a capitalised spelling names no session."""
-    text = session_address(**FOUR)
-    shouted = text[: -len(SUFFIX)] + "@EMRG"
-
-    with pytest.raises(AddressError) as excinfo:
-        decode_address(shouted)
-
-    assert "@emrg" in str(excinfo.value), (
-        "the refusal must name the suffix that is accepted, or the sender cannot tell "
-        f"which half of the address was wrong: {excinfo.value}"
+    session = decode_address(session_address(HOST, MID, AID, SID))
+    assert (session.kind, session.user_id, session.mid, session.aid, session.sid) == (
+        "session", HOST, MID, AID, SID,
     )
+    assert session.is_session and not session.is_group
+    # An address decoded and encoded again is the same string: nothing is lost on the way.
+    for text in (
+        host_address(HOST),
+        group_address(HOST, GROUP_ID),
+        session_address(HOST, MID, AID, SID),
+    ):
+        assert decode_address(text).encode() == text
 
 
-@pytest.mark.parametrize("text", ["", "not-an-address", "u_1", "eyJ1c2VyX2lkIjoidTEifQ", "@emrg"])
-def test_a_string_that_is_not_an_address_is_refused(text):
-    with pytest.raises(AddressError):
-        decode_address(text)
+def test_whitespace_around_an_address_is_not_part_of_it():
+    text = session_address(HOST, MID, AID, SID)
+    assert decode_address(f"  {text}\n") == decode_address(text)
 
 
-# ── the keys ──────────────────────────────────────────────────────────────
-
-
-@pytest.mark.parametrize("key", ["extra", "sid_", "user"])
-def test_an_unknown_key_is_refused_and_the_four_are_named(key):
-    """The refusal names the four keys, so the sender knows what the payload may hold."""
+def test_a_string_without_the_suffix_is_refused():
     with pytest.raises(AddressError) as excinfo:
-        decode_address(_blob({**FOUR, key: "x"}))
+        decode_address(f"host:{HOST}")
+    assert SUFFIX in str(excinfo.value)
+    # The suffix is lower case and nothing else: a shouted one names no address.
+    with pytest.raises(AddressError):
+        decode_address(f"host:{HOST}@EMRG")
 
+
+def test_a_kind_this_build_does_not_know_is_refused():
+    with pytest.raises(AddressError) as excinfo:
+        decode_address(f"robot:{HOST}@emrg")
     message = str(excinfo.value)
-    assert key in message, f"the refusal does not name the offending key: {message}"
-    for known in SESSION_KEYS:
-        assert known in message, (
-            f"the refusal does not name {known!r}, so a reader cannot learn the shape "
-            f"an address has: {message}"
-        )
+    assert "robot" in message
+    # The refusal names the kinds that would have worked.
+    assert "host" in message and "group" in message and "session" in message
 
 
-@pytest.mark.parametrize("missing", list(SESSION_KEYS))
-def test_an_address_missing_a_field_is_refused_and_named(missing):
-    payload = {key: value for key, value in FOUR.items() if key != missing}
+def test_the_segment_count_is_fixed_by_the_kind():
+    for text in (
+        f"host:{HOST}/m_1@emrg",          # a host carries one segment
+        f"group:{HOST}@emrg",             # a group carries two
+        f"group:{HOST}/g_1/extra@emrg",
+        f"session:{HOST}/{MID}/{AID}@emrg",
+        f"session:{HOST}/{MID}/{AID}/{SID}/extra@emrg",
+    ):
+        with pytest.raises(AddressError) as excinfo:
+            decode_address(text)
+        assert "segment" in str(excinfo.value), f"{text} → {excinfo.value}"
 
+
+def test_a_segment_never_holds_a_separator_or_a_space():
+    for text in (
+        f"host:{HOST}x y@emrg",
+        f"group:{HOST}/g_1:2@emrg",
+        f"host:a@b@emrg",
+    ):
+        with pytest.raises(AddressError):
+            decode_address(text)
+    # An empty segment is a segment with nothing in it, and says so at its own position.
     with pytest.raises(AddressError) as excinfo:
-        decode_address(_blob(payload))
+        decode_address(f"group:{HOST}//g_1@emrg")
+    assert "3" in str(excinfo.value) or "empty" in str(excinfo.value)
 
-    assert missing in str(excinfo.value)
 
-
-def test_a_payload_that_is_not_an_object_is_refused():
+def test_the_base64_form_is_no_longer_an_address():
+    blob = base64.urlsafe_b64encode(
+        json.dumps({"user_id": HOST, "mid": MID, "aid": AID, "sid": SID},
+                   separators=(",", ":")).encode("utf-8")
+    ).decode("ascii").rstrip("=")
     with pytest.raises(AddressError):
-        decode_address(_blob(["u_1", "m_1", "a_1", "s_1"]))
-
-
-def test_a_body_that_is_not_json_is_refused():
-    raw = base64.urlsafe_b64encode(b"hello there").decode("ascii").rstrip("=")
-
+        decode_address(blob + SUFFIX)
+    # A JSON payload is not one either: only the three kinds are addresses.
     with pytest.raises(AddressError):
-        decode_address(raw + SUFFIX)
+        decode_address('{"user_id":"%s"}' % HOST)
 
 
-# ── the host's own address ────────────────────────────────────────────────
-
-
-def test_the_host_address_carries_the_user_id_only():
-    text = host_address("u_1")
-
-    assert _payload(text) == {"user_id": "u_1"}
-    assert set(_payload(text)) <= set(HOST_KEYS)
-    addr = decode_address(text)
-    assert addr == Address(user_id="u_1")
-    assert addr.is_host is True
-
-
-def test_an_address_with_no_sid_is_the_host_and_not_a_session():
-    """One fact, one spelling: ``mid``/``aid``/``sid`` all empty means the host."""
-    assert Address(user_id="u_1").encode() == host_address("u_1")
-    assert decode_address(host_address("u_1")).encode() == host_address("u_1")
-
-
-def test_a_session_address_is_never_the_hosts():
-    assert decode_address(session_address(**FOUR)).is_host is False
-
-
-def test_an_empty_user_id_is_refused():
-    with pytest.raises(AddressError):
-        decode_address(_blob({**FOUR, "user_id": "  "}))
-
-
-def test_str_of_an_address_is_its_encoding():
-    addr = Address(**FOUR)
-
-    assert str(addr) == addr.encode() == session_address(**FOUR)
-
-
-# ── the payload text an address carries ──────────────────────────────────
-
-
-def _body(text: str) -> str:
-    """The JSON text an address's base64 holds, read independently of the code."""
-    payload = text[: -len(SUFFIX)]
-    padded = payload + "=" * (-len(payload) % 4)
-    return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
-
-
-def test_address_text_is_the_payload_verbatim():
-    text = session_address(**FOUR)
-
-    assert address_text(text) == _body(text)
-    assert json.loads(address_text(text)) == FOUR
-
-
-def test_a_host_address_decodes_to_its_payload_too():
-    assert address_text(host_address("u_1")) == '{"user_id":"u_1"}'
-
-
-def test_a_string_that_is_no_address_comes_back_unchanged():
-    assert address_text("s_source") == "s_source"
-
-
-def test_the_decoded_text_addresses_the_session_again():
-    text = session_address(**FOUR)
-
-    assert decode_address(address_text(text)) == decode_address(text)
+def test_an_address_is_a_value_and_compares_by_its_fields():
+    assert decode_address(host_address(HOST)) == Address(kind="host", user_id=HOST)
+    assert decode_address(host_address(HOST)) != decode_address(host_address("7"))

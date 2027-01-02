@@ -198,14 +198,15 @@ from emrg.server.life import (
 )
 from emrg.address import (
     AddressError,
-    address_text,
     decode_address,
+    group_address,
     host_address,
     session_address,
 )
 from emrg.server import inbox as inbox_store
 from emrg.server import model_scope
 from emrg.server.model_scope import ModelChoice
+from emrg.tools.group_tool import GroupItemTool, GroupTool
 from emrg.tools.mail_tool import (
     RecallMessageTool,
     SendMessageTool,
@@ -1315,6 +1316,8 @@ def build_tool_registry(
     run_send_message_cb=None,
     run_touch_session_cb=None,
     run_recall_message_cb=None,
+    run_group_cb=None,
+    run_group_item_cb=None,
     run_session_model_cb=None,
     run_schedule_message_cb=None,
     run_list_scheduled_cb=None,
@@ -1364,6 +1367,11 @@ def build_tool_registry(
     tools.register(SendMessageTool(run_send_message_cb))
     tools.register(TouchSessionTool(run_touch_session_cb))
     tools.register(RecallMessageTool(run_recall_message_cb))
+    # The two group tools: `group` reads the roster the service pushes and writes it back at
+    # the service; `group_item` reads and writes the board, which lives on the one machine the
+    # roster names. Both runners are the daemon's own, like the mailbox ones.
+    tools.register(GroupTool(run_group_cb))
+    tools.register(GroupItemTool(run_group_item_cb))
     tools.register(SessionModelTool(run_session_model_cb))
     # The three scheduled-message tools, the same shape as the mailbox ones: the
     # runner is the daemon's own method and a caller that supplies none gets the
@@ -1665,6 +1673,11 @@ class EmrgServer:
         # (a test, or a process that only builds a prompt) has no link, which is the answer.
         self._relay = None
         self._relay_task: asyncio.Task | None = None
+        # The groups this machine owns as the roster frame last said, and the ones whose
+        # gardener is being built right now: our own PATCH causes another frame, which would
+        # otherwise start a second gardener for one group.
+        self._group_own: dict[str, dict] = {}
+        self._group_building: set[str] = set()
 
         # Device-flow auth (rant 10:17 Stage 2b): background gh auth login --web task
         self._pending_web_auth: Optional[asyncio.Task] = None
@@ -1676,6 +1689,8 @@ class EmrgServer:
             run_send_message_cb=self._run_send_message_tool,
             run_touch_session_cb=self._run_touch_session_tool,
             run_recall_message_cb=self._run_recall_message_tool,
+            run_group_cb=self._run_group_tool,
+            run_group_item_cb=self._run_group_item_tool,
             run_session_model_cb=self._run_session_model_tool,
             run_schedule_message_cb=self._run_schedule_message_tool,
             run_list_scheduled_cb=self._run_list_scheduled_tool,
@@ -4913,6 +4928,87 @@ class EmrgServer:
             await self._send(ws, {"type": "logout_result", **result})
             if result.get("ok"):
                 await self._stop_relay_link()
+
+        elif msg_type == "list_groups":
+            # The group page asks once on open: the roster this machine holds, as the
+            # account's link last heard it.
+            await self._send(ws, {
+                "type": "groups",
+                "groups": self._relay_groups(),
+                "linked": self._relay is not None,
+            })
+
+        elif msg_type == "group_message":
+            # A group message a person typed in the GUI. The same fan-out a session's own
+            # send_message does, with the host as the sender: a letter to every member, and
+            # — when nobody was mentioned — the gardener is woken (design §08).
+            group_id = str(msg.get("group_id") or "")
+            message = str(msg.get("message") or "")
+            mention = msg.get("mention") or []
+            user_id, _, refusal = self._mail_identity()
+            if refusal:
+                await self._send(ws, {
+                    "type": "group_message_result", "group_id": group_id, "error": refusal,
+                })
+                return
+            if not group_id or not message.strip():
+                await self._send(ws, {
+                    "type": "group_message_result", "group_id": group_id,
+                    "error": "group_message requires group_id and message",
+                })
+                return
+            out = await self._mail_group_send(
+                group_address(user_id, group_id), message,
+                sender=self._host_sender_address(),
+                mention=mention if isinstance(mention, list) else [],
+            )
+            payload = {"type": "group_message_result", "group_id": group_id}
+            payload["error" if "error" in out else "text"] = (
+                out["error"] if "error" in out else out.get("text", "")
+            )
+            await self._send(ws, payload)
+
+        elif msg_type == "group_edit":
+            # The roster edited from the GUI (host, 2027-01-02): rename, pause or resume,
+            # add or remove a member — the same command the `group` tool's update makes, so
+            # there is one writer for a roster change and one shape of answer.
+            group_id = str(msg.get("group_id") or "")
+            edit = msg.get("edit") if isinstance(msg.get("edit"), dict) else {}
+            if not group_id or not edit:
+                await self._send(ws, {
+                    "type": "group_updated", "group_id": group_id,
+                    "error": "group_edit requires group_id and at least one field",
+                })
+                return
+            out = await asyncio.to_thread(
+                config_service.command_patch_group, group_id, edit,
+            )
+            payload = {"type": "group_updated", "group_id": group_id}
+            if out.get("ok"):
+                payload["group"] = out.get("group")
+            else:
+                payload["error"] = str(out.get("detail") or out.get("error") or "refused")
+            await self._send(ws, payload)
+
+        elif msg_type == "group_delete":
+            # 删组是标一个状态：名册那一行记下 deleted_at，盘上的东西一样都不动；owner
+            # 机器看见这个标记就把园丁的定时消息停掉（名册帧一到就做）。
+            group_id = str(msg.get("group_id") or "")
+            if not group_id:
+                await self._send(ws, {
+                    "type": "group_deleted", "group_id": group_id,
+                    "error": "group_delete requires group_id",
+                })
+                return
+            out = await asyncio.to_thread(
+                config_service.command_delete_group, group_id,
+            )
+            payload = {"type": "group_deleted", "group_id": group_id}
+            if out.get("ok"):
+                payload["group"] = out.get("group")
+            else:
+                payload["error"] = str(out.get("detail") or out.get("error") or "refused")
+            await self._send(ws, payload)
 
         elif msg_type == "withdraw_message":
             # Withdraw one letter from a session's inbox (issue #3204, now the inbox
@@ -9917,7 +10013,7 @@ class EmrgServer:
         slot = sent or arrival
         return (
             f"{DELIVERED_MARKER}\n"
-            f"sender : {address_text(source)}\n"
+            f"sender : {source}\n"
             f"sent : {slot.strftime('%Y-%m-%d %H:%M')}, now {arrival.strftime('%Y-%m-%d %H:%M')}\n"
             "body:\n\n"
             f"{prompt}"
@@ -9940,6 +10036,12 @@ class EmrgServer:
                 "that address is the host's own — the host has no inbox, he is sitting "
                 "in the session window; a letter must name a session (user_id, mid, "
                 "aid, sid)"
+            )}
+        if addr.is_group:
+            return {"error": (
+                "that address names a group — a letter to a group is copied to every member "
+                "by send_message, and touch_session on it wakes the group's gardener; a "
+                "schedule or a recall names one session"
             )}
         user_id, mid, refusal = self._mail_identity()
         if refusal:
@@ -10358,7 +10460,7 @@ class EmrgServer:
             return {"error": target["error"]}
         if target.get("remote"):
             return {"error": (
-                f"{address_text(recipient_text)} is on another machine — a schedule is written on the "
+                f"{recipient_text} is on another machine — a schedule is written on the "
                 "machine that owns its target session"
             )}
         return {"session_id": target["addr"].sid, "recipient": recipient_text}
@@ -10387,7 +10489,7 @@ class EmrgServer:
             record.get("next_at", ""),
         )
         return {"text": (
-            f"Scheduled {schedule_id} for {address_text(recipient_text)}; next at "
+            f"Scheduled {schedule_id} for {recipient_text}; next at "
             f"{record.get('next_at', '')}."
         )}
 
@@ -10401,7 +10503,7 @@ class EmrgServer:
         except scheduled_messages.ScheduleError as exc:
             return {"error": str(exc)}
         if not records:
-            return {"text": f"no scheduled messages for {address_text(recipient_text)}"}
+            return {"text": f"no scheduled messages for {recipient_text}"}
         lines = []
         for record in records:
             body = " ".join(str(record.get("message") or "").split())
@@ -10478,6 +10580,599 @@ class EmrgServer:
                 request_id=new_task_id(), schedule_id=schedule_id,
             )
         return self._schedule_cancel_at(recipient_text, schedule_id)
+
+    # ── groups: the roster from the service, the board on the owner machine ──
+    #
+    # A group is a roster of sessions — kept by the service, pushed onto the account's link
+    # and held in `self._relay.groups` — and a board: a directory of files on the machine
+    # that made the group. The gardener is a session on that machine, in that directory, and
+    # it is not a member. A letter only fills an inbox; a mention wakes (design §08).
+
+    #: How often a fresh gardener wakes itself to read its group's board.
+    _GARDENER_CRON = "*/30 * * * *"
+
+    #: The longest a board item's key may be, in bytes (design §09).
+    _GROUP_KEY_MAX_BYTES = 128
+
+    #: The largest a board item may be, in bytes (design §09).
+    _GROUP_ITEM_MAX_BYTES = 256 * 1024
+
+    def _relay_groups(self) -> list[dict]:
+        """The account's group roster as the service last pushed it.
+
+        A deleted group is not in it — the frame carries only the rows whose ``deleted_at``
+        is NULL, so "not in the roster" is what "deleted" looks like from here.
+        """
+        link = self._relay
+        rows = link.groups if link is not None else []
+        return [row for row in rows if isinstance(row, dict) and row.get("group_id")]
+
+    def _group_row(self, group_id: str) -> Optional[dict]:
+        """One roster row by its id, or ``None`` when this account's roster has no such row."""
+        for row in self._relay_groups():
+            if str(row.get("group_id") or "") == group_id and not row.get("deleted_at"):
+                return row
+        return None
+
+    def _group_board_dir(self, group_id: str) -> Path:
+        """Where the board of one group lives: ``<config dir>/groups/<group_id>/``."""
+        return config_dir() / "groups" / group_id
+
+    def _group_gardener_session_id(self, group_id: str) -> str:
+        """The gardener's session id — derived from the group, so it is never stored twice."""
+        return f"gardener-{group_id}"
+
+    def _group_member_address(self, user_id: str, member: dict) -> str:
+        """One member's session address, out of the three fields the roster keeps."""
+        mid = str(member.get("machine_id") or "")
+        aid = str(member.get("aid") or "")
+        sid = str(member.get("sid") or "")
+        if not (user_id and mid and aid and sid):
+            return ""
+        return session_address(user_id, mid, aid, sid)
+
+    async def _on_groups(self) -> None:
+        """The roster frame arrived: build the gardeners this machine owes, cancel the rest.
+
+        The board is on the owner machine and the gardener is a session there, so this is
+        that machine's work and nobody else's. A group of ours with no gardener gets one —
+        board directory, register row, session, its own scheduled wake-up — and the address
+        goes back to the roster with a PATCH. A group that is paused, and a group that has
+        left the roster (deleted), loses the gardener's own scheduled message. Nothing else
+        on disk moves: the directory, the register row and the session all stay (§08).
+        """
+        rows = self._relay_groups()
+        _, mid, _ = self._mail_identity()
+        mine = {
+            str(row["group_id"]): row for row in rows
+            if mid and str(row.get("owner_machine") or "") == mid
+        }
+        previous = self._group_own
+        self._group_own = mine
+        for group_id in list(mine):
+            await self._group_ensure_gardener(group_id, mine[group_id])
+            if mine[group_id].get("paused_at"):
+                self._group_cancel_gardener_schedule(group_id)
+        for group_id in previous:
+            if group_id not in mine:
+                self._group_cancel_gardener_schedule(group_id)
+        await self._broadcast_groups()
+
+    async def _broadcast_groups(self) -> None:
+        """Hand the roster to every client connected here — a group page draws from it."""
+        await self._broadcast_all({"type": "groups", "groups": self._relay_groups()})
+
+    async def _group_ensure_gardener(self, group_id: str, row: dict) -> None:
+        """Give one group of this machine its gardener, once, and report the address back."""
+        if row.get("gardener") or group_id in self._group_building:
+            return
+        self._group_building.add(group_id)
+        try:
+            board = self._group_board_dir(group_id)
+            try:
+                board.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                logger.warning("group %s: the board directory cannot be made: %s", group_id, exc)
+                return
+            # The register row is what makes the session addressable at all: an address is
+            # only ever read off a directory through `_agent_id_for_cwd` (design §07).
+            self._register_agent(board)
+            session = self._get_or_create_session(
+                self._group_gardener_session_id(group_id), board,
+            )
+            self._group_schedule_gardener(group_id, session)
+            address = self._session_address(session)
+            if not address:
+                logger.warning(
+                    "group %s: the gardener session has no address — no login, or the board "
+                    "directory is not in the agent register", group_id,
+                )
+                return
+            out = await asyncio.to_thread(
+                config_service.command_patch_group, group_id, {"gardener": address},
+            )
+            if not out.get("ok"):
+                logger.warning(
+                    "group %s: the gardener %s was not reported: %s", group_id, address, out,
+                )
+                return
+            logger.info("group %s: gardener %s", group_id, address)
+        finally:
+            self._group_building.discard(group_id)
+
+    def _group_schedule_gardener(self, group_id: str, session: Session) -> None:
+        """File the gardener's own wake-up, once: a session that already has one keeps it."""
+        try:
+            if scheduled_messages.records_for(session.session_id):
+                return
+            record = scheduled_messages.build_record(
+                schedule_id=f"sched_{group_id}_gardener",
+                session_id=session.session_id,
+                sender=self._session_address(session),
+                message=(
+                    f"Your scheduled wake-up for group {group_id}. Read the board in your own "
+                    "directory (`group_item` list, or the file tools) and the roster (`group` "
+                    "show), then wake only the session that should act: send_message puts a "
+                    "letter in its inbox, touch_session starts its turn. If the group is "
+                    "paused, nothing needs waking."
+                ),
+                rules=[{"cron": self._GARDENER_CRON}],
+            )
+            scheduled_messages.add_record(record)
+        except (scheduled_messages.ScheduleError, OSError) as exc:
+            logger.warning("group %s: the gardener's wake-up was not filed: %s", group_id, exc)
+
+    def _group_cancel_gardener_schedule(self, group_id: str) -> None:
+        """Take the gardener's own scheduled message away — pause and delete both do this."""
+        sid = self._group_gardener_session_id(group_id)
+        try:
+            records = scheduled_messages.records_for(sid)
+            for record in records:
+                scheduled_messages.cancel_record(
+                    str(record.get("schedule_id") or ""), session_id=sid,
+                )
+        except (scheduled_messages.ScheduleError, OSError) as exc:
+            logger.warning(
+                "group %s: could not cancel the gardener's wake-up: %s", group_id, exc,
+            )
+            return
+        if records:
+            logger.info("group %s: %d gardener wake-up(s) cancelled", group_id, len(records))
+
+    def _group_from_address(self, address_text: str) -> dict:
+        """The roster row a group address names, or why it names none."""
+        try:
+            addr = decode_address(address_text)
+        except AddressError as exc:
+            return {"error": str(exc)}
+        if not addr.is_group:
+            return {"error": f"{address_text} does not name a group"}
+        user_id, _, refusal = self._mail_identity()
+        if refusal:
+            return {"error": refusal}
+        if addr.user_id != user_id:
+            return {"error": f"account {addr.user_id} is not this machine's account"}
+        row = self._group_row(addr.group_id)
+        if row is None:
+            return {"error": (
+                f"no group {addr.group_id!r} in this account's roster — it may have been "
+                "deleted; its board is still on the machine that made it"
+            )}
+        return {"row": row, "user_id": user_id, "group_id": addr.group_id}
+
+    async def _mail_group_send(
+        self, address_text: str, prompt: str, *, sender: str, mention=None,
+    ) -> dict:
+        """A letter to a group address: one copy per member, and a wake per mention.
+
+        The sender gets no copy of its own letter — it said the thing, in its own
+        conversation. ``mention`` names session addresses to wake, whether or not they are
+        members, and no address is written to twice. A host message that mentions nobody is
+        the one other shape: the gardener gets its own copy and is woken, because a person
+        speaking into a group is not waiting to be asked (§08).
+        """
+        found = self._group_from_address(address_text)
+        if "error" in found:
+            return {"error": found["error"]}
+        row, user_id, group_id = found["row"], found["user_id"], found["group_id"]
+        mentions = [str(item).strip() for item in (mention or []) if str(item).strip()]
+        copy_list: list[str] = []
+        for member in row.get("members") or []:
+            if not isinstance(member, dict):
+                continue
+            address = self._group_member_address(user_id, member)
+            if not address or address == sender:
+                continue
+            copy_list.append(address)
+        try:
+            from_host = decode_address(sender).is_host if sender else False
+        except AddressError:
+            from_host = False
+        gardener = str(row.get("gardener") or "")
+        # A host message that mentions nobody wakes the gardener: it is the session that
+        # reads the board and decides whom to wake, so it needs the words to decide on.
+        host_wake = gardener if (from_host and not mentions) else ""
+        targets: list[str] = []
+        for target in copy_list + mentions + ([host_wake] if host_wake else []):
+            if target and target not in targets:
+                targets.append(target)
+        woken: list[str] = []
+        for target in mentions + ([host_wake] if host_wake else []):
+            if target and target not in woken:
+                woken.append(target)
+        lettered: list[str] = []
+        lost: list[str] = []
+        for target in targets:
+            out = await self._mail_send(target, prompt, sender=sender)
+            if "error" in out:
+                lost.append(f"{target} — {out['error']}")
+            else:
+                lettered.append(target)
+        woke: list[str] = []
+        not_woken: list[str] = []
+        for target in woken:
+            out = await self._mail_touch(target, sender=sender, wait_s=0)
+            if "error" in out:
+                not_woken.append(f"{target} — {out['error']}")
+            else:
+                woke.append(target)
+        lines = [
+            f"Sent to group {group_id}"
+            + (f" ({row['name']})" if row.get("name") else "")
+            + f": a letter for {len(lettered)} of {len(targets)} recipient(s)."
+        ]
+        if woke:
+            lines.append("Woken: " + ", ".join(woke) + ".")
+        if not_woken:
+            lines.append("Not woken: " + "; ".join(not_woken) + ".")
+        if lost:
+            lines.append("Not delivered: " + "; ".join(lost) + ".")
+        if woken:
+            lines.append(
+                "A letter only fills an inbox; the addresses woken are the mentioned ones"
+                + (
+                    " and the gardener, which a host message that mentions nobody wakes."
+                    if host_wake else "."
+                )
+            )
+        elif not mentions:
+            lines.append("Nothing was woken: no mention, so no member was touched.")
+        return {"text": "\n".join(lines)}
+
+    async def _mail_group_touch(self, address_text: str, *, sender: str, wait_s: int = 0) -> dict:
+        """touch_session on a group address lands on the gardener (design §07)."""
+        found = self._group_from_address(address_text)
+        if "error" in found:
+            return {"error": found["error"]}
+        gardener = str(found["row"].get("gardener") or "")
+        if not gardener:
+            return {"error": (
+                f"group {found['group_id']} has no gardener yet — the machine that made the "
+                "group has not reported one, so there is no session to wake"
+            )}
+        return await self._mail_touch(gardener, sender=sender, wait_s=wait_s)
+
+    async def _handle_group_item_frame(self, frame: dict) -> None:
+        """Another machine asked this one for a board item: check, act, answer (§05)."""
+        request_id = str(frame.get("request_id") or "")
+        group_id = str(frame.get("group_id") or "")
+
+        async def reply(out: dict) -> None:
+            link = self._relay
+            if link is None:
+                return
+            await link.send_mail_result({
+                "type": "group_item_result",
+                "request_id": request_id,
+                "ok": "error" not in out,
+                "error": str(out.get("error") or ""),
+                "answer": str(out.get("text") or ""),
+            })
+
+        row = self._group_row(group_id)
+        if row is None:
+            await reply({"error": (
+                f"no group {group_id!r} in this account's roster — it may have been deleted"
+            )})
+            return
+        _, mid, refusal = self._mail_identity()
+        if refusal:
+            await reply({"error": refusal})
+            return
+        if str(row.get("owner_machine") or "") != mid:
+            await reply({"error": (
+                f"the board of {group_id} is on {row.get('owner_machine')}, not on this machine"
+            )})
+            return
+        await reply(self._group_item_at(
+            group_id, str(frame.get("action") or ""), str(frame.get("key") or ""),
+            frame.get("body"),
+        ))
+
+    async def _group_item_remote(
+        self, group_id: str, machine: str, action: str, key: str, body,
+    ) -> dict:
+        """Ask the machine that holds the board for one item, and wait for its answer."""
+        link = self._relay
+        if link is None:
+            return {"error": (
+                "this machine has no connection to the configuration service — the board is "
+                "on another machine, and the request goes through that connection"
+            )}
+        frame: dict = {
+            "type": "group_item",
+            "request_id": new_task_id(),
+            "to_machine": machine,
+            "group_id": group_id,
+            "action": action,
+            "key": key,
+        }
+        if body is not None:
+            frame["body"] = body
+        result = await link.send_mail(frame)
+        if result is None:
+            return {"error": (
+                f"{machine} did not answer within 10s — its board cannot be reached"
+            )}
+        if not result.get("ok"):
+            return {"error": str(result.get("error") or f"{machine} refused")}
+        return {"text": str(result.get("answer") or "ok")}
+
+    def _group_item_path(self, group_id: str, key: str) -> dict:
+        """The path of one board item, or why that key names none."""
+        text = key.strip()
+        if not text:
+            return {"error": "`key` is required — a relative path inside the board"}
+        if len(text.encode("utf-8")) > self._GROUP_KEY_MAX_BYTES:
+            return {"error": (
+                f"`key` is longer than {self._GROUP_KEY_MAX_BYTES} bytes: {text[:40]!r}…"
+            )}
+        if text.startswith(("/", "\\")) or (len(text) > 1 and text[1] == ":"):
+            return {"error": f"`key` must be a relative path inside the board, not {text!r}"}
+        parts = [part for part in text.replace("\\", "/").split("/") if part not in ("", ".")]
+        if not parts or any(part == ".." for part in parts):
+            return {"error": (
+                f"`key` must stay inside the board — {text!r} is empty or climbs out of it"
+            )}
+        board = self._group_board_dir(group_id)
+        target = board.joinpath(*parts)
+        try:
+            inside = board.resolve()
+            resolved = target.resolve()
+        except OSError as exc:
+            return {"error": f"the board of {group_id} cannot be resolved: {exc}"}
+        if resolved != inside and inside not in resolved.parents:
+            return {"error": f"`key` must stay inside the board — {text!r} leaves it"}
+        return {"path": target, "key": "/".join(parts)}
+
+    def _session_sandbox_mode(self, session_id: str) -> str:
+        """The tier one session runs at — what its turn's writes are judged by."""
+        if not session_id:
+            return DEFAULT_SANDBOX_MODE
+        cwd = self._canonical_session_cwd(session_id)
+        if not cwd:
+            return DEFAULT_SANDBOX_MODE
+        try:
+            session = Session.load(session_id, Path(cwd))
+        except (OSError, ValueError):
+            return DEFAULT_SANDBOX_MODE
+        return str(getattr(session, "sandbox", "") or DEFAULT_SANDBOX_MODE)
+
+    def _group_item_at(self, group_id: str, action: str, key: str, body) -> dict:
+        """One board operation on this machine: list, get, put or delete (design §09)."""
+        board = self._group_board_dir(group_id)
+        if action == "list":
+            if not board.is_dir():
+                return {"text": f"the board of {group_id} is empty — no directory at {board}"}
+            lines: list[str] = []
+            for path in sorted(board.rglob("*")):
+                try:
+                    if not path.is_file():
+                        continue
+                    size = path.stat().st_size
+                    relative = path.relative_to(board).as_posix()
+                except OSError:
+                    continue
+                lines.append(f"{relative} ({size} bytes)")
+            if not lines:
+                return {"text": f"the board of {group_id} is empty"}
+            return {"text": "\n".join(lines)}
+        if action not in ("get", "put", "delete"):
+            return {"error": (
+                f"unknown action {action!r} — group_item does list, get, put or delete"
+            )}
+        target = self._group_item_path(group_id, key)
+        if "error" in target:
+            return {"error": target["error"]}
+        path = target["path"]
+        label = target["key"]
+        try:
+            kind = non_regular_kind(path)
+            exists = True
+        except FileNotFoundError:
+            kind, exists = None, False
+        except OSError as exc:
+            return {"error": f"the item {label!r} cannot be read: {exc}"}
+        if exists and kind is not None:
+            return {"error": special_file_refusal(path, kind)}
+        if action == "get":
+            if not exists:
+                return {"error": f"no item {label!r} on the board of {group_id}"}
+            try:
+                size = path.stat().st_size
+            except OSError as exc:
+                return {"error": f"the item {label!r} cannot be read: {exc}"}
+            if size > self._GROUP_ITEM_MAX_BYTES:
+                return {"error": (
+                    f"the item {label!r} is {size} bytes — more than the "
+                    f"{self._GROUP_ITEM_MAX_BYTES} bytes a board item may be"
+                )}
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return {"error": f"the item {label!r} cannot be read as UTF-8 text: {exc}"}
+            return {"text": text}
+        if action == "put":
+            if not isinstance(body, str):
+                return {"error": "`body` is required — the item's whole text, UTF-8"}
+            raw = body.encode("utf-8")
+            if len(raw) > self._GROUP_ITEM_MAX_BYTES:
+                return {"error": (
+                    f"the item is {len(raw)} bytes — more than the "
+                    f"{self._GROUP_ITEM_MAX_BYTES} bytes a board item may be"
+                )}
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_bytes(body, path)
+            except OSError as exc:
+                return {"error": f"the item {label!r} could not be written: {exc}"}
+            return {"text": (
+                f"Wrote {label} ({len(raw)} bytes) on the board of {group_id}. A later write "
+                "replaces it — nothing here checks a version."
+            )}
+        if not exists:
+            return {"error": f"no item {label!r} on the board of {group_id}"}
+        try:
+            path.unlink()
+        except OSError as exc:
+            return {"error": f"the item {label!r} could not be deleted: {exc}"}
+        return {"text": f"Deleted {label} from the board of {group_id}."}
+
+    def _group_line(self, row: dict) -> str:
+        """One roster row on one line, for a list."""
+        bits = [str(row.get("group_id") or "")]
+        if row.get("name"):
+            bits.append(f"name {row['name']!r}")
+        bits.append(f"{len(row.get('members') or [])} member(s)")
+        if row.get("paused_at"):
+            bits.append("paused")
+        if not row.get("gardener"):
+            bits.append("no gardener yet")
+        bits.append(f"owner {row.get('owner_machine') or '?'}")
+        return " · ".join(bits)
+
+    def _group_show(self, row: dict) -> str:
+        """One roster row in full: every field, then its members as session addresses."""
+        user_id = str(row.get("user_id") or "") or self._mail_identity()[0]
+        group_id = str(row.get("group_id") or "")
+        lines = [
+            f"group_id : {group_id}",
+            f"name : {row.get('name') or '(unnamed)'}",
+            f"owner_machine : {row.get('owner_machine', '')}",
+            f"board : {self._group_board_dir(group_id)}  (on that machine)",
+            f"gardener : {row.get('gardener') or '(none yet)'}",
+            f"paused_at : {row.get('paused_at') or '(not paused)'}",
+            f"deleted_at : {row.get('deleted_at') or '(not deleted)'}",
+            f"rev : {row.get('rev', '')}",
+            f"created_at : {row.get('created_at', '')}",
+            f"updated_at : {row.get('updated_at', '')}",
+            "members:",
+        ]
+        members = [item for item in (row.get("members") or []) if isinstance(item, dict)]
+        if not members:
+            lines.append("  (none)")
+        for member in members:
+            address = self._group_member_address(user_id, member)
+            lines.append(f"  {address or '?'} (joined {member.get('joined_at', '')})")
+        return "\n".join(lines)
+
+    async def _run_group_tool(
+        self, *, action: str = "", group_id: str = "", name: str = "", members=None,
+        add=None, remove=None, paused=None, intent: str = "",
+        this_session_id: str = "", this_cwd: str = "",
+    ) -> dict:
+        """The `group` tool's runner: the roster here, and every change at the service."""
+        if self._unconfigured is not None:
+            return {"error": f"group: the daemon is unconfigured ({self._unconfigured})."}
+        what = action or ""
+        if what == "list":
+            rows = self._relay_groups()
+            if not rows:
+                return {"text": (
+                    "no groups in this account's roster"
+                    + ("" if self._relay is not None else
+                       " — this machine has no connection to the configuration service")
+                )}
+            return {"text": "\n".join(self._group_line(row) for row in rows)}
+        if what == "show":
+            row = self._group_row(group_id)
+            if row is None:
+                return {"error": (
+                    f"no group {group_id!r} in this account's roster — it may have been deleted"
+                )}
+            return {"text": self._group_show(row)}
+        if what == "create":
+            out = await asyncio.to_thread(
+                config_service.command_create_group, name, list(members or []),
+            )
+        elif what == "update":
+            edit: dict = {}
+            if name:
+                edit["name"] = name
+            if paused is not None:
+                edit["paused"] = bool(paused)
+            if add:
+                edit["add"] = list(add)
+            if remove:
+                edit["remove"] = list(remove)
+            if not edit:
+                return {"error": (
+                    "nothing to change — update takes name, paused, add or remove"
+                )}
+            out = await asyncio.to_thread(
+                config_service.command_patch_group, group_id, edit,
+            )
+        elif what == "delete":
+            out = await asyncio.to_thread(
+                config_service.command_delete_group, group_id,
+            )
+        else:
+            return {"error": (
+                f"unknown action {action!r} — group does create, list, show, update or delete"
+            )}
+        if not out.get("ok"):
+            return {"error": str(
+                out.get("detail") or out.get("error") or "the configuration service refused"
+            )}
+        row = out.get("group") if isinstance(out.get("group"), dict) else {}
+        logger.info("group %s: %s (intent=%r)", what, row.get("group_id", ""), intent)
+        return {"text": self._group_show(row)}
+
+    async def _run_group_item_tool(
+        self, *, action: str = "", group_id: str = "", key: str = "", body=None,
+        intent: str = "", this_session_id: str = "", this_cwd: str = "",
+    ) -> dict:
+        """The `group_item` tool's runner: the board here, or a frame to the machine that has it."""
+        if self._unconfigured is not None:
+            return {"error": f"group_item: the daemon is unconfigured ({self._unconfigured})."}
+        row = self._group_row(group_id)
+        if row is None:
+            return {"error": (
+                f"no group {group_id!r} in this account's roster — it may have been deleted; "
+                "its board is still on the machine that made it"
+            )}
+        _, mid, refusal = self._mail_identity()
+        if refusal:
+            return {"error": refusal}
+        if (
+            action in ("put", "delete")
+            and self._session_sandbox_mode(this_session_id) == "read-only"
+        ):
+            # The tier a session already runs at is the one that judges this, as §09 says: a
+            # read-only session reads the board and writes nowhere, the board included.
+            return {"error": (
+                "this session runs read-only: it may list and read the board, not write or "
+                "delete an item"
+            )}
+        owner = str(row.get("owner_machine") or "")
+        if owner == mid:
+            out = self._group_item_at(group_id, action, key, body)
+        else:
+            out = await self._group_item_remote(group_id, owner, action, key, body)
+        if "error" in out:
+            return {"error": f"group_item: {out['error']}"}
+        logger.info("group_item %s %s/%s (intent=%r)", action, group_id, key, intent)
+        return {"text": out.get("text", "")}
 
     async def _handle_mail_frame(self, frame: dict) -> None:
         """A `mail` frame routed here by the configuration service: check, act, answer.
@@ -10636,15 +11331,32 @@ class EmrgServer:
         return {"address": session_address(user_id, mid, aid, this_session_id)}
 
     async def _run_send_message_tool(
-        self, *, address: str = "", message: str = "", intent: str = "",
+        self, *, address: str = "", message: str = "", mention=None, intent: str = "",
         this_session_id: str = "", this_cwd: str = "",
     ) -> dict:
-        """The `send_message` tool's runner: one letter, no wake."""
+        """The `send_message` tool's runner: one letter, no wake — or a group's fan-out."""
         if self._unconfigured is not None:
             return {"error": f"send_message: the daemon is unconfigured ({self._unconfigured})."}
         sender = await self._self_sender(this_session_id, this_cwd)
         if "error" in sender:
             return {"error": "send_message: " + sender["error"]}
+        try:
+            target = decode_address(address)
+        except AddressError as exc:
+            return {"error": "send_message: " + str(exc)}
+        if target.is_group:
+            # A group address is a list of inboxes, not one: the fan-out is the one place
+            # that knows both the copy list and who gets woken (design §08).
+            out = await self._mail_group_send(
+                address, message, sender=sender["address"], mention=mention,
+            )
+            if "error" in out:
+                return {"error": "send_message: " + out["error"]}
+            logger.info(
+                "group message: %s → %s (intent=%r)",
+                sender["address"], address, intent,
+            )
+            return {"text": out.get("text", "")}
         out = await self._mail_send(address, message, sender=sender["address"])
         if "error" in out:
             return {"error": "send_message: " + out["error"]}
@@ -10653,7 +11365,7 @@ class EmrgServer:
             sender["address"], address, out.get("request_id", ""), intent,
         )
         return {"text": (
-            f"Sent to {address_text(address)}. request_id: {out.get('request_id', '')} — "
+            f"Sent to {address}. request_id: {out.get('request_id', '')} — "
             "recall_message takes it while the letter is unread; touch_session wakes "
             "the target."
         )}
@@ -10668,7 +11380,18 @@ class EmrgServer:
         sender = await self._self_sender(this_session_id, this_cwd)
         if "error" in sender:
             return {"error": "touch_session: " + sender["error"]}
-        out = await self._mail_touch(address, sender=sender["address"], wait_s=wait_s)
+        try:
+            target = decode_address(address)
+        except AddressError as exc:
+            return {"error": "touch_session: " + str(exc)}
+        if target.is_group:
+            # On a group address the wake lands on the gardener: it is the session that reads
+            # the board and decides whom to wake, and it is not a member (design §07).
+            out = await self._mail_group_touch(
+                address, sender=sender["address"], wait_s=wait_s,
+            )
+        else:
+            out = await self._mail_touch(address, sender=sender["address"], wait_s=wait_s)
         if "error" in out:
             return {"error": "touch_session: " + out["error"]}
         logger.info(

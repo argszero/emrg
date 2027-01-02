@@ -944,6 +944,65 @@ class RemoteConfig:
                 "bad_response", status=response.status_code, detail=response.text[:200]
             )
 
+    def groups(self) -> list[dict[str, Any]]:
+        """``GET /groups`` — every group of this account that has not been deleted."""
+        response = self._request("GET", "/groups", machine=True)
+        self._refuse_auth(response)
+        if response.status_code != 200:
+            raise RemoteConfigError(
+                "bad_response", status=response.status_code, detail=response.text[:200]
+            )
+        body = _json_object(response, what="GET /groups")
+        rows = body.get("groups")
+        if not isinstance(rows, list):
+            raise RemoteConfigError(
+                "bad_response",
+                status=200,
+                detail=f"GET /groups: groups is {type(rows).__name__}, not a list",
+            )
+        return [row for row in rows if isinstance(row, dict)]
+
+    def create_group(self, name: Optional[str], members: list[str]) -> dict[str, Any]:
+        """``POST /groups`` — make a group on this machine, with the members it names."""
+        payload: dict[str, Any] = {"members": list(members)}
+        if name:
+            payload["name"] = name
+        return self._group_write("POST", "/groups", payload=payload, what="POST /groups")
+
+    def patch_group(self, group_id: str, edit: dict[str, Any]) -> dict[str, Any]:
+        """``PATCH /groups/{group_id}`` — members, name, pause, or the gardener's address."""
+        return self._group_write(
+            "PATCH",
+            f"/groups/{quote(group_id, safe='')}",
+            payload=dict(edit),
+            what="PATCH /groups/{group_id}",
+        )
+
+    def delete_group(self, group_id: str) -> dict[str, Any]:
+        """``DELETE /groups/{group_id}`` — mark the group deleted; the row and board stay."""
+        return self._group_write(
+            "DELETE",
+            f"/groups/{quote(group_id, safe='')}",
+            payload=None,
+            what="DELETE /groups/{group_id}",
+        )
+
+    def _group_write(
+        self, method: str, path: str, *, payload: Optional[dict[str, Any]], what: str,
+    ) -> dict[str, Any]:
+        """One group write, answering the snapshot the service sends back.
+
+        No ``rev`` is sent and none is read back: the service compares no counter, so the
+        last write wins and the row's ``rev`` simply goes up.
+        """
+        response = self._request(method, path, machine=True, json_body=payload)
+        self._refuse_auth(response)
+        if response.status_code not in (200, 201):
+            raise RemoteConfigError(
+                "bad_response", status=response.status_code, detail=response.text[:200]
+            )
+        return _json_object(response, what=what)
+
 
 def request_device_code(
     *,
@@ -1500,6 +1559,80 @@ def command_logout(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
             "unwritable", detail=f"{auth_file()} cannot be rewritten: {exc}"
         ).as_dict()
     return {"ok": True, "was_logged_in": was_logged_in, "cleared_unreadable_key": False}
+
+
+def _group_auth() -> tuple[Any, Optional[dict[str, Any]]]:
+    """The key file's auth, or the refusal dict a group command answers with instead."""
+    try:
+        auth = read_auth()
+    except RemoteConfigError as exc:
+        return None, exc.as_dict()
+    except (OSError, ValueError) as exc:
+        return None, RemoteConfigError("bad_token_file", detail=str(exc)).as_dict()
+    if auth is None:
+        return None, RemoteConfigError(
+            "not_logged_in", detail="no key file — this machine has not logged in"
+        ).as_dict()
+    return auth, None
+
+
+def command_create_group(
+    name: Any, members: Any, *, client: Optional[httpx.Client] = None
+) -> dict[str, Any]:
+    """``create`` on the `group` tool: the service makes the group and answers its snapshot."""
+    auth, refusal = _group_auth()
+    if refusal is not None:
+        return refusal
+    addresses = [] if members is None else members
+    if not isinstance(addresses, list) or any(
+        not isinstance(item, str) or not item.strip() for item in addresses
+    ):
+        return RemoteConfigError(
+            "bad_request",
+            detail="members must be a list of session addresses (session:…@emrg)",
+        ).as_dict()
+    label = name.strip() if isinstance(name, str) and name.strip() else None
+    try:
+        group = RemoteConfig(auth, client=client).create_group(label, addresses)
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    return {"ok": True, "group": group}
+
+
+def command_patch_group(
+    group_id: Any, edit: Any, *, client: Optional[httpx.Client] = None
+) -> dict[str, Any]:
+    """``PATCH /groups/{group_id}`` — one group's name, members, pause mark or gardener."""
+    auth, refusal = _group_auth()
+    if refusal is not None:
+        return refusal
+    if not isinstance(group_id, str) or not group_id.strip():
+        return RemoteConfigError("bad_request", detail="a PATCH needs a group_id").as_dict()
+    if not isinstance(edit, dict) or not edit:
+        return RemoteConfigError(
+            "bad_request", detail="a PATCH needs at least one of name, paused, add, remove"
+        ).as_dict()
+    try:
+        group = RemoteConfig(auth, client=client).patch_group(group_id.strip(), edit)
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    return {"ok": True, "group": group}
+
+
+def command_delete_group(
+    group_id: Any, *, client: Optional[httpx.Client] = None
+) -> dict[str, Any]:
+    """``DELETE /groups/{group_id}`` — mark one group deleted; the board stays on disk."""
+    auth, refusal = _group_auth()
+    if refusal is not None:
+        return refusal
+    if not isinstance(group_id, str) or not group_id.strip():
+        return RemoteConfigError("bad_request", detail="a DELETE needs a group_id").as_dict()
+    try:
+        group = RemoteConfig(auth, client=client).delete_group(group_id.strip())
+    except RemoteConfigError as exc:
+        return exc.as_dict()
+    return {"ok": True, "group": group}
 
 
 def command_list_machines(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
