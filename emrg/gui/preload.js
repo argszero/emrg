@@ -55,7 +55,8 @@ const api = {
   // 宿主 2026-12-16：设置 → 机器。列出本账号的全部机器，改名，删除（删除只让对方那台机器
   // 的 token 失效，它重新登录就回来）。
   listMachines: () => ipcRenderer.invoke("emrg:listMachines"),
-  // 宿主 2027-01-02：军团一页。名册读一次、发一句话、改一次名册、删组。
+  // 宿主 2027-01-02：群一页。名册读一次、建一个群、发一句话、改一次名册、删组。
+  createGroup: (payload) => ipcRenderer.invoke("emrg:createGroup", payload),
   listGroups: () => ipcRenderer.invoke("emrg:listGroups"),
   sendGroupMessage: (payload) => ipcRenderer.invoke("emrg:sendGroupMessage", payload),
   groupEdit: (payload) => ipcRenderer.invoke("emrg:groupEdit", payload),

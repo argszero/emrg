@@ -22,6 +22,7 @@ under `tmp_path`, and whose relay link is a two-method stub.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -776,3 +777,82 @@ def test_the_mailbox_tools_spell_out_the_group_address_grammar():
         assert "group:<user_id>/<group_id>@emrg" in given, (
             f"{name} never tells the model what a group address looks like: {given!r}"
         )
+
+
+class _Writer:
+    """The client end `_process_message` answers: every frame `_send` wrote, parsed."""
+
+    def __init__(self) -> None:
+        self.frames: list[dict] = []
+
+    async def send(self, data) -> None:
+        self.frames.append(json.loads(data))
+
+
+def test_group_create_answers_the_new_group_and_waits_for_the_roster(
+    tmp_path, monkeypatch,
+):
+    """建群走 GUI 的那条命令（宿主 2027-01-02「怎么新建 group?」）。
+
+    服务端建出来，名册推给本账号的每台机器 —— 这一帧到的时刻与回执的时刻之间有一个缝，
+    所以命令等它落到本机名册上才作答：客户端拿到 group_id 的那一刻，重读的名册里已经有
+    这一行了。组是别人的机器建的，这台机器因此不建园丁（owner_machine 不是本机）。
+    """
+    server, link = _server(tmp_path, monkeypatch, groups=[])
+    new_id = "g_270102_1500_bbbbbbbb"
+    created = _group_row(
+        group_id=new_id, name="值班群", members=[], gardener="", owner_machine="m_other",
+    )
+    calls: list[tuple[str, list[str]]] = []
+
+    def create_group(name, members):
+        calls.append((name, list(members)))
+        return {"ok": True, "group": created}
+
+    monkeypatch.setattr(remote_config, "command_create_group", create_group)
+    writer = _Writer()
+
+    async def drive():
+        async def push():
+            # The service's roster frame, arriving after the write it reports.
+            while not calls:
+                await asyncio.sleep(0.01)
+            link.groups = [created]
+            await server._on_groups()
+
+        pushing = asyncio.create_task(push())
+        await server._process_message(
+            {"type": "group_create", "name": "值班群", "members": []}, writer,  # type: ignore[arg-type]
+        )
+        await pushing
+
+    asyncio.run(drive())
+
+    assert calls == [("值班群", [])]
+    answered = [f for f in writer.frames if f.get("type") == "group_created"]
+    assert answered, f"the command answered nothing: {writer.frames}"
+    assert answered[-1]["group_id"] == new_id
+    assert "error" not in answered[-1], answered[-1]
+    assert answered[-1]["group"]["name"] == "值班群"
+    assert server._group_row(new_id) is not None, (
+        "the answer named a group the roster this machine holds does not have"
+    )
+
+
+def test_a_refused_create_answers_the_reason_it_was_refused(tmp_path, monkeypatch):
+    """The service's refusal is the answer: no group_id, and the reason it gave."""
+    server, _link = _server(tmp_path, monkeypatch, groups=[])
+    monkeypatch.setattr(
+        remote_config, "command_create_group",
+        lambda name, members: {"error": "bad_request", "detail": "members must be addresses"},
+    )
+    writer = _Writer()
+
+    asyncio.run(server._process_message(
+        {"type": "group_create", "name": "", "members": ["nonsense"]}, writer,  # type: ignore[arg-type]
+    ))
+
+    answered = [f for f in writer.frames if f.get("type") == "group_created"]
+    assert answered, writer.frames
+    assert "group_id" not in answered[-1]
+    assert "members must be addresses" in answered[-1]["error"]

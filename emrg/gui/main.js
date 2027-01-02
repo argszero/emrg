@@ -2164,8 +2164,36 @@ function main() {
     // daemon's answer rather than from its own click.
     // 宿主 2026-12-16：设置 → 机器。三条命令都走 daemon（配置服务的凭据只在 daemon 手里），
     // 本层只把帧交回去。
-    // 宿主 2027-01-02：军团（group）一页。名册住在配置服务上，daemon 收着它推下来的那一份
+    // 宿主 2027-01-02：群（group）一页。名册住在配置服务上，daemon 收着它推下来的那一份
     // （`groups` 帧），本层只把命令交过去、把帧交回来 —— 与「设置 → 机器」同一条路。
+    // 建群（宿主 2027-01-02「怎么新建 group?」）：与 `group` 工具的 create 同一条命令
+    // （daemon `group_create`）。服务端建完把名册推给本账号每台机器，daemon 等到本机
+    // 名册上有这一行才作答 —— 拿到 group_id 的那一刻，页面重读的名册里已经有它。
+    ipcMain.handle("emrg:createGroup", async (_e, payload = {}) => {
+      const name = typeof payload.name === "string" ? payload.name.trim() : "";
+      const members = Array.isArray(payload.members)
+        ? payload.members
+            .filter((m) => typeof m === "string" && m.trim())
+            .map((m) => m.trim())
+        : [];
+      try {
+        const frame = await requireConn().sendCommandAndWait(
+          "group_create",
+          { name, members },
+          20000,
+        );
+        if (frame.error) return { ok: false, error: String(frame.error) };
+        return {
+          ok: true,
+          group_id: String(frame.group_id || ""),
+          group: frame.group || null,
+        };
+      } catch (err) {
+        logger.warn(`[gui:createGroup] failed: ${err?.message || err}`);
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+
     ipcMain.handle("emrg:listGroups", async () => {
       try {
         const frame = await requireConn().sendCommandAndWait("list_groups", {}, 12000);

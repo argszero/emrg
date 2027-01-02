@@ -4,7 +4,7 @@ import { I18nProvider } from "../lib/i18n";
 import { GroupsView, memberAddress, parseSessionAddress, type GroupRow } from "./GroupsView";
 
 /**
- * GroupsView.test.tsx — the 军团 page (host, 2027-01-02).
+ * GroupsView.test.tsx — the 群 page (host, 2027-01-02).
  *
  * The page keeps no copy of the roster: it draws what the daemon answered and hands every
  * change up. So the assertions are the four things a click must reach — a message carries
@@ -107,6 +107,35 @@ describe("GroupsView", () => {
     fireEvent.click(screen.getByTestId(`group-send-${GID}`));
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     expect(onSend.mock.calls[0][0].mention).toEqual([]);
+  });
+
+  it("新建群交上去的是群名和一行一个的成员，回执里的 group_id 说出来", async () => {
+    const onCreate = vi.fn().mockResolvedValue({ ok: true, group_id: GID });
+    render(wrapper(<GroupsView groups={[]} onCreate={onCreate} />));
+    fireEvent.change(screen.getByTestId("group-new-name"), { target: { value: " 值班群 " } });
+    fireEvent.change(screen.getByTestId("group-new-members"), {
+      target: {
+        value:
+          " session:52026/m_one/a_one/s_one@emrg \n\nsession:52026/m_two/a_two/s_two@emrg ",
+      },
+    });
+    fireEvent.click(screen.getByTestId("group-create"));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
+    expect(onCreate).toHaveBeenCalledWith({
+      name: "值班群",
+      members: [
+        "session:52026/m_one/a_one/s_one@emrg",
+        "session:52026/m_two/a_two/s_two@emrg",
+      ],
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("groups-note").textContent).toContain(GID),
+    );
+  });
+
+  it("没有 onCreate 就不画新建那一块：页面不假装能建群", () => {
+    render(wrapper(<GroupsView groups={[]} />));
+    expect(screen.queryByTestId("groups-create")).toBeNull();
   });
 
   it("暂停的组带着标记，按一下交出去的是 true", async () => {

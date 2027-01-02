@@ -213,8 +213,12 @@ interface WorkspaceBridge {
   }>;
   /**
    * The group page (host, 2027-01-02). The roster lives in the configuration service and
-   * reaches this machine through the daemon, so all four of these are one command each.
+   * reaches this machine through the daemon, so all five of these are one command each.
    */
+  createGroup?: (p: {
+    name: string;
+    members: string[];
+  }) => Promise<{ ok: boolean; group_id?: string; error?: string }>;
   listGroups?: () => Promise<{ groups: GroupRow[]; linked: boolean; error: string | null }>;
   sendGroupMessage?: (p: {
     groupId: string;
@@ -658,6 +662,22 @@ export function Shell() {
       setGroupsLinked(false);
       setGroupsError((e as Error)?.message ?? String(e));
     }
+  }
+
+  /**
+   * Make a group from the page (host, 2027-01-02 「怎么新建 group?」). The name may be empty
+   * and so may the members: an empty group is one the page can fill in later. The daemon
+   * answers only once the pushed roster names the new group, so the reload below draws it.
+   */
+  async function createGroup(p: {
+    name: string;
+    members: string[];
+  }): Promise<{ ok: boolean; group_id?: string; error?: string }> {
+    const b = wsBridge();
+    if (!b?.createGroup) return { ok: false, error: "createGroup unavailable" };
+    const res = await b.createGroup({ name: p.name, members: p.members });
+    if (res.ok) void loadGroups();
+    return res;
   }
 
   async function sendGroupMessage(p: {
@@ -1869,6 +1889,7 @@ export function Shell() {
                 groupsLinked={groupsLinked}
                 groupsError={groupsError}
                 onOpenGroupSession={openGroupSession}
+                onCreateGroup={createGroup}
                 onSendGroupMessage={sendGroupMessage}
                 onEditGroup={editGroup}
                 onDeleteGroup={deleteGroup}

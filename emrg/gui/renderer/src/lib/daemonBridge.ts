@@ -861,11 +861,12 @@ export interface DaemonBridgeDeps {
     /** Host, 2026-12-16: Settings → Machines (list, rename, delete). */
     listMachines?(): Promise<unknown>;
     /**
-     * The group page (host, 2027-01-02): the roster read, a message for a whole group, and
-     * the two writes. Named here for the reason every channel above is named — a channel
-     * missing from this literal reaches the bridge as `undefined`, and the page would then
-     * read "this build cannot ask" as "there are no groups".
+     * The group page (host, 2027-01-02): the roster read, a group made, a message for a whole
+     * group, and the two writes. Named here for the reason every channel above is named — a
+     * channel missing from this literal reaches the bridge as `undefined`, and the page would
+     * then read "this build cannot ask" as "there are no groups".
      */
+    createGroup?(p: unknown): Promise<unknown>;
     listGroups?(): Promise<unknown>;
     sendGroupMessage?(p: unknown): Promise<unknown>;
     groupEdit?(p: unknown): Promise<unknown>;
@@ -1085,7 +1086,8 @@ export interface DaemonBridge {
   onTerminal(cb: (evt: TerminalEvent) => void): () => void;
   /** 宿主 2026-12-16：设置 → 机器。 */
   listMachines?: () => Promise<unknown>;
-  /** 军团一页的四条通道（宿主 2027-01-02）。 */
+  /** 群一页的五条通道（宿主 2027-01-02）。 */
+  createGroup?: (p: unknown) => Promise<unknown>;
   listGroups?: () => Promise<unknown>;
   sendGroupMessage?: (p: unknown) => Promise<unknown>;
   groupEdit?: (p: unknown) => Promise<unknown>;

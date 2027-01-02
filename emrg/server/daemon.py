@@ -4929,6 +4929,31 @@ class EmrgServer:
             if result.get("ok"):
                 await self._stop_relay_link()
 
+        elif msg_type == "group_create":
+            # 建群（宿主 2027-01-02「怎么新建 group?」）：与 `group` 工具的 create 同一个写者
+            # （`config_service.command_create_group`），只是入口在 GUI。服务端建完把本账号的
+            # 名册推给每台机器（apps `announce_groups`），这里等它落到本机的名册上再作答 ——
+            # 客户端拿到 group_id 的那一刻，它接着重读的那份名册里已经有这一行。
+            name = str(msg.get("name") or "")
+            members = msg.get("members")
+            out = await asyncio.to_thread(
+                config_service.command_create_group,
+                name,
+                [str(item) for item in members] if isinstance(members, list) else [],
+            )
+            payload = {"type": "group_created"}
+            if out.get("ok"):
+                row = out.get("group") if isinstance(out.get("group"), dict) else {}
+                group_id = str(row.get("group_id") or "")
+                payload["group_id"] = group_id
+                await self._group_wait_in_roster(group_id)
+                payload["group"] = self._group_row(group_id) or row
+            else:
+                payload["error"] = str(
+                    out.get("detail") or out.get("error") or "refused"
+                )
+            await self._send(ws, payload)
+
         elif msg_type == "list_groups":
             # The group page asks once on open: the roster this machine holds, as the
             # account's link last heard it.
@@ -10606,6 +10631,23 @@ class EmrgServer:
         link = self._relay
         rows = link.groups if link is not None else []
         return [row for row in rows if isinstance(row, dict) and row.get("group_id")]
+
+    #: How long a `group_create` waits for the service's roster push to name the new group.
+    _GROUP_ROSTER_WAIT = 3.0
+
+    async def _group_wait_in_roster(self, group_id: str) -> None:
+        """Wait, bounded, until the roster this machine holds names ``group_id``.
+
+        The service pushes the account's roster to every machine of it after a write
+        (apps `announce_groups`), so the group a client was just told about reaches this
+        machine's roster a moment later, over the relay. Answering the create before that
+        arrival would send the page back for a roster that does not have the group yet.
+        """
+        if not group_id:
+            return
+        deadline = time.monotonic() + self._GROUP_ROSTER_WAIT
+        while self._group_row(group_id) is None and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
 
     def _group_row(self, group_id: str) -> Optional[dict]:
         """One roster row by its id, or ``None`` when this account's roster has no such row."""

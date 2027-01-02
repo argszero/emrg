@@ -228,9 +228,11 @@ const RESPONSE_TYPES = {
   // 宿主 2026-12-16：设置里的「机器」一页。daemon 对每条命令各答一个名字——缺了这三行，
   // 客户端按命令名等回包，帧永远没人认领，页面就一直等到超时。
   list_machines: "machines",
-  // 宿主 2027-01-02：军团。名册由 daemon 从配置服务收下（`groups` 帧），客户端问一次
-  // 就是问它手里那一份；发一句话的命令是 `group_message`，daemon 答 `group_message_result`。
+  // 宿主 2027-01-02：群。名册由 daemon 从配置服务收下（`groups` 帧），客户端问一次
+  // 就是问它手里那一份；发一句话的命令是 `group_message`，daemon 答 `group_message_result`；
+  // 建群的命令是 `group_create`，daemon 答 `group_created`，回执里带新群的 group_id。
   list_groups: "groups",
+  group_create: "group_created",
   group_message: "group_message_result",
   rename_machine: "machine_renamed",
   delete_machine: "machine_deleted",

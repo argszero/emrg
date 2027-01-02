@@ -101,6 +101,10 @@ export interface WorkspaceViewProps {
   groupsError?: string | null;
   /** Open a member's session: a session on this computer, or the one behind another. */
   onOpenGroupSession?: (target: GroupSessionTarget) => void;
+  onCreateGroup?: (p: {
+    name: string;
+    members: string[];
+  }) => Promise<{ ok: boolean; group_id?: string; error?: string }>;
   onSendGroupMessage?: (p: {
     group_id: string;
     message: string;
@@ -156,6 +160,7 @@ export function WorkspaceView({
   groupsLinked = true,
   groupsError = null,
   onOpenGroupSession,
+  onCreateGroup,
   onSendGroupMessage,
   onEditGroup,
   onDeleteGroup,
@@ -462,6 +467,7 @@ export function WorkspaceView({
               linked={groupsLinked}
               error={groupsError}
               onOpenSession={onOpenGroupSession}
+              onCreate={onCreateGroup}
               onSend={onSendGroupMessage}
               onEdit={onEditGroup}
               onDelete={onDeleteGroup}

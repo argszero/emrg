@@ -2,13 +2,14 @@ import { useState } from "react";
 import { useI18n } from "../lib/i18n";
 
 /**
- * GroupsView — the 军团 page (host, 2027-01-02).
+ * GroupsView — the 群 page (host, 2027-01-02: 「不叫军团，就叫群」).
  *
  * A group is a roster of sessions kept by the configuration service, plus a board of files on
- * the machine that made the group. This page draws the roster and nothing else: a group opens
- * to show its members and its gardener, and offers the four things the host asked for — write
- * one message to the whole group (mentioning whoever should be woken), add or remove a member,
- * rename, pause or resume, and delete with one confirmation.
+ * the machine that made the group. This page draws the roster and nothing else: the form at the
+ * top makes a group, a group opens to show its members and its gardener, and offers the four
+ * things the host asked for — write one message to the whole group (mentioning whoever should
+ * be woken), add or remove a member, rename, pause or resume, and delete with one
+ * confirmation.
  *
  * Every change is answered by the daemon, and the roster it answers with is what the page
  * draws; the page keeps no copy of its own. Opening a member is opening a session — the same
@@ -47,6 +48,10 @@ export interface GroupsViewProps {
   error?: string | null;
   thisMachineId?: string | null;
   onOpenSession?: (target: GroupSessionTarget) => void;
+  onCreate?: (p: {
+    name: string;
+    members: string[];
+  }) => Promise<{ ok: boolean; group_id?: string; error?: string }>;
   onSend?: (p: {
     group_id: string;
     message: string;
@@ -83,6 +88,7 @@ export function GroupsView({
   error = null,
   thisMachineId = null,
   onOpenSession,
+  onCreate,
   onSend,
   onEdit,
   onDelete,
@@ -93,12 +99,41 @@ export function GroupsView({
   const [mention, setMention] = useState<Record<string, boolean>>({});
   const [addDraft, setAddDraft] = useState("");
   const [renameDraft, setRenameDraft] = useState("");
+  const [newName, setNewName] = useState("");
+  const [newMembers, setNewMembers] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   function report(kind: "ok" | "err", text: string): void {
     setNote({ kind, text });
+  }
+
+  /**
+   * Make a group. An empty name and an empty member list are both allowed — a group can be
+   * named and filled later, and the roster is what the daemon answers with, not this page.
+   */
+  async function create(): Promise<void> {
+    if (!onCreate) return;
+    const members = newMembers
+      .split(/[\r\n,]+/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    setBusy(true);
+    try {
+      const res = await onCreate({ name: newName.trim(), members });
+      if (res?.ok) {
+        report("ok", t("groups.created", { msg: res.group_id || "" }));
+        setNewName("");
+        setNewMembers("");
+      } else {
+        report("err", t("groups.createFailed", { msg: res?.error || "" }));
+      }
+    } catch (e) {
+      report("err", t("groups.createFailed", { msg: String((e as Error)?.message || e) }));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function send(row: GroupRow): Promise<void> {
@@ -168,6 +203,38 @@ export function GroupsView({
   return (
     <div data-testid="groups-body">
       <h2 className="workspace-view-title">{t("groups.title")}</h2>
+      {onCreate ? (
+        <div className="settings-group" data-testid="groups-create">
+          <div className="settings-group-title">{t("groups.new")}</div>
+          <input
+            className="composer-input"
+            data-testid="group-new-name"
+            value={newName}
+            placeholder={t("groups.newName")}
+            onChange={(e) => setNewName(e.target.value)}
+          />
+          <textarea
+            className="composer-input"
+            data-testid="group-new-members"
+            value={newMembers}
+            placeholder={t("groups.newMembers")}
+            onChange={(e) => setNewMembers(e.target.value)}
+            rows={2}
+            style={{ marginTop: 6 }}
+          />
+          <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={busy}
+              data-testid="group-create"
+              onClick={() => void create()}
+            >
+              {t("groups.create")}
+            </button>
+          </div>
+        </div>
+      ) : null}
       {error ? (
         <div className="switch-banner" role="alert" data-testid="groups-error">
           {t("groups.loadFailed", { msg: error })}
