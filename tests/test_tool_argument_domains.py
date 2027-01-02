@@ -44,6 +44,7 @@ from emrg.tools import (
     edit_tool,
     glob_tool,
     grep_tool,
+    group_tool,
     life_tools,
     mail_tool,
     pwsh_tool_v2,
@@ -423,6 +424,10 @@ TOOL_SET = [
     scheduled_tool.ScheduleMessageTool(lambda **kwargs: None),
     scheduled_tool.ListScheduledTool(lambda **kwargs: None),
     scheduled_tool.CancelScheduledTool(lambda **kwargs: None),
+    # The two group tools: the same no-op runner, for the same reason — only
+    # `definition()` is read, and the roster has to be the daemon's.
+    group_tool.GroupTool(lambda **kwargs: None),
+    group_tool.GroupItemTool(lambda **kwargs: None),
     life_tools.GetAgentLifeTool(),
     life_tools.SetAgentLifeTool(),
 ]

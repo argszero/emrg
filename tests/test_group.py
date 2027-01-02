@@ -683,6 +683,43 @@ def test_the_group_tool_hands_the_runner_what_it_was_given():
     assert calls[0]["this_session_id"] == "s_1"
 
 
+@pytest.mark.parametrize("spelling, value", [("false", False), ("true", True)])
+def test_a_quoted_paused_is_read_as_the_value_it_names(spelling, value):
+    """A model that quotes a boolean means the boolean: `"false"` is False, not truthy."""
+    runner, calls = _runner({"text": "shown"})
+    tool = GroupTool(runner)
+
+    result = asyncio.run(tool.execute({
+        "action": "update", "group_id": GID, "paused": spelling,
+    }))
+
+    assert result.error is False, result.content
+    assert calls[0]["paused"] is value
+
+
+def test_a_paused_outside_the_domain_is_refused_before_the_runner():
+    runner, calls = _runner({"text": "never"})
+    tool = GroupTool(runner)
+
+    result = asyncio.run(tool.execute({
+        "action": "update", "group_id": GID, "paused": "maybe",
+    }))
+
+    assert result.error is True
+    assert "paused" in result.content
+    assert calls == [], "an update was handed a paused value it had to guess at"
+
+
+def test_an_absent_paused_asks_for_no_change():
+    """Absent is not False: an update that never named paused must not unpause."""
+    runner, calls = _runner({"text": "shown"})
+    tool = GroupTool(runner)
+
+    asyncio.run(tool.execute({"action": "update", "group_id": GID, "name": "改名"}))
+
+    assert calls[0]["paused"] is None
+
+
 def test_the_item_tool_refuses_a_put_with_no_body_before_the_runner():
     runner, calls = _runner({"text": "never"})
     tool = GroupItemTool(runner)

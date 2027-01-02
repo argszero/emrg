@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import Awaitable, Callable
 
 from emrg.server.tool_types import ToolDefinition, ToolResult
-from emrg.tools.base import ToolExecutor
+from emrg.tools.base import ToolExecutor, boolean_argument
 
 #: The runner the daemon supplies: the tool has no path to the roster of its own.
 Runner = Callable[..., Awaitable[dict]]
@@ -158,9 +158,9 @@ class GroupTool(_GroupBaseTool):
         remove, refusal = _address_list(arguments.get("remove"))
         if refusal:
             return self._refuse(refusal.replace("`members`", "`remove`"))
-        paused = arguments.get("paused")
-        if paused is not None and not isinstance(paused, bool):
-            return self._refuse(f"`paused` is true or false; got {paused!r}.")
+        paused, refusal = boolean_argument(arguments, "paused", default=None)
+        if refusal:
+            return self._refuse(refusal)
         return await self._run(
             arguments,
             action=what,

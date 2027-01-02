@@ -94,7 +94,7 @@ def count_argument(
 def boolean_argument(
     arguments: dict,
     *names: str,
-    default: bool = False,
+    default: bool | None = False,
 ) -> tuple[bool | None, str | None]:
     """Read a boolean flag out of a tool call, or hand back the refusal it earns.
 
