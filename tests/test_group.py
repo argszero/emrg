@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -221,6 +222,20 @@ def test_an_append_keeps_what_the_item_already_said(tmp_path, monkeypatch):
     assert "Appended" in first["text"], first
     whole = server._group_item_at(GID, "get", "messages.jsonl", None)["text"]
     assert [line for line in whole.splitlines() if line] == ['{"text": "一"}', '{"text": "二"}']
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this platform has no FIFOs")
+def test_appending_to_a_board_name_that_is_not_a_regular_file_is_refused(tmp_path, monkeypatch):
+    """一个 FIFO 当 messages.jsonl：追加也不打开它（打开就永不返回，整个 daemon 卡住）。"""
+    server, _ = _server(tmp_path, monkeypatch)
+    board = server._group_board_dir(GID)
+    board.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(board / "messages.jsonl")
+
+    out = server._group_item_at(GID, "append", "messages.jsonl", '{"text": "一"}')
+
+    assert "error" in out, out
+    assert "FIFO" in out["error"], out["error"]
 
 
 def test_a_group_letter_is_written_onto_the_boards_history(tmp_path, monkeypatch):

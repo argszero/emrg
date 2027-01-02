@@ -11133,18 +11133,6 @@ class EmrgServer:
             return {"error": target["error"]}
         path = target["path"]
         label = target["key"]
-        if action == "append":
-            # 一个群自己的对话写在板上，一条消息一行（宿主 2027-01-02「点进一个群是一片会话」）。
-            # 追加而不是整份重写：两个成员同时说话，谁也盖不掉谁那一行。
-            if not isinstance(body, str):
-                return {"error": "`body` is required — the line to append"}
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("a", encoding="utf-8") as fh:
-                    fh.write(body.rstrip("\n") + "\n")
-            except OSError as exc:
-                return {"error": f"the item {label!r} could not be appended: {exc}"}
-            return {"text": f"Appended one line to {label} on the board of {group_id}."}
         try:
             kind = non_regular_kind(path)
             exists = True
@@ -11154,6 +11142,19 @@ class EmrgServer:
             return {"error": f"the item {label!r} cannot be read: {exc}"}
         if exists and kind is not None:
             return {"error": special_file_refusal(path, kind)}
+        if action == "append":
+            # 一个群自己的对话写在板上，一条消息一行（宿主 2027-01-02「点进一个群是一片会话」）。
+            # 追加而不是整份重写：两个成员同时说话，谁也盖不掉谁那一行。
+            # 这一次 open 落在上面那次问过 kind 之后：一个不是普通文件的名字（FIFO）追加不上。
+            if not isinstance(body, str):
+                return {"error": "`body` is required — the line to append"}
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("a", encoding="utf-8") as fh:
+                    fh.write(body.rstrip("\n") + "\n")
+            except OSError as exc:
+                return {"error": f"the item {label!r} could not be appended: {exc}"}
+            return {"text": f"Appended one line to {label} on the board of {group_id}."}
         if action == "get":
             if not exists:
                 return {"error": f"no item {label!r} on the board of {group_id}"}
@@ -11246,7 +11247,14 @@ class EmrgServer:
             try:
                 board = self._group_board_dir(group_id)
                 board.mkdir(parents=True, exist_ok=True)
-                with (board / self._GROUP_HISTORY_KEY).open("a", encoding="utf-8") as fh:
+                history = board / self._GROUP_HISTORY_KEY
+                # A write is an open too: `open(<fifo>, "a")` never returns while no
+                # reader has the other end, and this runs on the event loop. The reader
+                # below already asks the kind; the writer asks it before it opens.
+                kind = _non_regular_kind(history)
+                if kind is not None:
+                    raise OSError(f"{history} is {kind}, not a regular file")
+                with history.open("a", encoding="utf-8") as fh:
                     fh.write(line + "\n")
             except OSError as exc:
                 logger.warning("group history %s: %s", group_id, exc)
