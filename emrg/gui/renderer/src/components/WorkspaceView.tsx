@@ -8,12 +8,6 @@ import type { UpdateCheckReading } from "../lib/daemonBridge";
 import { sessionRowView, type SessionRow } from "../lib/openSession";
 import { TerminalContextMenu } from "./TerminalContextMenu";
 import {
-  GroupsView,
-  type GroupCandidate,
-  type GroupRow,
-  type GroupSessionTarget,
-} from "./GroupsView";
-import {
   buildEvolveAgents,
   preprocessRantMarkdown,
   projectHint,
@@ -100,31 +94,6 @@ export interface WorkspaceViewProps {
    * 缺省 ⇒ Rant 详情退回纯文本（vanilla else 分支语义），不白屏、不抛错。
    */
   renderer?: MarkdownRenderer;
-  /** The group roster, as the daemon last answered it; null = not asked yet. */
-  groups?: GroupRow[] | null;
-  groupsLinked?: boolean;
-  groupsError?: string | null;
-  /** Open a member's session: a session on this computer, or the one behind another. */
-  onOpenGroupSession?: (target: GroupSessionTarget) => void;
-  /** What a member can be picked from (host, 2027-01-02). */
-  groupCandidates?: GroupCandidate[];
-  onCreateGroup?: (p: {
-    name: string;
-    members: string[];
-  }) => Promise<{ ok: boolean; group_id?: string; error?: string }>;
-  onSendGroupMessage?: (p: {
-    group_id: string;
-    message: string;
-    mention: string[];
-  }) => Promise<{ ok: boolean; text?: string; error?: string }>;
-  onEditGroup?: (p: {
-    group_id: string;
-    name?: string;
-    paused?: boolean;
-    add?: string[];
-    remove?: string[];
-  }) => Promise<{ ok: boolean; error?: string }>;
-  onDeleteGroup?: (p: { group_id: string }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const RANT_FILTERS: { value: RantFilter; labelKey: string }[] = [
@@ -163,15 +132,6 @@ export function WorkspaceView({
   onNewRant,
   onDeleteRant,
   renderer,
-  groups = null,
-  groupsLinked = true,
-  groupsError = null,
-  onOpenGroupSession,
-  groupCandidates,
-  onCreateGroup,
-  onSendGroupMessage,
-  onEditGroup,
-  onDeleteGroup,
 }: WorkspaceViewProps) {
   const { t } = useI18n();
   const [rantFilter, setRantFilter] = useState<RantFilter>("");
@@ -463,24 +423,6 @@ export function WorkspaceView({
                 {t("rants.new")}
               </button>
             </div>
-          </div>
-        </section>
-      )}
-
-      {activeView === "groups" && (
-        <section className="workspace-view" data-view="groups" data-testid="panel-groups">
-          <div className="workspace-view-body">
-            <GroupsView
-              groups={groups}
-              linked={groupsLinked}
-              error={groupsError}
-              candidates={groupCandidates}
-              onOpenSession={onOpenGroupSession}
-              onCreate={onCreateGroup}
-              onSend={onSendGroupMessage}
-              onEdit={onEditGroup}
-              onDelete={onDeleteGroup}
-            />
           </div>
         </section>
       )}

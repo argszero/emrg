@@ -59,6 +59,7 @@ const api = {
   listGroupCandidates: () => ipcRenderer.invoke("emrg:listGroupCandidates"),
   createGroup: (payload) => ipcRenderer.invoke("emrg:createGroup", payload),
   listGroups: () => ipcRenderer.invoke("emrg:listGroups"),
+  listGroupMessages: (payload) => ipcRenderer.invoke("emrg:listGroupMessages", payload),
   sendGroupMessage: (payload) => ipcRenderer.invoke("emrg:sendGroupMessage", payload),
   groupEdit: (payload) => ipcRenderer.invoke("emrg:groupEdit", payload),
   groupDelete: (payload) => ipcRenderer.invoke("emrg:groupDelete", payload),

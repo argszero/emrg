@@ -869,6 +869,8 @@ export interface DaemonBridgeDeps {
     listGroupCandidates?(): Promise<unknown>;
     createGroup?(p: unknown): Promise<unknown>;
     listGroups?(): Promise<unknown>;
+    /** 一个群的对话历史（preload.listGroupMessages）：板上的 `messages.jsonl` 读一次。 */
+    listGroupMessages?(p: unknown): Promise<unknown>;
     sendGroupMessage?(p: unknown): Promise<unknown>;
     groupEdit?(p: unknown): Promise<unknown>;
     groupDelete?(p: unknown): Promise<unknown>;
@@ -1091,6 +1093,7 @@ export interface DaemonBridge {
   listGroupCandidates?: () => Promise<unknown>;
   createGroup?: (p: unknown) => Promise<unknown>;
   listGroups?: () => Promise<unknown>;
+  listGroupMessages?: (p: unknown) => Promise<unknown>;
   sendGroupMessage?: (p: unknown) => Promise<unknown>;
   groupEdit?: (p: unknown) => Promise<unknown>;
   groupDelete?: (p: unknown) => Promise<unknown>;

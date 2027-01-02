@@ -29,6 +29,7 @@ const EXPECTED_INVOKE_METHODS = [
   "listGroupCandidates",
   "createGroup",
   "listGroups",
+  "listGroupMessages",
   "sendGroupMessage",
   "groupEdit",
   "groupDelete",

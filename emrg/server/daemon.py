@@ -4962,6 +4962,20 @@ class EmrgServer:
                 )
             await self._send(ws, payload)
 
+        elif msg_type == "group_messages":
+            # 群里的对话（宿主 2027-01-02「点进去看一个群」）：历史就是 owner 机器板上的
+            # `messages.jsonl` —— 本机有板就直接读，板在别的机器上就问那台机器。
+            group_id = str(msg.get("group_id") or "")
+            payload: dict = {"type": "group_messages", "group_id": group_id, "messages": []}
+            row = self._group_row(group_id) if group_id else None
+            if row is None:
+                payload["error"] = (
+                    f"no group {group_id!r} in this account's roster — it may have been deleted"
+                )
+            else:
+                payload.update(await self._group_history(group_id, row))
+            await self._send(ws, payload)
+
         elif msg_type == "list_groups":
             # The group page asks once on open: the roster this machine holds, as the
             # account's link last heard it.
@@ -10630,6 +10644,15 @@ class EmrgServer:
     #: The largest a board item may be, in bytes (design §09).
     _GROUP_ITEM_MAX_BYTES = 256 * 1024
 
+    #: The board item a group's own conversation is written to, one JSON object a line
+    #: (host, 2027-01-02: 群点进去是一片会话). The board is where a group's things already
+    #: live, so its history is one more board item — the service keeps the roster and
+    #: nothing else.
+    _GROUP_HISTORY_KEY = "messages.jsonl"
+
+    #: How many of the last messages one read answers with.
+    _GROUP_HISTORY_KEEP = 200
+
     def _relay_groups(self) -> list[dict]:
         """The account's group roster as the service last pushed it.
 
@@ -10933,6 +10956,13 @@ class EmrgServer:
                 not_woken.append(f"{target} — {out['error']}")
             else:
                 woke.append(target)
+        record = {
+            "at": datetime.now().isoformat(timespec="seconds"),
+            "from": sender,
+            "text": prompt,
+            "mention": mentions,
+        }
+        await self._group_history_append(group_id, row, record)
         lines = [
             f"Sent to group {group_id}"
             + (f" ({row['name']})" if row.get("name") else "")
@@ -11094,7 +11124,7 @@ class EmrgServer:
             if not lines:
                 return {"text": f"the board of {group_id} is empty"}
             return {"text": "\n".join(lines)}
-        if action not in ("get", "put", "delete"):
+        if action not in ("get", "put", "append", "delete"):
             return {"error": (
                 f"unknown action {action!r} — group_item does list, get, put or delete"
             )}
@@ -11103,6 +11133,18 @@ class EmrgServer:
             return {"error": target["error"]}
         path = target["path"]
         label = target["key"]
+        if action == "append":
+            # 一个群自己的对话写在板上，一条消息一行（宿主 2027-01-02「点进一个群是一片会话」）。
+            # 追加而不是整份重写：两个成员同时说话，谁也盖不掉谁那一行。
+            if not isinstance(body, str):
+                return {"error": "`body` is required — the line to append"}
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("a", encoding="utf-8") as fh:
+                    fh.write(body.rstrip("\n") + "\n")
+            except OSError as exc:
+                return {"error": f"the item {label!r} could not be appended: {exc}"}
+            return {"text": f"Appended one line to {label} on the board of {group_id}."}
         try:
             kind = non_regular_kind(path)
             exists = True
@@ -11154,6 +11196,85 @@ class EmrgServer:
         except OSError as exc:
             return {"error": f"the item {label!r} could not be deleted: {exc}"}
         return {"text": f"Deleted {label} from the board of {group_id}."}
+
+    @staticmethod
+    def _group_history_parse(text: str) -> list[dict]:
+        """One message a line: parse what is readable and drop what is not.
+
+        The item is a plain file on a plain board, written both by this daemon and by
+        whatever the owner machine keeps, so a line that is not one object is somebody's
+        edit — the conversation still readable is worth more than the item refused.
+        """
+        rows: list[dict] = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and isinstance(row.get("text"), str):
+                rows.append(row)
+        return rows
+
+    def _group_history_local(self, group_id: str) -> list[dict]:
+        """The last messages this machine's own board holds for a group."""
+        path = self._group_board_dir(group_id) / self._GROUP_HISTORY_KEY
+        try:
+            if non_regular_kind(path) is not None:
+                return []
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return []
+        return self._group_history_parse(text)[-self._GROUP_HISTORY_KEEP:]
+
+    async def _group_history_append(self, group_id: str, row: dict, record: dict) -> None:
+        """Write one message onto the board of the machine that holds it.
+
+        The letter has already gone out by the time this runs, so a line that could not
+        be written is logged and nothing more: a message that reached every inbox must
+        not read as unsent because its record was refused.
+        """
+        line = json.dumps(record, ensure_ascii=False)
+        _, mid, refusal = self._mail_identity()
+        if refusal:
+            logger.warning("group history %s: %s", group_id, refusal)
+            return
+        owner = str(row.get("owner_machine") or "")
+        if not owner or owner == mid:
+            try:
+                board = self._group_board_dir(group_id)
+                board.mkdir(parents=True, exist_ok=True)
+                with (board / self._GROUP_HISTORY_KEY).open("a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+            except OSError as exc:
+                logger.warning("group history %s: %s", group_id, exc)
+            return
+        out = await self._group_item_remote(
+            group_id, owner, "append", self._GROUP_HISTORY_KEY, line,
+        )
+        if "error" in out:
+            logger.warning("group history %s on %s: %s", group_id, owner, out["error"])
+
+    async def _group_history(self, group_id: str, row: dict) -> dict:
+        """A group's conversation: read here, or asked of the machine that holds the board."""
+        _, mid, refusal = self._mail_identity()
+        if refusal:
+            return {"messages": [], "error": refusal}
+        owner = str(row.get("owner_machine") or "")
+        if not owner or owner == mid:
+            return {"messages": self._group_history_local(group_id)}
+        out = await self._group_item_remote(
+            group_id, owner, "get", self._GROUP_HISTORY_KEY, None,
+        )
+        if "error" in out:
+            # 板上还没有这个文件 = 还没有人在这里说过话，不是一次读失败。
+            if "no item" in str(out["error"]):
+                return {"messages": []}
+            return {"messages": [], "error": str(out["error"])}
+        text = str(out.get("text") or "")
+        return {"messages": self._group_history_parse(text)[-self._GROUP_HISTORY_KEEP:]}
 
     def _group_line(self, row: dict) -> str:
         """One roster row on one line, for a list."""

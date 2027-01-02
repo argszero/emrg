@@ -13,7 +13,17 @@ import { RantDialog } from "./RantDialog";
 import type { AgentRec, RantRec, ScheduledRec, TaskRec } from "../lib/workspaceView";
 import type { SessionRow } from "../lib/openSession";
 import { machineIdOfRemote, resolveEntryTitle, sessionLabel, type SessionInfo } from "../lib/sidebar";
-import type { GroupCandidate, GroupRow, GroupSessionTarget } from "./GroupsView";
+import {
+  GroupDialogs,
+  GroupDrawer,
+  GroupList,
+  GroupPane,
+  memberAddress,
+  type GroupCandidate,
+  type GroupMessage,
+  type GroupRow,
+  type GroupSessionTarget,
+} from "./GroupsView";
 import { SessionColumn } from "./SessionColumn";
 import { IconRail } from "./IconRail";
 import { StatusBand } from "./StatusBand";
@@ -230,6 +240,10 @@ interface WorkspaceBridge {
     members: string[];
   }) => Promise<{ ok: boolean; group_id?: string; error?: string }>;
   listGroups?: () => Promise<{ groups: GroupRow[]; linked: boolean; error: string | null }>;
+  listGroupMessages?: (p: { groupId: string }) => Promise<{
+    messages?: GroupMessage[];
+    error?: string | null;
+  }>;
   sendGroupMessage?: (p: {
     groupId: string;
     message: string;
@@ -308,6 +322,15 @@ export function Shell() {
   const [groupCandidates, setGroupCandidates] = useState<GroupCandidate[]>([]);
   const [groupsLinked, setGroupsLinked] = useState(true);
   const [groupsError, setGroupsError] = useState<string | null>(null);
+  // 点进一个群（宿主 2027-01-02 17:23「是的，看起来是对的。可以去实现了」）：左栏列表里被选
+  // 中的那一行，主区就是它的对话；成员与群设置收在主区右边的抽屉里，新建群与加成员是弹层。
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const [groupHistory, setGroupHistory] = useState<Record<string, GroupMessage[]>>({});
+  const [groupHistoryError, setGroupHistoryError] = useState<Record<string, string>>({});
+  const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
+  const [groupNewOpen, setGroupNewOpen] = useState(false);
+  const [groupAddOpen, setGroupAddOpen] = useState(false);
+  const groupHistoryAsked = useRef<Set<string>>(new Set());
   // The remote machines named in the open list: refetched on mount, when a new one
   // appears, and when the window leaves the settings page (where a name is edited).
   const remoteMachineKey = appState.openSessions
@@ -718,8 +741,40 @@ export function Shell() {
     const b = wsBridge();
     if (!b?.createGroup) return { ok: false, error: "createGroup unavailable" };
     const res = await b.createGroup({ name: p.name, members: p.members });
-    if (res.ok) void loadGroups();
+    if (res.ok) {
+      // 建完就进这个群：刚建的群还是一张白纸，停在空白的「点一个群」上等于没建。
+      if (res.group_id) setActiveGroupId(res.group_id);
+      void loadGroups();
+    }
     return res;
+  }
+
+  /**
+   * 一个群的对话（宿主 2027-01-02「点进一个群是一片会话」）：历史是 owner 机器板上的
+   * `messages.jsonl`，daemon 本机读或按机器要。读不到就说读不到——不画一条空的消息流，
+   * 让「读失败」长得跟「没人说过话」一样。
+   */
+  async function loadGroupHistory(groupId: string): Promise<void> {
+    const b = wsBridge();
+    if (!b?.listGroupMessages || !groupId) return;
+    try {
+      const res = await b.listGroupMessages({ groupId });
+      setGroupHistory((cur) => ({
+        ...cur,
+        [groupId]: Array.isArray(res.messages) ? res.messages : [],
+      }));
+      setGroupHistoryError((cur) => {
+        if (!res.error) {
+          if (!(groupId in cur)) return cur;
+          const rest = { ...cur };
+          delete rest[groupId];
+          return rest;
+        }
+        return { ...cur, [groupId]: String(res.error) };
+      });
+    } catch (e) {
+      setGroupHistoryError((cur) => ({ ...cur, [groupId]: (e as Error)?.message ?? String(e) }));
+    }
   }
 
   async function sendGroupMessage(p: {
@@ -734,7 +789,11 @@ export function Shell() {
       message: p.message,
       mention: p.mention,
     });
-    if (res.ok) void loadGroups();
+    // 发出去了就把对话重读一遍：daemon 在回答之前已经把这一条写进板上那份历史。
+    if (res.ok) {
+      void loadGroups();
+      void loadGroupHistory(p.group_id);
+    }
     return res;
   }
 
@@ -771,6 +830,20 @@ export function Shell() {
     const local = allSessions.some((s) => s.session_id === target.sid);
     void selectSession(local ? target.sid : `remote|${target.machine_id}|${target.sid}`);
   }
+
+  // 名册一到就把每个群最近一句话读出来（左栏每行的预览），并让主区有一个进得去的群——
+  // 一次问遍是合算的：一个账号的群是个位数，每个群问的就是那一份历史。
+  useEffect(() => {
+    if (activeView !== "groups" || !groups) return;
+    for (const row of groups) {
+      if (groupHistoryAsked.current.has(row.group_id)) continue;
+      groupHistoryAsked.current.add(row.group_id);
+      void loadGroupHistory(row.group_id);
+    }
+    if (activeGroupId && groups.some((g) => g.group_id === activeGroupId)) return;
+    setActiveGroupId(groups.length > 0 ? groups[0].group_id : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeView, groups, activeGroupId]);
 
   useEffect(() => {
     if (activeView === "agents") void loadAgents();
@@ -1571,6 +1644,8 @@ export function Shell() {
   const activePaging = activeSid ? historyPageState(historyPagesRef.current, activeSid) : null;
 
   const isPanelView = activeView !== "sessions";
+  // 左栏里点中的那个群，以及它那份对话（还没读到就是空数组，不是「没人说过话」）。
+  const activeGroup = (groups || []).find((g) => g.group_id === activeGroupId) ?? null;
   // 生产 markdown 渲染器（真实 vendor marked/DOMPurify/hljs，Batch 5 承诺项）——
   // 一次构造复用；缺省降级在 TranscriptView 内部仍兜底
   const mdRenderer = useMemo(() => createProdMarkdownRenderer(), []);
@@ -1851,30 +1926,49 @@ export function Shell() {
               data-testid="session-column-aside"
               style={{ width: effectiveLeftWidth, flex: "none" }}
             >
-              <SessionColumn
-                openSessions={appState.openSessions}
-                knownSessions={appState.sessions}
-                activeSid={activeSid}
-                turnStartBySid={appState.turnStartBySid}
-                onSelect={selectSession}
-                onClose={(sid) => void closeOpenSession(sid)}
-                onReorder={(sids) => void reorderOpenSessionList(sids)}
-                onSearch={() => setSearchOpen(true)}
-                onNew={() => dialogHost.current?.openNewSession()}
-                onOpenTerminal={(sid) => openTerminalFor(sid)}
-                labelFn={(agent, title, sid) => sessionLabel(agent, title, sid, machineNames)}
-              />
-              {/* The two trees, under the session list (issue #3068): what is running
-                  above, what it is writing to below. */}
-              <LeftTrees
-                agentRoot={roots.agentRoot}
-                sessionRoot={roots.sessionRoot}
-                sessionRoots={activeSid ? (appState.sandboxRootsBySid[activeSid] ?? null) : null}
-                origin={roots.origin}
-                loadDir={loadDir}
-                onOpenFile={openFileInEditor}
-                onOpenTerminal={activeSid ? (path: string) => openTerminalFor(activeSid, path) : undefined}
-              />
+              {activeView === "groups" ? (
+                /* 群这一页，左栏列的是群（宿主 2027-01-02：飞书里的群就是左栏一行，
+                   点哪一行进哪个群）——会话列表与两棵树在别页照旧。 */
+                <GroupList
+                  groups={groups}
+                  histories={groupHistory}
+                  activeGroupId={activeGroupId}
+                  linked={groupsLinked}
+                  error={groupsError}
+                  onPick={(gid) => {
+                    setActiveGroupId(gid);
+                    setGroupSettingsOpen(false);
+                  }}
+                  onNew={() => setGroupNewOpen(true)}
+                />
+              ) : (
+                <>
+                  <SessionColumn
+                    openSessions={appState.openSessions}
+                    knownSessions={appState.sessions}
+                    activeSid={activeSid}
+                    turnStartBySid={appState.turnStartBySid}
+                    onSelect={selectSession}
+                    onClose={(sid) => void closeOpenSession(sid)}
+                    onReorder={(sids) => void reorderOpenSessionList(sids)}
+                    onSearch={() => setSearchOpen(true)}
+                    onNew={() => dialogHost.current?.openNewSession()}
+                    onOpenTerminal={(sid) => openTerminalFor(sid)}
+                    labelFn={(agent, title, sid) => sessionLabel(agent, title, sid, machineNames)}
+                  />
+                  {/* The two trees, under the session list (issue #3068): what is running
+                      above, what it is writing to below. */}
+                  <LeftTrees
+                    agentRoot={roots.agentRoot}
+                    sessionRoot={roots.sessionRoot}
+                    sessionRoots={activeSid ? (appState.sandboxRootsBySid[activeSid] ?? null) : null}
+                    origin={roots.origin}
+                    loadDir={loadDir}
+                    onOpenFile={openFileInEditor}
+                    onOpenTerminal={activeSid ? (path: string) => openTerminalFor(activeSid, path) : undefined}
+                  />
+                </>
+              )}
             </aside>
             {/* Both handles are siblings of the columns they resize, never children: a
                 6px strip inside the thing it sizes cannot be hit once that thing is 0. */}
@@ -1900,7 +1994,36 @@ export function Shell() {
               {installNotice}
             </div>
           ) : null}
-          {isPanelView ? (
+          {activeView === "groups" ? (
+            /* 主区是一个进了的群：上面群名与人数，中间消息流，下面写着发给谁的输入框；
+               成员与群设置占右边 280px，和会话页的检查栏同一个位置。 */
+            <div
+              className="grp-pane"
+              data-testid="groups-view"
+            >
+              <GroupPane
+                group={activeGroup}
+                messages={activeGroup ? (groupHistory[activeGroup.group_id] ?? []) : []}
+                candidates={groupCandidates}
+                error={activeGroup ? (groupHistoryError[activeGroup.group_id] ?? null) : null}
+                settingsOpen={groupSettingsOpen}
+                onOpenSettings={() => setGroupSettingsOpen((v) => !v)}
+                onSend={sendGroupMessage}
+                onOpenSession={openGroupSession}
+              />
+              {groupSettingsOpen && activeGroup ? (
+                <GroupDrawer
+                  group={activeGroup}
+                  candidates={groupCandidates}
+                  onEdit={editGroup}
+                  onDelete={deleteGroup}
+                  onOpenSession={openGroupSession}
+                  onAddMember={() => setGroupAddOpen(true)}
+                  onClose={() => setGroupSettingsOpen(false)}
+                />
+              ) : null}
+            </div>
+          ) : isPanelView ? (
             <>
               <WorkspaceView
                 activeView={activeView}
@@ -1930,15 +2053,6 @@ export function Shell() {
                 onCancelScheduled={(rec) => void cancelScheduled(rec)}
                 onNewRant={() => void newRant()}
                 onDeleteRant={(r) => void deleteRant(r)}
-                groups={groups}
-                groupsLinked={groupsLinked}
-                groupsError={groupsError}
-                onOpenGroupSession={openGroupSession}
-                groupCandidates={groupCandidates}
-                onCreateGroup={createGroup}
-                onSendGroupMessage={sendGroupMessage}
-                onEditGroup={editGroup}
-                onDeleteGroup={deleteGroup}
                 renderer={mdRenderer}
               />
             </>
@@ -2091,6 +2205,25 @@ export function Shell() {
           onPick={(sid) => {
             setSearchOpen(false);
             void pickSession(sid);
+          }}
+        />
+        {/* 新建群与加成员：窗口中央的弹层（宿主照着飞书说的那张）。 */}
+        <GroupDialogs
+          newOpen={groupNewOpen}
+          addTo={groupAddOpen ? activeGroup : null}
+          candidates={groupCandidates}
+          existing={
+            activeGroup
+              ? (activeGroup.members || [])
+                  .map((m) => memberAddress(activeGroup.user_id || "", m))
+                  .filter(Boolean)
+              : []
+          }
+          onCreate={createGroup}
+          onAdd={(p) => editGroup({ group_id: p.group_id, add: p.add })}
+          onClose={() => {
+            setGroupNewOpen(false);
+            setGroupAddOpen(false);
           }}
         />
         <DialogHost

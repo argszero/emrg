@@ -204,9 +204,54 @@ def test_list_names_the_items_that_are_on_the_board(tmp_path, monkeypatch):
 def test_an_unknown_action_is_refused_by_name(tmp_path, monkeypatch):
     server, _ = _server(tmp_path, monkeypatch)
 
-    out = server._group_item_at(GID, "append", "a.md", "x")
+    out = server._group_item_at(GID, "frobnicate", "a.md", "x")
 
     assert "unknown action" in out["error"]
+
+
+# ── 一个群自己的对话：owner 机器板上的 messages.jsonl（宿主 2027-01-02） ──
+
+
+def test_an_append_keeps_what_the_item_already_said(tmp_path, monkeypatch):
+    server, _ = _server(tmp_path, monkeypatch)
+
+    first = server._group_item_at(GID, "append", "messages.jsonl", '{"text": "一"}')
+    server._group_item_at(GID, "append", "messages.jsonl", '{"text": "二"}')
+
+    assert "Appended" in first["text"], first
+    whole = server._group_item_at(GID, "get", "messages.jsonl", None)["text"]
+    assert [line for line in whole.splitlines() if line] == ['{"text": "一"}', '{"text": "二"}']
+
+
+def test_a_group_letter_is_written_onto_the_boards_history(tmp_path, monkeypatch):
+    server, _ = _server(tmp_path, monkeypatch)
+    _recorder(server)
+
+    asyncio.run(server._mail_group_send(GADDR, "今晚谁值班", sender=host_address(UID)))
+
+    rows = server._group_history_local(GID)
+    assert [row["text"] for row in rows] == ["今晚谁值班"]
+    assert rows[0]["from"] == host_address(UID)
+    assert rows[0]["at"], "每一行都带着说话的时刻"
+
+
+def test_the_history_line_carries_who_was_named(tmp_path, monkeypatch):
+    server, _ = _server(tmp_path, monkeypatch)
+    _recorder(server)
+
+    asyncio.run(server._mail_group_send(
+        GADDR, "看这个", sender=MEMBER_B_ADDRESS, mention=[MEMBER_A_ADDRESS],
+    ))
+
+    rows = server._group_history_local(GID)
+    assert rows[0]["mention"] == [MEMBER_A_ADDRESS]
+
+
+def test_a_board_line_that_is_not_a_message_is_dropped_not_the_whole_history():
+    rows = EmrgServer._group_history_parse(
+        '{"text": "one"}\nnot json\n{"no_text": 1}\n\n{"text": "two"}\n'
+    )
+    assert [row["text"] for row in rows] == ["one", "two"]
 
 
 # ── the gardener on the machine that made the group ───────────────────────

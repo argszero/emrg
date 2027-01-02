@@ -2227,6 +2227,27 @@ function main() {
       }
     });
 
+    // 群里的对话（宿主 2027-01-02「点进一个群是一片会话」）：历史就是 owner 机器板上的
+    // `messages.jsonl`，直接读文件或按机器转发这一段都在 daemon 里，本层只把帧交回去。
+    ipcMain.handle("emrg:listGroupMessages", async (_e, payload = {}) => {
+      const groupId = typeof payload.groupId === "string" ? payload.groupId.trim() : "";
+      if (!groupId) return { messages: [], error: "invalid group_id" };
+      try {
+        const frame = await requireConn().sendCommandAndWait(
+          "group_messages",
+          { group_id: groupId },
+          20000,
+        );
+        return {
+          messages: Array.isArray(frame.messages) ? frame.messages : [],
+          error: frame.error || null,
+        };
+      } catch (err) {
+        logger.warn(`[gui:listGroupMessages] gid=${groupId} failed: ${err?.message || err}`);
+        return { messages: [], error: String(err?.message || err) };
+      }
+    });
+
     // 往一个组发一句话：同一条正文抄给每个成员，@ 到的那些被叫醒，没 @ 任何人时被叫醒的
     // 是园丁。收件人是组，不是一封信 —— 所以命令叫 `group_message`。
     ipcMain.handle("emrg:sendGroupMessage", async (_e, payload = {}) => {

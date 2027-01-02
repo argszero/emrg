@@ -94,6 +94,7 @@ interface EmrgWindow {
     listGroupCandidates?: () => Promise<unknown>;
     createGroup?: (p: unknown) => Promise<unknown>;
     listGroups?: () => Promise<unknown>;
+    listGroupMessages?: (p: unknown) => Promise<unknown>;
     sendGroupMessage?: (p: unknown) => Promise<unknown>;
     groupEdit?: (p: unknown) => Promise<unknown>;
     groupDelete?: (p: unknown) => Promise<unknown>;
@@ -473,6 +474,11 @@ export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
           const emrg = (window as unknown as EmrgWindow).emrg;
           if (!emrg?.sendGroupMessage) throw new Error("sendGroupMessage unavailable");
           return emrg.sendGroupMessage(p);
+        },
+        listGroupMessages: async (p) => {
+          const emrg = (window as unknown as EmrgWindow).emrg;
+          if (!emrg?.listGroupMessages) throw new Error("listGroupMessages unavailable");
+          return emrg.listGroupMessages(p);
         },
         groupEdit: async (p) => {
           const emrg = (window as unknown as EmrgWindow).emrg;

@@ -232,6 +232,8 @@ const RESPONSE_TYPES = {
   // 就是问它手里那一份；发一句话的命令是 `group_message`，daemon 答 `group_message_result`；
   // 建群的命令是 `group_create`，daemon 答 `group_created`，回执里带新群的 group_id。
   list_groups: "groups",
+  // 群里的对话：读一次历史，daemon 用同名的 `group_messages` 帧回答。
+  group_messages: "group_messages",
   group_create: "group_created",
   // 可选成员名单：命令与帧同一个名字，缺这一行客户端会等一个永不出现的帧。
   group_candidates: "group_candidates",

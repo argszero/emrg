@@ -1,0 +1,105 @@
+/* 群页面（宿主 2027-01-02）：左栏一列群、点一行进群；主区是一个群的对话；
+   成员、园丁、改名、暂停、删群收进主区右边的抽屉；新建群与加成员是两张弹层。
+   尺寸与位置照宿主每天用的飞书抄（docs/20270102-group-ui-in-shell.html）。 */
+
+/* ── 左栏：群列表 ── */
+.grp-head{display:flex;align-items:center;gap:6px;height:34px;padding:0 10px;
+  border-bottom:1px solid var(--border);font-size:var(--fs-small);font-weight:600;
+  letter-spacing:.05em;color:var(--text-3)}
+.grp-head .n{color:var(--text-2);font-variant-numeric:tabular-nums}
+.grp-head .sp{flex:1}
+.grp-new{display:grid;place-items:center;width:22px;height:22px;border:0;border-radius:6px;
+  background:transparent;color:var(--text-3);cursor:pointer;font-size:15px;line-height:1}
+.grp-new:hover{background:var(--bg-soft);color:var(--text-1)}
+.grp-list{flex:1;min-height:0;overflow:auto}
+.grp-row{display:flex;gap:9px;align-items:center;padding:8px 10px;cursor:pointer;
+  border:0;background:transparent;width:100%;text-align:left;font:inherit;color:var(--text-1)}
+.grp-row:hover{background:var(--bg-soft)}
+.grp-row.on{background:var(--accent-soft)}
+.grp-av{width:32px;height:32px;border-radius:9px;background:var(--accent);color:#fff;display:grid;
+  place-items:center;font-size:13px;flex:none}
+.grp-av.b{background:var(--blue)}
+.grp-av.y{background:var(--amber)}
+.grp-txt{min-width:0;flex:1}
+.grp-nm{font-size:var(--fs-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.grp-pv{font-size:var(--fs-small);color:var(--text-3);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+.grp-tm{font-size:var(--fs-small);color:var(--text-3);flex:none}
+.grp-tag{font-size:10px;color:#8a5a00;background:var(--amber-soft);border:1px solid var(--amber);
+  border-radius:5px;padding:0 4px;margin-left:5px}
+
+/* ── 主区：一个群的对话 ── */
+.grp-pane{flex:1;min-width:0;display:flex;min-height:0}
+.grp-talk{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bg)}
+.grp-chead{height:56px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;
+  border-bottom:1px solid var(--border);background:var(--bg-panel)}
+.grp-chead .grp-av{width:30px;height:30px;font-size:12px}
+.grp-gn{font-size:var(--fs-body);font-weight:600}
+.grp-meta{font-size:var(--fs-small);color:var(--text-3)}
+.grp-chead .sp{flex:1}
+.grp-ghost{border:1px solid var(--border);background:var(--bg-panel);border-radius:8px;
+  padding:4px 10px;font-size:var(--fs-aux);color:var(--text-2);cursor:pointer}
+.grp-ghost:hover{background:var(--bg-hover)}
+.grp-stream{flex:1;min-height:0;overflow:auto;padding:16px 22px;display:flex;
+  flex-direction:column;gap:14px}
+.grp-sysmsg{align-self:center;color:var(--text-3);font-size:var(--fs-small)}
+.grp-msg{display:flex;gap:10px;max-width:74%}
+.grp-msg .grp-av{width:30px;height:30px;border-radius:9px;font-size:12px}
+.grp-who{font-size:var(--fs-small);color:var(--text-3);margin-bottom:2px}
+.grp-who b{color:var(--text-2);font-weight:600;margin-right:6px}
+.grp-body{background:var(--bg-panel);border:1px solid var(--border);border-radius:12px;
+  padding:7px 11px;font-size:var(--fs-secondary);line-height:1.62;white-space:pre-wrap;
+  word-break:break-word}
+.grp-msg.me{align-self:flex-end;flex-direction:row-reverse}
+.grp-msg.me .grp-body{background:var(--accent-soft);border-color:#c7e8d8}
+.grp-at{color:#1a6fe0}
+.grp-composer{flex:none;border-top:1px solid var(--border);background:var(--bg-panel);
+  padding:10px 16px 14px}
+.grp-cbox{border:1px solid var(--border);border-radius:12px;padding:8px 10px}
+.grp-cbox textarea{width:100%;border:0;outline:0;resize:none;font:inherit;
+  font-size:var(--fs-secondary);height:42px;background:transparent;color:var(--text-1)}
+.grp-cfoot{display:flex;align-items:center;gap:8px;margin-top:4px}
+.grp-cfoot .hint{font-size:var(--fs-small);color:var(--text-3);flex:1}
+.grp-send{border:0;background:var(--accent);color:#fff;border-radius:8px;padding:5px 15px;
+  font-size:var(--fs-aux);cursor:pointer}
+.grp-send[disabled]{background:#c9d2cd;cursor:default}
+.grp-hint{margin:0;padding:14px 22px;font-size:var(--fs-aux);color:var(--text-3)}
+
+/* ── 右侧抽屉：成员与群设置，和会话页的检查栏同一个位置 ── */
+.grp-drawer{width:280px;flex:none;border-left:1px solid var(--border);background:var(--bg-panel);
+  display:flex;flex-direction:column;min-height:0;overflow:auto}
+.grp-dhead{padding:12px 14px;border-bottom:1px solid var(--border);display:flex;align-items:center;
+  gap:8px;font-size:var(--fs-secondary);font-weight:600}
+.grp-dhead .sp{flex:1}
+.grp-dsec{padding:12px 14px;border-bottom:1px solid var(--border)}
+.grp-dsec h4{margin:0 0 8px;font-size:var(--fs-aux);color:var(--text-2);font-weight:600}
+.grp-mem{display:flex;align-items:center;gap:8px;padding:4px 0}
+.grp-mem .grp-av{width:26px;height:26px;border-radius:8px;font-size:var(--fs-small)}
+.grp-mn{flex:1;min-width:0;font-size:var(--fs-aux);word-break:break-all}
+.grp-mm{font-size:10.5px;color:var(--text-3)}
+.grp-x{border:0;background:transparent;color:var(--text-3);font-size:var(--fs-small);
+  cursor:pointer}
+.grp-x:hover{color:var(--red)}
+.grp-x.danger:hover{color:var(--red)}
+.grp-edit{width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:8px;
+  padding:6px 9px;font:inherit;font-size:var(--fs-aux);margin-bottom:8px;
+  background:var(--bg-panel);color:var(--text-1)}
+
+/* ── 弹层：新建群、添加成员 ── */
+.grp-mask{position:absolute;inset:0;background:rgba(20,24,31,.36);display:flex;
+  align-items:center;justify-content:center;z-index:30}
+.grp-dlg{width:400px;background:var(--bg-panel);border-radius:14px;
+  box-shadow:0 18px 48px rgba(16,24,40,.28);padding:16px 16px 12px}
+.grp-dlg h3{margin:0 0 10px;font-size:var(--fs-body)}
+.grp-dlg input[type=text],.grp-dlg input:not([type]){width:100%;box-sizing:border-box;
+  border:1px solid var(--border);border-radius:8px;padding:7px 9px;font:inherit;
+  font-size:var(--fs-secondary);background:var(--bg-panel);color:var(--text-1)}
+.grp-dlg .grp-filter{margin-top:10px}
+.grp-pick{max-height:250px;overflow:auto;margin-top:10px;border:1px solid var(--border);
+  border-radius:10px}
+.grp-pk{display:flex;align-items:center;gap:9px;padding:6px 9px;cursor:pointer;
+  font-size:var(--fs-secondary)}
+.grp-pk:hover{background:var(--bg-hover)}
+.grp-pk .grp-av{width:26px;height:26px;font-size:var(--fs-small);border-radius:8px}
+.grp-pk em{color:var(--text-3);font-style:normal;font-size:var(--fs-small);margin-left:auto}
+.grp-dfoot{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
