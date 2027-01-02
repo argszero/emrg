@@ -11092,6 +11092,51 @@ class EmrgServer:
             return {"error": f"`key` must stay inside the board — {text!r} leaves it"}
         return {"path": target, "key": "/".join(parts)}
 
+    def _group_append_line(self, path: Path, line: str) -> dict:
+        """Append one line to a board item, and keep the item inside the cap get reads by.
+
+        `get` refuses an item over `_GROUP_ITEM_MAX_BYTES`, so an append that pushes the
+        item past it would leave a file the board itself wrote and the board will not
+        read. Both writers of a group's conversation come here, so the cap is asked in
+        one place; a read of that item answers the newest `_GROUP_HISTORY_KEEP` rows
+        only, so when the cap is reached the oldest lines go.
+        """
+        raw = line.rstrip("\n") + "\n"
+        size = len(raw.encode("utf-8"))
+        if size > self._GROUP_ITEM_MAX_BYTES:
+            return {"error": (
+                f"the line is {size} bytes — more than the "
+                f"{self._GROUP_ITEM_MAX_BYTES} bytes a board item may be"
+            )}
+        kind = _non_regular_kind(path)
+        if kind is not None:
+            return {"error": special_file_refusal(path, kind)}
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return {"error": f"the board could not be made: {exc}"}
+        try:
+            existing = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            existing = ""
+        except (OSError, UnicodeDecodeError) as exc:
+            return {"error": f"the item could not be read: {exc}"}
+        lines = existing.splitlines()
+        total = len(existing.encode("utf-8")) + size
+        dropped = 0
+        while total > self._GROUP_ITEM_MAX_BYTES and lines:
+            total -= len((lines.pop(0) + "\n").encode("utf-8"))
+            dropped += 1
+        try:
+            if dropped:
+                atomic_write_bytes("\n".join(lines + [raw.rstrip("\n")]) + "\n", path)
+            else:
+                with path.open("a", encoding="utf-8") as fh:
+                    fh.write(raw)
+        except OSError as exc:
+            return {"error": f"the line could not be appended: {exc}"}
+        return {"dropped": dropped}
+
     def _session_sandbox_mode(self, session_id: str) -> str:
         """The tier one session runs at — what its turn's writes are judged by."""
         if not session_id:
@@ -11145,16 +11190,20 @@ class EmrgServer:
         if action == "append":
             # 一个群自己的对话写在板上，一条消息一行（宿主 2027-01-02「点进一个群是一片会话」）。
             # 追加而不是整份重写：两个成员同时说话，谁也盖不掉谁那一行。
-            # 这一次 open 落在上面那次问过 kind 之后：一个不是普通文件的名字（FIFO）追加不上。
+            # 上限与 kind 都由 _group_append_line 问：`get` 拒收超限的条目，追加者自己守住它。
             if not isinstance(body, str):
                 return {"error": "`body` is required — the line to append"}
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("a", encoding="utf-8") as fh:
-                    fh.write(body.rstrip("\n") + "\n")
-            except OSError as exc:
-                return {"error": f"the item {label!r} could not be appended: {exc}"}
-            return {"text": f"Appended one line to {label} on the board of {group_id}."}
+            written = self._group_append_line(path, body)
+            if "error" in written:
+                return {"error": (
+                    f"the item {label!r} could not be appended: {written['error']}"
+                )}
+            tail = (
+                f" Dropped the {written['dropped']} oldest line(s) to stay under the "
+                f"{self._GROUP_ITEM_MAX_BYTES}-byte cap."
+                if written["dropped"] else ""
+            )
+            return {"text": f"Appended one line to {label} on the board of {group_id}.{tail}"}
         if action == "get":
             if not exists:
                 return {"error": f"no item {label!r} on the board of {group_id}"}
@@ -11244,20 +11293,10 @@ class EmrgServer:
             return
         owner = str(row.get("owner_machine") or "")
         if not owner or owner == mid:
-            try:
-                board = self._group_board_dir(group_id)
-                board.mkdir(parents=True, exist_ok=True)
-                history = board / self._GROUP_HISTORY_KEY
-                # A write is an open too: `open(<fifo>, "a")` never returns while no
-                # reader has the other end, and this runs on the event loop. The reader
-                # below already asks the kind; the writer asks it before it opens.
-                kind = _non_regular_kind(history)
-                if kind is not None:
-                    raise OSError(f"{history} is {kind}, not a regular file")
-                with history.open("a", encoding="utf-8") as fh:
-                    fh.write(line + "\n")
-            except OSError as exc:
-                logger.warning("group history %s: %s", group_id, exc)
+            board = self._group_board_dir(group_id)
+            written = self._group_append_line(board / self._GROUP_HISTORY_KEY, line)
+            if "error" in written:
+                logger.warning("group history %s: %s", group_id, written["error"])
             return
         out = await self._group_item_remote(
             group_id, owner, "append", self._GROUP_HISTORY_KEY, line,
