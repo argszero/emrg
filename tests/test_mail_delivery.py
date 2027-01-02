@@ -15,7 +15,7 @@ The delivered prompt opens with a block naming its sender and its two times
 the target's model would otherwise read
 a stranger's text as its own host's words, and the two times are what make a late
 delivery read as late rather than as fresh. The ``sender`` line carries the sender's
-payload base64-decoded and unmodified.
+address unmodified.
 
 No daemon is started, stopped or restarted: the runners are called directly, the LLM is
 a stub, and the key file, the agent register and the session index live under `tmp_path`.
@@ -24,7 +24,6 @@ a stub, and the key file, the agent register and the session index live under `t
 from __future__ import annotations
 
 import asyncio
-import base64
 import re
 from pathlib import Path
 
@@ -43,12 +42,6 @@ MID = "m_machine"
 CALLER = "s_caller"
 TARGET = "s_target"
 
-
-def _decoded(address: str) -> str:
-    """The payload an address carries, read here without the code under test."""
-    body = address[: -len("@emrg")]
-    padded = body + "=" * (-len(body) % 4)
-    return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
 
 #: The address line, matched rather than spelled: the two times come off the clock.
 MARKER = re.compile(
@@ -172,36 +165,33 @@ def test_the_stored_prompt_carries_the_senders_address_line(tmp_path, monkeypatc
         "the target's model would read a stranger's text as its own host's words: "
         f"{prompt!r}"
     )
-    assert match.group("sender") == _decoded(caller), (
-        f"the line must name the sender's four fields as the address holds them, and "
+    assert match.group("sender") == caller, (
+        f"the line must name the sender's address, and "
         f"{match.group('sender')} is not that: {prompt!r}"
     )
 
 
-def test_the_answer_prints_the_decoded_address_and_takes_it_back(tmp_path, monkeypatch):
-    """The answer spells the target's payload in full, and that text addresses the
-    session again — a reader can hand the line back without encoding anything."""
+def test_the_answer_prints_the_address_and_takes_it_back(tmp_path, monkeypatch):
+    """The answer spells the target's address out, and that same text addresses the
+    session again — a reader can hand the line back as it stands."""
     server, _caller, target = _rig(tmp_path, monkeypatch)
 
     outcome = _send(server, target, tmp_path, message="hello there")
 
-    assert f"Sent to {_decoded(target)}." in outcome["text"], outcome["text"]
-    assert target not in outcome["text"], (
-        f"the answer still prints the base64 address: {outcome['text']!r}"
-    )
-    again = _send(server, _decoded(target), tmp_path, message="second")
+    assert f"Sent to {target}." in outcome["text"], outcome["text"]
+    again = _send(server, target, tmp_path, message="second")
     assert "error" not in again, (
         f"the text the answer prints is not an address again: {again}"
     )
     assert len(_rows(tmp_path)) == 2
 
 
-def test_the_hosts_own_address_prints_its_payload_too():
-    """The host's address carries one key; the line names that key, not a summary."""
+def test_the_hosts_own_address_prints_as_its_address():
+    """The host's address is one segment; the line names it as the address spells it."""
     marked = EmrgServer._delivered_prompt("hi", host_address(USER))
 
-    assert f'sender : {{"user_id":"{USER}"}}' in marked, (
-        f"the host's own address must print the payload it carries: {marked!r}"
+    assert f"sender : {host_address(USER)}" in marked, (
+        f"the host's own address must name where the letter came from: {marked!r}"
     )
 
 
@@ -245,7 +235,7 @@ def test_touch_session_marks_and_starts_a_turn_when_the_target_is_idle(
     assert user[-1]["request_id"] == letter["request_id"]
     head = user[-1]["content"].split("\n\n", 1)[0]
     match = MARKER.match(head)
-    assert match is not None and match.group("sender") == _decoded(caller), (
+    assert match is not None and match.group("sender") == caller, (
         "the delivered prompt does not name its sender: "
         f"{user[-1]['content']!r}"
     )

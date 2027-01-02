@@ -19,7 +19,6 @@ register, session and record file all live under `tmp_path`.
 from __future__ import annotations
 
 import asyncio
-import base64
 from datetime import datetime, timedelta
 
 import pytest
@@ -43,12 +42,6 @@ MID = "m_machine"
 CALLER = "s_caller"
 TARGET = "s_target"
 
-
-def _decoded(address: str) -> str:
-    """The payload an address carries, read here without the code under test."""
-    body = address[: -len("@emrg")]
-    padded = body + "=" * (-len(body) % 4)
-    return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
 
 ADDRESS_PARTS = {
     "user_id": USER,
@@ -307,7 +300,7 @@ def test_schedule_message_writes_a_record_for_the_named_session(tmp_path, monkey
     assert record["schedule_id"] in out["text"], (
         f"the answer does not name the record it wrote: {out['text']!r}"
     )
-    assert f"for {_decoded(target)};" in out["text"], (
+    assert f"for {target};" in out["text"], (
         f"the answer does not name the session it scheduled for: {out['text']!r}"
     )
 
@@ -417,7 +410,7 @@ def test_list_of_a_session_with_no_schedule_says_so(tmp_path, monkeypatch):
     ))
 
     assert "error" not in listed, listed
-    assert listed["text"] == f"no scheduled messages for {_decoded(target)}", (
+    assert listed["text"] == f"no scheduled messages for {target}", (
         f"the answer does not name the session it looked at: {listed['text']!r}"
     )
 

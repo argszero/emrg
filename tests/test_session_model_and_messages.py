@@ -32,7 +32,6 @@ from __future__ import annotations
 from datetime import datetime
 
 import asyncio
-import base64
 import json
 import tempfile
 from pathlib import Path
@@ -352,12 +351,6 @@ def test_the_resume_snapshot_of_an_inheriting_session_says_none(tmp_path, monkey
 # ── 5. delivery into another session ───────────────────────────────────────
 
 
-def _decoded(address: str) -> str:
-    """The payload an address carries, read here without the code under test."""
-    body = address[: -len("@emrg")]
-    padded = body + "=" * (-len(body) % 4)
-    return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
-
 
 def test_a_delivered_message_runs_in_the_target_session(tmp_path, monkeypatch):
     server = _server(tmp_path, monkeypatch)
@@ -390,7 +383,7 @@ def test_a_delivered_message_runs_in_the_target_session(tmp_path, monkeypatch):
         "the target's model must be told this is another conversation's message, or "
         f"it answers a stranger as if it were its own host: {user[-1]['content']}"
     )
-    assert lines[1] == f"sender : {_decoded(sender)}", head
+    assert lines[1] == f"sender : {sender}", head
     assert lines[2].startswith("sent : 20") and ", now 20" in lines[2], head
     assert lines[3] == "body:", head
     assert body == "what is the status?", body
