@@ -16,7 +16,7 @@ EMRG is a self-evolving AI agent architecture experiment: a **micro-kernel** —
 - `emrg/skills/` — skills from `.emrg/skills/` (progressive disclosure) + the installable-skill catalog
 - `emrg/client/` — TUI: `daemon_manager.py` (daemon lifecycle + protocol client, shared with the GUI), `app.py`
 - `emrg/gui/` — Electron GUI (non-developer entry): the main process owns the connection, the renderer is sandboxed
-- `scripts/` — the guards · `tests/` — pytest suite · `packaging/` — installers
+- `scripts/` — the guards · `tests/` — pytest suite
 
 ## Key Conventions
 
